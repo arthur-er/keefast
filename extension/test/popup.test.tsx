@@ -4,16 +4,25 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EntrySummary } from "../src/companion";
 import type { PageFields } from "../src/forms";
-import type { Answer, Answers, Request } from "../src/messages";
+import type { Status } from "../src/keefast";
+import type { Answer, Answers, PopupMessage, Request } from "../src/messages";
 
 /** What the service worker answers the popup, by request. */
 type Answering = { [T in Request["type"]]?: () => Answers[T] };
 
 const sendMessage = vi.fn();
+/** What the popup listens to from the service worker. */
+const popupListeners = vi.hoisted(() => new Set<(message: unknown) => void>());
 
 vi.mock("wxt/browser", () => ({
   browser: {
-    runtime: { sendMessage },
+    runtime: {
+      sendMessage,
+      onMessage: {
+        addListener: (listener: (message: unknown) => void) => popupListeners.add(listener),
+        removeListener: (listener: (message: unknown) => void) => popupListeners.delete(listener),
+      },
+    },
     tabs: { query: async () => [{ id: 1, url: "https://example.com/login" }] },
     permissions: { contains: async () => false },
   },
@@ -215,5 +224,141 @@ describe("the popup's Main Entry", () => {
     await vi.waitFor(() =>
       expect(container.querySelector("#add-site")?.getAttribute("aria-checked")).toBe("true"),
     );
+  });
+
+  it("shows the Field icons in every field unless the user asks for them only on focus", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+
+    await openPopup();
+    const toggle = await vi.waitFor(() => {
+      const element = container.querySelector<HTMLButtonElement>("#icons-on-focus");
+      expect(element?.getAttribute("aria-checked")).toBe("false");
+      return element!;
+    });
+
+    await act(async () => toggle.click());
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(stored.get("local:fieldIconsOnFocus")).toBe(true);
+
+    await act(async () => toggle.click());
+
+    expect(stored.get("local:fieldIconsOnFocus")).toBe(false);
+  });
+});
+
+describe("the popup following keefast", () => {
+  /** The service worker telling the popup keefast's status changed. */
+  async function statusChanged(status: Status) {
+    const message: PopupMessage = { type: "status-changed", status };
+    await act(async () => popupListeners.forEach((listener) => listener(message)));
+  }
+
+  /** The requests the popup sent, by type. */
+  const asked = (type: Request["type"]) =>
+    sendMessage.mock.calls.filter(([request]) => (request as Request).type === type);
+
+  it("lists the page's Entries as soon as keefast unlocks, without Try again", async () => {
+    let status: Status = "locked";
+    answering({
+      status: () => ({ status, unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+    await openPopup();
+    await vi.waitFor(() => expect(container.textContent).toContain("keefast is locked"));
+
+    status = "paired";
+    await statusChanged("paired");
+
+    await vi.waitFor(() => expect(container.textContent).toContain("Personal"));
+  });
+
+  it("says keefast is locked as soon as it locks", async () => {
+    let status: Status = "paired";
+    answering({
+      status: () => ({ status, unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+    await openPopup();
+    await vi.waitFor(() => expect(container.textContent).toContain("Personal"));
+
+    status = "locked";
+    await statusChanged("locked");
+
+    await vi.waitFor(() => expect(container.textContent).toContain("keefast is locked"));
+    expect(container.textContent).not.toContain("Personal");
+  });
+
+  it("asks nothing again for the status it already shows", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+    await openPopup();
+    await vi.waitFor(() => expect(container.textContent).toContain("Personal"));
+
+    await statusChanged("paired");
+
+    expect(asked("status")).toHaveLength(1);
+  });
+
+  it("offers Open keefast while keefast is locked, and asks for it only when clicked", async () => {
+    answering({
+      status: () => ({ status: "locked", unpairedVault: false }),
+      "open-app": () => null,
+    });
+    await openPopup();
+    await vi.waitFor(() => expect(button("Open keefast")).toBeDefined());
+    expect(button("Try again")).toBeDefined();
+    expect(asked("open-app")).toHaveLength(0);
+
+    await act(async () => button("Open keefast")!.click());
+
+    expect(asked("open-app")).toHaveLength(1);
+  });
+
+  it("offers no Open keefast when keefast isn't running: the extension never starts it", async () => {
+    answering({ status: () => ({ status: "not-running", unpairedVault: false }) });
+    await openPopup();
+
+    await vi.waitFor(() => expect(button("Try again")).toBeDefined());
+    expect(button("Open keefast")).toBeUndefined();
+  });
+
+  it("locks keefast from Lock Vaults in its header, then says it is locked", async () => {
+    let status: Status = "paired";
+    answering({
+      status: () => ({ status, unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+      lock: () => {
+        status = "locked";
+        return null;
+      },
+    });
+    await openPopup();
+    await vi.waitFor(() => expect(button("Lock Vaults")).toBeDefined());
+    expect(asked("lock")).toHaveLength(0);
+
+    await act(async () => button("Lock Vaults")!.click());
+    expect(asked("lock")).toHaveLength(1);
+    await statusChanged("locked");
+
+    await vi.waitFor(() => expect(container.textContent).toContain("keefast is locked"));
+    expect(button("Lock Vaults")).toBeUndefined();
+  });
+
+  it("offers no Lock Vaults until the browser is paired with an unlocked keefast", async () => {
+    answering({ status: () => ({ status: "unpaired", unpairedVault: false }) });
+    await openPopup();
+    await vi.waitFor(() => expect(button("Pair")).toBeDefined());
+    expect(button("Lock Vaults")).toBeUndefined();
+
+    answering({ status: () => ({ status: "locked", unpairedVault: false }) });
+    await statusChanged("locked");
+    await vi.waitFor(() => expect(container.textContent).toContain("keefast is locked"));
+    expect(button("Lock Vaults")).toBeUndefined();
   });
 });

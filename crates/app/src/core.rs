@@ -299,6 +299,12 @@ impl AppCore {
         }
     }
 
+    /// Brings keefast's window to the front, from the Tray if it is hidden there, as the Companion
+    /// extension's Open keefast asks (`keefast-focus-app`).
+    pub fn bring_to_front(&self) {
+        self.notifier.bring_to_front();
+    }
+
     /// The revision the UI was last told about.
     pub fn revision(&self) -> u32 {
         self.revision.load(Ordering::SeqCst)

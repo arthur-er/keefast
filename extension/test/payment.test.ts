@@ -123,6 +123,30 @@ describe("findPaymentFields", () => {
 
     expect(findLoginFields(document)?.username).toBe(byId("email"));
   });
+  it("finds a checkout's fields in open shadow roots, in the order the user sees them", () => {
+    page(`<input id="holder" autocomplete="cc-name"><card-field></card-field>`);
+    const root = document.querySelector("card-field")!.attachShadow({ mode: "open" });
+    root.innerHTML = `<input id="number" autocomplete="cc-number"><input id="cvc" autocomplete="cc-csc">`;
+
+    expect(findPaymentFields(document).map(({ element }) => element)).toEqual([
+      byId("holder"),
+      root.getElementById("number"),
+      root.getElementById("cvc"),
+    ]);
+  });
+});
+
+describe("fillPayment in web components", () => {
+  it("fills a Card into fields in an open shadow root", () => {
+    page(`<card-form></card-form>`);
+    const root = document.querySelector("card-form")!.attachShadow({ mode: "open" });
+    root.innerHTML = `<input id="number" autocomplete="cc-number"><input id="cvc" autocomplete="cc-csc">`;
+
+    expect(fillPayment(document, ORIGIN, visa)).toBe(true);
+
+    expect((root.getElementById("number") as HTMLInputElement).value).toBe("4111111111111111");
+    expect((root.getElementById("cvc") as HTMLInputElement).value).toBe("737");
+  });
 });
 
 describe("fillPayment", () => {

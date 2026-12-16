@@ -7,7 +7,9 @@ const { fakeBrowser } = await vi.hoisted(async () => {
   return { fakeBrowser };
 });
 
-const { addSiteOnPick, autoSetMainOnPick, siteDefaults } = await import("../src/settings");
+const { addSiteOnPick, autoSetMainOnPick, fieldIconsOnFocus, siteDefaults } = await import(
+  "../src/settings"
+);
 
 beforeEach(() => {
   fakeBrowser.reset();
@@ -28,6 +30,17 @@ describe("settings", () => {
     await autoSetMainOnPick.setValue(false);
 
     expect(await autoSetMainOnPick.getValue()).toBe(false);
+  });
+
+  it("shows Field icons in every field keefast fills unless the user asks for them only on focus", async () => {
+    expect(await fieldIconsOnFocus.getValue()).toBe(false);
+
+    await fieldIconsOnFocus.setValue(true);
+
+    expect(await fieldIconsOnFocus.getValue()).toBe(true);
+    expect(await fakeBrowser.storage.local.get("fieldIconsOnFocus")).toEqual({
+      fieldIconsOnFocus: true,
+    });
   });
 
   it("keeps each site's Main Entry on this machine only, as an Entry UUID by origin", async () => {

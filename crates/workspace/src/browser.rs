@@ -11,11 +11,15 @@
 //! palette (ADR 0007), `keefast-fill-form` fills a form other than a login, such as a payment
 //! form, from the Entry picked there (ADR 0010), and `keefast-copy-field` copies an Entry's field
 //! to the clipboard on keefast's side for the extension's context menu (ADR 0007).
+//! `lock-database` locks every Vault and `keefast-focus-app` brings keefast's window to the
+//! front, both when the user clicks for it in the extension (ADR 0003).
 
 mod copy_field;
 mod fill_form;
+mod focus_app;
 mod generate_password;
 mod get_totp;
+mod lock_database;
 mod search_entries;
 
 pub use copy_field::CopyRequest;
@@ -44,6 +48,14 @@ pub const KEEPASSXC_VERSION: &str = "2.7.10";
 
 const NONCE_SIZE: usize = 24;
 const KEY_SIZE: usize = 32;
+
+/// keefast's own request to bring its window to the front, the one request answered while every
+/// Vault is locked.
+const FOCUS_APP: &str = "keefast-focus-app";
+
+/// How long after bringing keefast to the front for an extension it ignores the next such
+/// request, so no extension can keep taking the focus from what the user is doing.
+const FOCUS_APP_EVERY_SECONDS: i64 = 2;
 
 /// The protocol's error codes that keefast replies with, as KeePassXC numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +116,10 @@ pub enum BrowserReply {
     FillForm(FormPick),
     /// Copy a field of an Entry the site may have to the clipboard, in keefast.
     CopyField(CopyRequest),
+    /// Send this reply, then lock every Vault (`lock-database`).
+    LockVaults(String),
+    /// Send this reply, then bring keefast's window to the front (`keefast-focus-app`).
+    BringToFront(String),
 }
 
 /// What handling a browser request did, for the app to follow up on once it lets go of the
@@ -116,6 +132,12 @@ pub struct BrowserHandled {
     pub edited: bool,
     /// Whether it copied to the clipboard, so the clipboard should be cleared when it is due.
     pub copied: bool,
+    /// Whether the extension asked to lock every Vault (`lock-database`), which the caller does
+    /// after sending the reply, as the Tray's Lock all Vaults would, saving or asking first.
+    pub lock_vaults: bool,
+    /// Whether to bring keefast's window to the front (`keefast-focus-app`), from the Tray if it
+    /// is hidden there.
+    pub bring_to_front: bool,
 }
 
 /// An extension asking to be paired with a Vault, waiting for the user's answer.
@@ -196,6 +218,16 @@ pub enum LoginTarget {
     },
     /// The Entry, given the login's username and password; its old version goes to history.
     Update { vault: VaultId, entry: EntryId },
+}
+
+/// What the user changed of a captured login before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginEdits {
+    /// The new Entry's title, instead of the site's host. A blank one is the site's host. An
+    /// Entry updated keeps its own.
+    pub title: Option<String>,
+    /// The username to save, instead of the one captured.
+    pub username: Option<String>,
 }
 
 /// What a `get-logins` request asks for: the Entries for a site.
@@ -352,7 +384,11 @@ impl BrowserSession {
         if action.is_empty() {
             return fail(ProtocolError::IncorrectAction);
         }
-        if action != "change-public-keys" && workspace.readable_vaults().next().is_none() {
+        // Bringing keefast to the front is how the user gets to unlock it.
+        if action != "change-public-keys"
+            && action != FOCUS_APP
+            && workspace.readable_vaults().next().is_none()
+        {
             return fail(match self.keys {
                 None => ProtocolError::ClientPublicKeyNotReceived,
                 Some(_) => ProtocolError::DatabaseNotOpened,
@@ -371,6 +407,8 @@ impl BrowserSession {
             "keefast-pick-entry" => self.pick_entry(workspace, &request),
             "keefast-fill-form" => self.fill_form(workspace, &request),
             "keefast-copy-field" => self.copy_field(workspace, &request),
+            "lock-database" => self.lock_database(workspace, &request),
+            FOCUS_APP => self.focus_app(&request),
             _ => Err(ProtocolError::IncorrectAction),
         };
         reply.unwrap_or_else(fail)
@@ -597,6 +635,13 @@ impl BrowserSession {
         };
         if workspace.login_vaults(&login).is_empty() {
             return Err(ProtocolError::AssociationFailed);
+        }
+        // A login keefast already has, as the extension now captures logins it was never given,
+        // is answered saved without asking the user (ADR 0007).
+        if let Some(vault) = workspace.vault_with_login(&login) {
+            return Ok(BrowserReply::Send(
+                self.login_saved_reply(workspace, &login, vault),
+            ));
         }
         Ok(BrowserReply::AskLogin(login))
     }
@@ -921,6 +966,8 @@ pub(crate) struct BrowserConnections {
     /// When each Vault's Pairings were last used, by name, to the second. The Vaults record
     /// it only to the hour.
     used: HashMap<(VaultId, String), Timestamp>,
+    /// When keefast last came to the front because an extension asked (`keefast-focus-app`).
+    brought_to_front: Option<Timestamp>,
 }
 
 impl Workspace {
@@ -1003,7 +1050,7 @@ impl Workspace {
                 BrowserHandled {
                     reply: Some(reply),
                     edited,
-                    copied: false,
+                    ..BrowserHandled::default()
                 }
             }
             BrowserReply::FillForm(pick) => {
@@ -1017,7 +1064,7 @@ impl Workspace {
                 BrowserHandled {
                     reply: Some(reply),
                     edited,
-                    copied: false,
+                    ..BrowserHandled::default()
                 }
             }
             BrowserReply::CopyField(copy) => {
@@ -1030,8 +1077,28 @@ impl Workspace {
                 self.browser.sessions.insert(connection, session);
                 BrowserHandled {
                     reply: Some(reply),
-                    edited: false,
                     copied,
+                    ..BrowserHandled::default()
+                }
+            }
+            BrowserReply::LockVaults(reply) => BrowserHandled {
+                reply: Some(reply),
+                lock_vaults: true,
+                ..BrowserHandled::default()
+            },
+            BrowserReply::BringToFront(reply) => {
+                let now = self.now();
+                let recently = self.browser.brought_to_front.is_some_and(|last| {
+                    (0..FOCUS_APP_EVERY_SECONDS)
+                        .contains(&(now.unix_seconds() - last.unix_seconds()))
+                });
+                if !recently {
+                    self.browser.brought_to_front = Some(now);
+                }
+                BrowserHandled {
+                    reply: Some(reply),
+                    bring_to_front: !recently,
+                    ..BrowserHandled::default()
                 }
             }
         }
@@ -1178,6 +1245,17 @@ impl Workspace {
         id: LoginId,
         target: LoginTarget,
     ) -> Result<Option<Outgoing>, EditVaultError> {
+        self.save_login_edited(id, target, LoginEdits::default())
+    }
+
+    /// Saves the pending login `id` as [`Self::save_login`] does, with the title and username
+    /// the user gave it instead of those captured.
+    pub fn save_login_edited(
+        &mut self,
+        id: LoginId,
+        target: LoginTarget,
+        edits: LoginEdits,
+    ) -> Result<Option<Outgoing>, EditVaultError> {
         let Some((pending, connection, request)) = self.browser.logins.front() else {
             return Ok(None);
         };
@@ -1191,10 +1269,17 @@ impl Workspace {
         if !self.login_vaults(&request).contains(&vault) {
             return Err(EditVaultError::NotPaired);
         }
-        let login = &request.login;
+        let mut login = request.login.clone();
+        if let Some(username) = edits.username {
+            login.username = username;
+        }
+        let login = &login;
+        let title = edits.title.as_deref();
         match target {
             LoginTarget::NewEntry { group, .. } => {
-                self.edit(vault, |open, now| open.add_login(group, login, now))?;
+                self.edit(vault, |open, now| {
+                    open.add_login_titled(group, login, title, now)
+                })?;
             }
             LoginTarget::Update { entry, .. } => {
                 self.edit(vault, |open, now| open.update_login(entry, login, now))?;
@@ -1232,6 +1317,26 @@ impl Workspace {
     /// proved.
     fn login_vaults(&self, request: &LoginRequest) -> Vec<VaultId> {
         Self::vaults_paired_for_login(self.readable_vaults(), request)
+    }
+
+    /// The open, paired Vault that already has a captured login: an Entry offered to its site
+    /// with the same username and password. An Entry denied the site, by its Access decision
+    /// or its Vault's Default access policy, doesn't count: answering for it would tell the
+    /// extension a login it may not have.
+    fn vault_with_login(&self, request: &LoginRequest) -> Option<VaultId> {
+        let site = Site::parse(&request.login.url)?;
+        let hosts = [site.host()];
+        let password = request.login.password.expose_secret();
+        self.login_vaults(request).into_iter().find(|&vault| {
+            self.readable_vault(vault).is_some_and(|open| {
+                open.vault.entries_for_site(&site).iter().any(|found| {
+                    found.entry.username() == request.login.username
+                        && found.entry.password().expose_secret() == password
+                        && open.vault.access_decision(found.entry, &hosts)
+                            != Some(AccessDecision::Deny)
+                })
+            })
+        })
     }
 
     /// Which of `vaults` a captured login's Pairings are paired with.
