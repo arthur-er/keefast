@@ -161,7 +161,7 @@ export function SettingsLayout({
     <QueryContext.Provider value={query.trim()}>
       <div className="vc-main">
         <div className="toolbar">
-          <Button variant="ghost" size="sm" onClick={actions.showBrowser} title="Back to the Vault (Esc)">
+          <Button variant="ghost" size="sm" onClick={actions.showBrowser} title="Back to the Vault">
             <ArrowLeft />
             Back
           </Button>
