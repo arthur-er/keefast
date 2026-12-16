@@ -366,6 +366,8 @@ pub struct OpenVault {
     key_changed_at: Option<u64>,
     /// Whether a save was asked for while another was running.
     save_requested: bool,
+    /// Whether the Vault closes rather than locks once its lock goes through.
+    close_requested: bool,
     /// The Key file of a new master key, remembered for the Vault file once a save has written
     /// that key (see [`UnlockSecrets::key_file_to_remember`]).
     new_key_file: Option<Option<PathBuf>>,
@@ -406,6 +408,12 @@ impl OpenVault {
     /// It is hidden from the Entry list, the browser and the copy commands meanwhile.
     pub fn is_locking(&self) -> bool {
         self.lock_requested
+    }
+
+    /// Whether the Vault is waiting to close, rather than lock, until its unsaved changes are
+    /// saved or discarded.
+    pub fn is_closing(&self) -> bool {
+        self.lock_requested && self.close_requested
     }
 
     /// Whether the last save failed and the Vault hasn't been saved since.
@@ -1297,6 +1305,7 @@ impl Workspace {
             online,
             key_changed_at: None,
             save_requested: false,
+            close_requested: false,
             new_key_file: None,
         };
         let at = self.vaults.partition_point(|open| open.id < id);

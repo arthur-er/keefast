@@ -1,10 +1,10 @@
 // Vault settings C: one Vault's own settings, kept in its Vault file (ADR 0005): its name, its
-// Vault file (saving, locking and showing it), its Recycle Bin, how it answers the Companion extension (Default access policy,
+// Vault file (saving, locking, closing and showing it), its Recycle Bin, how it answers the Companion extension (Default access policy,
 // Browser group), its Pairings, its Agent group and Agent pairings, and its master key and encryption. Same page as General
 // Settings C; leaves when the Vault locks.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderOpen, Globe, Lock, PlugZap, Save, Shield } from "lucide-react";
+import { FolderOpen, Globe, Lock, PlugZap, Save, Shield, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AccessPolicy, PairingView, VaultId, VaultSettings, VaultSummary } from "@/bindings";
@@ -76,7 +76,7 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
           },
           {
             id: "file",
-            search: `Vault file ${settings.location.description} path location kdbx disk save lock status show in folder`,
+            search: `Vault file ${settings.location.description} path location kdbx disk save lock close status show in folder`,
             render: () => <VaultFileRow settings={settings} summary={summary} />,
           },
           {
@@ -250,6 +250,14 @@ function VaultFileRow({ settings, summary }: { settings: VaultSettings; summary:
       </Button>
       <Button size="sm" variant="ghost" onClick={() => void api.lockVault(summary.id).catch(fail)}>
         <Lock /> Lock
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        title="Close this Vault until it is opened again. Its Vault file stays among the recent ones."
+        onClick={() => void api.closeVault(summary.id).catch(fail)}
+      >
+        <X /> Close
       </Button>
     </SettingRow>
   );

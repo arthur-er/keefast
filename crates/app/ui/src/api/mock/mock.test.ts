@@ -45,6 +45,22 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
   });
 
+  it("asks before closing a Vault with unsaved changes, then forgets it and offers its Vault file again", async () => {
+    const api = unwrap(createMockBackend().commands);
+    await api.setAutosave(false);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title" });
+    await api.deleteEntry(personal.id, entry!.id);
+
+    await api.closeVault(personal.id);
+    expect((await api.getWorkspace()).pendingLock).toMatchObject({ vault: personal.id, closing: true });
+    await api.answerLock(personal.id, "discard");
+
+    const after = await api.getWorkspace();
+    expect(after.vaults.map((vault) => vault.id)).not.toContain(personal.id);
+    expect(after.recentVaults[0]?.path).toBe(personal.location.path);
+  });
+
   it("offers the Key file that last unlocked a Vault file, and forgets it with the setting", async () => {
     const mock = createMockBackend();
     const api = unwrap(mock.commands);

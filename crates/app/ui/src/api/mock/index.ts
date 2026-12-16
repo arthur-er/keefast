@@ -8,6 +8,7 @@
 //   __keefastMock.simulate("pairing" | "access" | "access-form" | "login" | "lockUnsaved" | "quitUnsaved" | "merge" | "saveFailed"
 //     | "unlocked-none" | "closed" | "dropbox-disconnected" | "sync-offline" | "sync-error"
 //     | "browserError" | "browserNone" | "browserServed" | "configError" | "noTray" | "launched"
+//     | "keyFileRemembered" | "closeUnsaved" | "drop-vault" | "drop-keyFile" | "drop-plugin"
 //     | "updates-asked" | "update-available" | "update-manual" | "update-failed"
 //     | "plugin-new" | "plugin-update" | "plugin-clash" | "plugin-key-changed" | "plugin-malformed"
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
@@ -266,7 +267,7 @@ interface MockState {
   view: View;
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
-  pendingLock: { vault: number; canCancel: boolean } | null;
+  pendingLock: { vault: number; canCancel: boolean; closing: boolean } | null;
   /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
   keyFiles: Map<string, string>;
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
@@ -403,6 +404,7 @@ export type MockScene =
   | "noTray"
   | "launched"
   | "keyFileRemembered"
+  | "closeUnsaved"
   | "drop-vault"
   | "drop-keyFile"
   | "drop-plugin"
@@ -505,8 +507,10 @@ export function createMockBackend(): Backend & {
         state.syncedAt.set(v.id, Date.now() / 1000);
       }
       if (state.pendingLock?.vault === v.id) {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       }
       if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving))) state.quitAsked = false;
       changed();
@@ -813,6 +817,7 @@ export function createMockBackend(): Backend & {
         vault: state.pendingLock.vault,
         vaultName: vault(state.pendingLock.vault, false).name,
         canCancel: state.pendingLock.canCancel,
+        closing: state.pendingLock.closing,
       },
       pendingQuit: (() => {
         const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved && !v.saving);
@@ -895,12 +900,24 @@ export function createMockBackend(): Backend & {
     if (!name.trim()) throw new MockError("invalid", "Give this browser a name.");
   }
 
-  function lockVaults(ids: number[], canCancel: boolean) {
+  /** Closes a Vault: forgotten until opened again, its Vault file first among the recent ones. */
+  function close(v: MockVault) {
+    state.vaults = state.vaults.filter((other) => other.id !== v.id);
+    state.recents = [v.location, ...state.recents.filter((r) => r.path !== v.location.path)];
+    const scope = state.view.scope;
+    if ((scope.kind === "vault" || scope.kind === "group") && scope.vault === v.id) {
+      state.view = { scope: { kind: "allVaults" }, entry: null };
+    }
+  }
+
+  function lockVaults(ids: number[], canCancel: boolean, closing = false) {
     for (const id of ids) {
       const v = vault(id);
-      if (v.unsaved) {
+      if (v.unsaved && !v.locked) {
         if (state.settings.autosave) save(v);
-        state.pendingLock ??= { vault: v.id, canCancel };
+        state.pendingLock ??= { vault: v.id, canCancel, closing };
+      } else if (closing) {
+        close(v);
       } else {
         v.locked = true;
       }
@@ -1061,15 +1078,21 @@ export function createMockBackend(): Backend & {
       lockVaults([vault(id).id], true);
       return null;
     }),
+    closeVault: command((id) => {
+      lockVaults([vault(id, false).id], true, true);
+      return null;
+    }),
     answerLock: command((id, answer) => {
       const v = vault(id);
       if (state.pendingLock?.vault !== id) return null;
       if (answer === "cancel") {
         if (state.pendingLock.canCancel) state.pendingLock = null;
       } else if (answer === "discard") {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
         v.unsaved = false;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       } else {
         save(v);
       }
@@ -2148,7 +2171,13 @@ export function createMockBackend(): Backend & {
       case "lockUnsaved":
         if (!first) return;
         first.unsaved = true;
-        state.pendingLock = { vault: first.id, canCancel: true };
+        state.pendingLock = { vault: first.id, canCancel: true, closing: false };
+        break;
+      case "closeUnsaved":
+        // Close Vault on a Vault with unsaved changes asks as Lock does.
+        if (!first) return;
+        first.unsaved = true;
+        state.pendingLock = { vault: first.id, canCancel: true, closing: true };
         break;
       case "keyFileRemembered": {
         // Personal unlocked with a Key file, then locked: its card offers the Key file again.

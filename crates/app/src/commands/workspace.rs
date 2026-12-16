@@ -167,6 +167,8 @@ pub struct PendingLock {
     /// Whether the user may call the lock off: not when idle time, the OS locking or a suspend
     /// asked for it, since whoever is at the keyboard may not be the user.
     pub can_cancel: bool,
+    /// Whether the Vault closes rather than locks once the user has answered.
+    pub closing: bool,
 }
 
 /// The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
@@ -410,6 +412,7 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
             vault: vault.into(),
             vault_name: crate::core::vault_name(workspace, vault),
             can_cancel: workspace.can_cancel_lock(vault),
+            closing: workspace.vault(vault).is_some_and(|open| open.is_closing()),
         }),
         pending_quit: Some(workspace.pending_quit())
             .filter(|vaults| !vaults.is_empty())

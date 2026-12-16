@@ -10,6 +10,7 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerLock: vi.fn(() => new Promise(() => {})),
     answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
     denyPairing: vi.fn(() => new Promise(() => {})),
@@ -233,6 +234,25 @@ describe("quitting with unsaved changes", () => {
 
     fireEvent.click(button(/^Discard/));
     expect(api.answerQuit).toHaveBeenCalledWith("discard");
+  });
+});
+
+describe("locking or closing with unsaved changes", () => {
+  const lock = (closing: boolean) => snapshot({ pendingLock: { vault: 0, vaultName: "Personal", canCancel: true, closing } });
+
+  it("asks to save before locking", () => {
+    show(lock(false));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before locking?" })).toBeTruthy();
+    expect(button(/^Save and lock/)).toBeTruthy();
+  });
+
+  it("asks the same before closing a Vault, in closing's words, and drops nothing unasked", () => {
+    show(lock(true));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before closing?" })).toBeTruthy();
+    fireEvent.click(button(/^Save and close/));
+    expect(api.answerLock).toHaveBeenCalledWith(0, "save");
   });
 });
 

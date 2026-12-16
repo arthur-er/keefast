@@ -349,6 +349,18 @@ pub async fn lock_vault(core: Core<'_>, vault: VaultId) -> ApiResult<()> {
     Ok(())
 }
 
+/// Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+/// rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+/// saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+/// (`pendingLock`, with `closing`).
+#[tauri::command]
+#[specta::specta]
+pub async fn close_vault(core: Core<'_>, vault: VaultId) -> ApiResult<()> {
+    let vault = core.read(|workspace| vault.resolve(workspace))?;
+    core.lock_with(|workspace, clipboard| workspace.close_vault(vault, clipboard));
+    Ok(())
+}
+
 /// Answers whether to save a Vault's unsaved changes before it locks. If saving fails, the user
 /// is asked again.
 #[tauri::command]

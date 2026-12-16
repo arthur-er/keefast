@@ -52,6 +52,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vaults::forget_recent,
             commands::vaults::lock_all,
             commands::vaults::lock_vault,
+            commands::vaults::close_vault,
             commands::vaults::answer_lock,
             commands::vaults::save_all,
             commands::vaults::save_vault,

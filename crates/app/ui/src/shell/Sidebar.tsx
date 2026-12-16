@@ -2,10 +2,10 @@
 // Groups, tags and colours, the other Vaults, the Recycle Bin, and the footer's Open / New, commands, settings
 // and lock.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, FolderOpen, LayoutGrid, LayoutList, Lock,
-  MousePointerClick, Plus, Settings, Settings2, SlidersHorizontal, Trash2,
+  MousePointerClick, Plus, Save, Settings, Settings2, SlidersHorizontal, Trash2, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
@@ -421,26 +421,57 @@ function OtherVaults({ current }: { current: VaultSummary | undefined }) {
         const Icon = vaultIcon(vault);
         const status = vaultStatus(vault);
         return (
-          <NavItem
-            key={vault.id}
-            scope={{ kind: "vault", vault: vault.id }}
-            className={cn("vb-nav-vault", vault.state === "locked" && "vb-nav-locked")}
-            icon={
-              <span className="vb-vault-ico">
-                <Icon />
-              </span>
-            }
-            label={vault.name}
-            extra={
-              <span className="vb-sync">
-                {vault.state !== "locked" && <span className={cn("status-dot", dotClass(status.tone))} />}
-                {status.short}
-              </span>
-            }
-          />
+          <OtherVaultMenu key={vault.id} vault={vault}>
+            <NavItem
+              scope={{ kind: "vault", vault: vault.id }}
+              className={cn("vb-nav-vault", vault.state === "locked" && "vb-nav-locked")}
+              icon={
+                <span className="vb-vault-ico">
+                  <Icon />
+                </span>
+              }
+              label={vault.name}
+              extra={
+                <span className="vb-sync">
+                  {vault.state !== "locked" && <span className={cn("status-dot", dotClass(status.tone))} />}
+                  {status.short}
+                </span>
+              }
+            />
+          </OtherVaultMenu>
         );
       })}
     </div>
+  );
+}
+
+/** Right-click on another Vault: save or lock it, or close it, which forgets it until it is
+ * opened again (unsaved changes are asked about first, as for a lock). */
+function OtherVaultMenu({ vault, children }: { vault: VaultSummary; children: ReactNode }) {
+  const unlocked = vault.state === "unlocked";
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div>{children}</div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-[200px]">
+        <ContextMenuLabel>{vault.name}</ContextMenuLabel>
+        {unlocked && (
+          <ContextMenuItem icon={<Save />} disabled={!vault.unsavedChanges && !vault.saveFailed} onSelect={() => void api.saveVault(vault.id).catch(showError)}>
+            Save Vault
+          </ContextMenuItem>
+        )}
+        {unlocked && (
+          <ContextMenuItem icon={<Lock />} onSelect={() => void api.lockVault(vault.id).catch(showError)}>
+            Lock Vault
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem icon={<X />} onSelect={() => void api.closeVault(vault.id).catch(showError)}>
+          Close Vault
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

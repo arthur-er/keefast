@@ -84,6 +84,13 @@ export const commands = {
 	/**  Locks one Vault, like `lock_all`. */
 	lockVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("lock_vault", { vault })),
 	/**
+	 *  Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+	 *  rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+	 *  saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+	 *  (`pendingLock`, with `closing`).
+	 */
+	closeVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("close_vault", { vault })),
+	/**
 	 *  Answers whether to save a Vault's unsaved changes before it locks. If saving fails, the user
 	 *  is asked again.
 	 */
@@ -1500,6 +1507,8 @@ export type PendingLock = {
 	 *  asked for it, since whoever is at the keyboard may not be the user.
 	 */
 	canCancel: boolean,
+	/**  Whether the Vault closes rather than locks once the user has answered. */
+	closing: boolean,
 };
 
 export type PendingLogin = {

@@ -14,6 +14,10 @@ _Avoid_: Database, file, store
 A Vault that is still open but whose decrypted contents have been dropped, until it is unlocked again with its key. Neither the app nor the browser can see into it.
 _Avoid_: Closed Vault, sleeping Vault
 
+**Close Vault**:
+Forgetting an open Vault: locked or unlocked, it leaves the sidebar and its Vault file goes back to the recent list. A Vault with unsaved changes asks first, as locking does.
+_Avoid_: Remove Vault, unmount
+
 **Remembered Key file**:
 The path of the Key file that last unlocked a Vault file, kept in the app config and offered the next time it is unlocked. Never its contents.
 _Avoid_: Saved key, cached Key file
