@@ -416,6 +416,8 @@ function Generator({ site }: { site: string }) {
   const [notice, setNotice] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const fillButton = useRef<HTMLButtonElement>(null);
+  /** How many passwords keefast made, so Fill takes focus after each. */
+  const [made, setMade] = useState(0);
 
   const generate = useCallback(async () => {
     setBusy(true);
@@ -424,7 +426,7 @@ function Generator({ site }: { site: string }) {
     setBusy(false);
     if (answer.ok) {
       setPassword(answer.value);
-      fillButton.current?.focus();
+      setMade((made) => made + 1);
     } else if (answer.reason === "denied") {
       setNotice({
         title: "keefast's generator settings can't make a password.",
@@ -436,6 +438,12 @@ function Generator({ site }: { site: string }) {
   }, []);
 
   useEffect(() => void generate(), [generate]);
+
+  // Only once React has rendered Fill enabled: a disabled button doesn't take focus, and Enter
+  // then wouldn't fill.
+  useEffect(() => {
+    if (made > 0) fillButton.current?.focus();
+  }, [made]);
 
   const fill = async () => {
     setBusy(true);
