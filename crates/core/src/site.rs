@@ -1,10 +1,11 @@
 //! Which Entries a web page may be offered: URL matching by registrable domain, as
 //! KeePassXC-Browser does it.
 //!
-//! An Entry URL is for a page when the page's host is the Entry's host or one of its
-//! subdomains, without crossing a public suffix (the Public Suffix List decides where those
-//! are). An `https` Entry is never for an `http` page, and an Entry URL with a port is only for
-//! that port. IP addresses and hosts that are public suffixes themselves match only exactly.
+//! An Entry URL is for a page when the page's host is the Entry's host, differs only by a
+//! single leading `www.` on a registrable domain, or is one of its subdomains, without crossing
+//! a public suffix (the Public Suffix List decides where those are). An `https` Entry is never
+//! for an `http` page, and an Entry URL with a port is only for that port. IP addresses and
+//! hosts that are public suffixes themselves match only exactly.
 
 use url::{Host, Url};
 
@@ -79,11 +80,21 @@ impl Site {
         }
         match (&host, &self.host) {
             (Host::Domain(entry), Host::Domain(site)) => {
-                site == entry
+                strip_www(site) == strip_www(entry)
                     || (site.ends_with(&format!(".{entry}")) && psl::domain_str(entry).is_some())
             }
             (entry, site) => entry == site,
         }
+    }
+}
+
+/// Strips a single leading `www.` label when what remains has a registrable domain under the
+/// Public Suffix List, so public suffixes (`www.co.uk`, `www.com`, `www.github.io`), bare `www`,
+/// and non-registrable hosts (`www.localhost`) are left untouched.
+fn strip_www(domain: &str) -> &str {
+    match domain.strip_prefix("www.") {
+        Some(bare) if psl::domain_str(bare).is_some() => bare,
+        _ => domain,
     }
 }
 
