@@ -518,6 +518,10 @@ fn a_gateways_resolve_of_an_always_ask_entry_is_refused_and_logged_as_denied_by_
     assert_eq!(resolve.action, AuditAction::Resolve);
     assert_eq!(resolve.outcome, AuditOutcome::Denied);
     assert_eq!(resolve.decided_by, Some(DecidingRule::AlwaysAsk));
+    assert_eq!(
+        resolve.reason.as_deref(),
+        Some("marked Always ask, which a gateway can't be asked about yet")
+    );
 
     // With the mark off, its Groups allow it again.
     fixture.mark(fixture.login, false);

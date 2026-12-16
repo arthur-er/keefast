@@ -2,10 +2,11 @@
 // Entry, one per Agent pairing and program (`keefast-agent run`) or host (`http_request`), and a
 // way to allow or deny one ahead of time, so a Headless host doesn't have to ask an Approver.
 // Answers remembered at an Approver's prompt show here too. Below them, the hosts
-// `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, the
-// "Agents may reveal" mark, which lets `reveal_secret` hand a value to a model, asking each time.
-// All are kept in the Vault, not in the Entry, so each change applies at once and makes no Entry
-// history.
+// `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, two
+// marks: Always ask (ADR 0016), which makes every use by any pairing ask, whatever the decisions
+// above say, and "Agents may reveal", which lets `reveal_secret` hand a value to a model, asking
+// each time. All are kept in the Vault, not in the Entry, so each change applies at once and makes
+// no Entry history.
 
 import { useState } from "react";
 import { Bot, Globe, Plus, X } from "lucide-react";
@@ -26,8 +27,9 @@ export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
     enabled: entry !== null,
   });
   if (!entry || !access.data) return null;
-  const { pairings, decisions, allowedHosts, agentsMayReveal } = access.data;
-  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) return null;
+  const { pairings, decisions, allowedHosts, agentsMayReveal, alwaysAsk } = access.data;
+  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal && !alwaysAsk)
+    return null;
   return <AgentAccessSection entry={entry} access={access.data} />;
 }
 
@@ -51,6 +53,7 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
     run(() => api.forgetAgentDecision(entry.vault, entry.id, decision.pairing, decision.kind, decision.name));
   const setHosts = (hosts: string[]) => run(() => api.setEntryAllowedHosts(entry.vault, entry.id, hosts));
   const setMayReveal = (mayReveal: boolean) => run(() => api.setEntryAgentsMayReveal(entry.vault, entry.id, mayReveal));
+  const setAlwaysAsk = (alwaysAsk: boolean) => run(() => api.setEntryAlwaysAsk(entry.vault, entry.id, alwaysAsk));
 
   return (
     <div className="ee-sec">
@@ -106,7 +109,22 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
           }}
         />
       )}
+      {access.alwaysAsk && access.decisions.length > 0 && (
+        <div className="ee-agent-note">
+          Always ask is on: these Agent access decisions are kept, but every use asks you until you turn it off.
+        </div>
+      )}
       <AllowedHosts hosts={access.allowedHosts} onChange={setHosts} />
+      <div className="ee-agent-reveal">
+        <div className="min-w-0">
+          <div className="ee-agent-hosts-head">Always ask</div>
+          <div className="ee-agent-note">
+            Every use of this Entry by any Agent asks you, whatever is allowed above, and your answer is never remembered.
+            With no Approver to ask, the use is denied.
+          </div>
+        </div>
+        <Switch label="Always ask" checked={access.alwaysAsk} onCheckedChange={(on) => void setAlwaysAsk(on)} />
+      </div>
       <div className="ee-agent-reveal">
         <div className="min-w-0">
           <div className="ee-agent-hosts-head">Agents may reveal</div>

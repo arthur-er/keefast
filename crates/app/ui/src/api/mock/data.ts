@@ -106,6 +106,8 @@ export interface MockVault {
   agentAllowedHosts?: Record<string, string[]>;
   /** The Entries marked "Agents may reveal", by id. */
   agentsMayReveal?: string[];
+  /** The Entries marked Always ask, by id. */
+  agentAlwaysAsk?: string[];
 }
 
 export interface MockAgentDecision {

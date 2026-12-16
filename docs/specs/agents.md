@@ -154,6 +154,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
   - Agent access decisions on each Entry, keyed by pairing and program or host.
   - The Default agent policy.
   - Each Entry's allowed hosts and its "Agents may reveal" flag.
+  - Each Entry's Always ask mark (added by ADR 0016 and #213): every use by any pairing asks, before Agent access decisions and the Default agent policy, and is never remembered.
 
   Items are timed so Merge keeps the newest, following the tag-colour precedent. Unknown keys survive other KeePass clients (ADR 0002).
 - **Secret reference format**: an Entry UUID or a path relative to the Agent group, followed by `#<field>` (`password`, `username`, `url`, or a custom field name). A path matching two Entries is an error.
@@ -174,7 +175,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 - **In-app host**: `keefast-agent mcp` relays to the desktop app like `keefast-native-host`, with the same peer checks. The app runs an `AgentSession` whose `Approver` is the app's own prompt. Agent calls don't reset the idle timer.
 - **Desktop UI**:
   - Vault settings → Agents: the Agent group, the Default agent policy, and pairings.
-  - The Entry editor's Agents section: decisions, allowed hosts, and "Agents may reveal".
+  - The Entry editor's Agents section: decisions, added ahead of time or remembered at a prompt, allowed hosts, Always ask (ADR 0016), and "Agents may reveal".
   - Settings → Agent hosts: Approver pairing and the per-host Activity view.
   - The approval prompt.
 - **NixOS module** `services.keefast-agent`: a system service with a dedicated user, a state directory and hardening. It has options for the Vault, the listen address, the TLS files, the admin group, unattended unlock, and log retention.

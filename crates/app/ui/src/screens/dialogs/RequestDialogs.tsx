@@ -354,8 +354,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
 
 /** An Agent host asks whether an Agent pairing may use an Entry's secret to run a command, send it
  * in an HTTP request, or have it revealed. Allow or Deny, remembered for the program or host as an
- * Agent access decision in the Vault if the user wants, except for shells and interpreters, and
- * reveals, which ask every time. A reveal is the one use that hands the value to the Agent's model,
+ * Agent access decision in the Vault if the user wants, except for shells and interpreters, reveals
+ * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
  * so its prompt says so, in place of a command, and its button says Reveal. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
@@ -481,6 +481,11 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
           <span>
             {prompt.reveal ? (
               "This answer is never remembered: keefast asks every time a value is revealed."
+            ) : prompt.alwaysAsk ? (
+              <>
+                <b>{prompt.entryTitle}</b> is marked Always ask, so keefast asks every time it is used and never remembers
+                your answer.
+              </>
             ) : (
               <>
                 <b>{prompt.program}</b> can run anything, so keefast asks every time it is used.

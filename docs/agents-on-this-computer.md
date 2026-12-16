@@ -23,6 +23,9 @@ The tools are those of a Headless host ([Running a Headless host](headless-host.
 or the Vault is locked, every call answers that keefast is locked; the Agent can't unlock it.
 Agent calls don't count as your activity, so the Vault still locks when you are idle.
 
-Prompts appear in the app, as coming from "this computer". What Agents asked for, and whether
+Prompts appear in the app, as coming from "this computer". In the Entry editor, under **Agents**,
+you can allow or deny a program or host for a pairing ahead of time, so that no prompt comes, or
+turn on **Always ask**, so that every use of that Entry asks you, whatever was allowed, and never
+remembers the answer ([Always ask](headless-host.md#always-ask)). What Agents asked for, and whether
 they got it, is under Vault settings → Agents → Activity…: each Vault's own log, kept in
 keefast's data directory, never with a value.

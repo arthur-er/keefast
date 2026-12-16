@@ -76,6 +76,9 @@ pub struct PendingAgentPrompt {
     /// For a `reveal_secret`: allowing it hands the value to the Agent, and so to the model
     /// behind it. It can never be remembered.
     pub reveal: bool,
+    /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
+    /// remembered, whatever the program.
+    pub always_ask: bool,
     /// When the host denies it unanswered, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many prompts wait besides this one.
@@ -97,6 +100,7 @@ impl PendingAgentPrompt {
             can_remember: prompt.can_remember,
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
+            always_ask: prompt.always_ask,
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }

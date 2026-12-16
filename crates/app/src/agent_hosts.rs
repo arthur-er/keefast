@@ -740,6 +740,7 @@ pub(crate) mod tests {
             host: None,
             reveal: false,
             can_remember: true,
+            always_ask: false,
         }
     }
 

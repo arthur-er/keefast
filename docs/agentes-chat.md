@@ -200,7 +200,10 @@ A gateway may say whom a resolve or change is for: its agent, its person, its ru
 keeps that as **claimed, unverified**: it is what agentes-chat said, which keefast has no way to
 check. A record without it names only the pairing and the Entry; agentes-chat's keefast source
 doesn't send a claim yet. A resolve denied as not found asked for an Entry outside the pairing's
-subgroups, or one that is no longer a login or key.
+subgroups, or one that is no longer a login or key. One denied as `marked Always ask, which a
+gateway can't be asked about yet` asked for an Entry you marked [Always ask](headless-host.md#always-ask):
+agentes-chat still lists it, but keefast refuses its value, answering `not_found`, until a
+gateway's resolve can wait for your answer on an Approver.
 
 In keefast on a desktop paired as an [Approver](headless-host.md#approvers), the same log is
 under Settings → Agent hosts → **Activity…**, where Gateway pairings show as `<name> (Gateway)`,
