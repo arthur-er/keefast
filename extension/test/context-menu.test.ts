@@ -181,15 +181,16 @@ describe("handleContextMenuClick", () => {
     expect(defaults.byOrigin.get("https://example.com")).toBe(alice.uuid);
   });
 
-  it("filling the sign-in fills the site's only Entry, or opens the palette when it has several", async () => {
+  it("filling the sign-in fills the site's only Entry", async () => {
     await handleContextMenuClick(MENU_IDS.fill, 1, undefined, deps);
     expect(tabs.filled.map(({ credentials }) => credentials)).toEqual([
       { username: "carol", password: "pa55" },
     ]);
     expect(openedPalettes).toEqual([]);
+  });
 
+  it("filling the sign-in opens the palette on a site with several Entries", async () => {
     keefast.entries.set("example.com", [alice, bob]);
-    tabs.filled = [];
     await handleContextMenuClick(MENU_IDS.fill, 1, undefined, deps);
     expect(tabs.filled).toEqual([]);
     expect(openedPalettes).toEqual([{ tab: 1, mode: "entries", options: undefined }]);

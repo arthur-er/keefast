@@ -492,10 +492,10 @@ export const commands = {
 	 */
 	answerAccess: (id: RequestId, allow: boolean, remember: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_access", { id, allow, remember })),
 	/**
-	 *  Saves the captured login where the user chose. A place it can't go is refused, and the login
-	 *  stays pending.
+	 *  Saves the captured login where the user chose, with the title and username they gave it. A
+	 *  place it can't go is refused, and the login stays pending.
 	 */
-	saveLogin: (id: RequestId, target: LoginTarget) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target })),
+	saveLogin: (id: RequestId, target: LoginTarget, edits: LoginEdits) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target, edits })),
 	/**  Turns the captured login down: nothing is saved. */
 	cancelLogin: (id: RequestId) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_login", { id })),
 	/**
@@ -1242,6 +1242,14 @@ export type LockAnswer =
 "discard" | 
 /**  Don't lock the Vault (only when the user asked for the lock). */
 "cancel";
+
+/**  What the user changed of a captured login before saving it. */
+export type LoginEdits = {
+	/**  The new Entry's title, instead of the site's host; an Entry updated keeps its own. */
+	title: string | null,
+	/**  The username to save, instead of the one captured. */
+	username: string | null,
+};
 
 export type LoginOption = {
 	/**  `None` for a heading. */
