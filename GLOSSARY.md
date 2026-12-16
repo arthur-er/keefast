@@ -89,12 +89,16 @@ The Group in each Vault where sign-ins captured by the Companion extension are s
 _Avoid_: Inbox, new logins folder
 
 **Field icon**:
-keefast's icon in a page's sign-in, 2FA, new password and payment fields, shown by the Companion extension once the user turns it on. Clicking it fills the site's only Entry, or opens the Command palette; in a payment field, it always opens the Command palette.
+keefast's icon in a page's sign-in, 2FA, new password and payment fields, shown by the Companion extension once the user turns it on. Clicking it fills the site's only Entry or its Main Entry, or opens the Command palette; Shift+click, and any click in a payment field, always opens the Command palette.
 _Avoid_: Autofill button, inline menu
 
 **Command palette** (browser):
 The palette the Companion extension opens over a page to pick an Entry to fill, the site's or any found by searching the paired Vaults, to fill a generated password, or to pick an Entry with a Card to fill a payment form. Not the desktop app's command palette.
 _Avoid_: Inline menu, overlay
+
+**Main Entry**:
+The Entry the Companion extension fills for a site that has several, when its Field icon is clicked or the shortcut pressed, instead of opening the Command palette: the first one the user picks there, or the one they pin. Remembered by the extension on this machine only, as the Entry's UUID for the site's origin, and filled only while keefast still gives the site that Entry. Never a Card.
+_Avoid_: Default login, primary account, favourite
 
 ### The desktop app
 
