@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Companion,
   type InspectedPage,
@@ -110,6 +110,7 @@ let keefast: FakeKeefast;
 let tabs: FakeTabs;
 let defaults: FakeSiteDefaults;
 let companion: Companion;
+let client: KeefastClient;
 
 beforeEach(async () => {
   keefast = new FakeKeefast();
@@ -122,7 +123,7 @@ beforeEach(async () => {
     fields: signIn,
   });
   let pairings: Pairing[] = [];
-  const client = new KeefastClient(keefast.connect, {
+  client = new KeefastClient(keefast.connect, {
     load: async () => pairings,
     save: async (saved) => {
       pairings = saved;
@@ -131,6 +132,10 @@ beforeEach(async () => {
   await client.pair();
   defaults = new FakeSiteDefaults();
   companion = new Companion(client, tabs, defaults);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const getLoginsRequests = () => keefast.received.filter((m) => m.action === "get-logins");
@@ -318,6 +323,47 @@ describe("from the shortcut", () => {
 
     expect(await companion.shortcut(1)).toBe("choose");
     expect(tabs.filled).toEqual([]);
+  });
+});
+
+describe("a sign-in over several steps", () => {
+  it("fills the Entry its first step filled on its password step, not asking again", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    expect(await companion.fill(1, bob.uuid)).toBe(true);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.map(({ credentials }) => credentials)).toEqual([
+      withPassword(bob),
+      withPassword(bob),
+    ]);
+    expect(getLoginsRequests()).toHaveLength(1);
+  });
+
+  it("fills that Entry's code on its 2FA step, over the site's Main Entry", async () => {
+    keefast.entries.set("example.com", [alice, carol, { ...bob, totp: "654321" }]);
+    defaults.byOrigin.set("https://example.com", carol.uuid);
+    await companion.entries(1);
+    await companion.fill(1, bob.uuid);
+    tabs.pages.set(1, at("https://example.com/2fa", twoFactor));
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.at(-1)?.credentials).toMatchObject({ username: "bob", totp: "654321" });
+  });
+
+  it("goes back to the site's Main Entry once that sign-in is long over", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    defaults.byOrigin.set("https://example.com", alice.uuid);
+    await companion.entries(1);
+    await companion.fill(1, bob.uuid);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.at(-1)?.credentials).toEqual(withPassword(alice));
   });
 });
 
@@ -536,6 +582,79 @@ describe("a submitted login", () => {
     ]);
   });
 
+  it("asks keefast nothing but to save it: never the site's Entries", async () => {
+    await companion.submitted(1, loginPage, { username: "carol", password: "pa55" });
+
+    expect(keefast.received.map(({ action }) => action)).not.toContain("get-logins");
+  });
+
+  it("takes the username a sign-in's first step submitted, on its password step", async () => {
+    companion.usernameStep(1, "https://example.com", "carol@example.com");
+
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "carol@example.com", password: "pa55", uuid: "" }),
+    ]);
+  });
+
+  it("updates the listed Entry with the first step's username on a 2-step password change", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    companion.usernameStep(1, "https://example.com", "bob");
+
+    await companion.submitted(1, loginPage, { username: "", password: "n3w" });
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "bob", password: "n3w", uuid: "0022" }),
+    ]);
+  });
+
+  it("isn't offered on a 2-step sign-in with a listed Entry", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    companion.usernameStep(1, "https://example.com", "bob");
+
+    await companion.submitted(1, loginPage, { username: "", password: "hunter2" });
+
+    expect(setLoginRequests()).toEqual([]);
+  });
+
+  it("asks keefast nothing when a first step submits its username", async () => {
+    const before = keefast.received.length;
+
+    companion.usernameStep(1, "https://example.com", "carol@example.com");
+
+    expect(keefast.received).toHaveLength(before);
+  });
+
+  it("doesn't take a first step's username from another site, or once the tab has moved on", async () => {
+    companion.usernameStep(1, "https://elsewhere.example", "mallory");
+    companion.usernameStep(2, "https://example.com", "mallory");
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    companion.usernameStep(1, "https://example.com", "carol");
+    companion.navigated(1, "https://other.example");
+    await companion.submitted(1, loginPage, { username: "", password: "pa56" });
+
+    companion.usernameStep(1, "https://example.com", "carol");
+    companion.navigated(1);
+    await companion.submitted(1, loginPage, { username: "", password: "pa57" });
+
+    expect(keefast.saved.map(({ login }) => login)).toEqual(["", "", ""]);
+  });
+
+  it("forgets a first step's username after a few minutes", async () => {
+    vi.useFakeTimers();
+    companion.usernameStep(1, "https://example.com", "carol");
+    vi.advanceTimersByTime(6 * 60_000);
+    vi.useRealTimers();
+
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    expect(keefast.saved).toEqual([expect.objectContaining({ login: "" })]);
+  });
+
   it("can't be saved while keefast is locked", async () => {
     keefast.locked = true;
 
@@ -704,6 +823,9 @@ describe("a site's Main Entry", () => {
 
     expect(await companion.fill(1, bob.uuid)).toBe(true);
     expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    // Long after this sign-in, whose next steps would fill Bob again.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
     expect(await companion.shortcut(1)).toBe("choose");
 
     // Explicit pin works even with autoSetMainOnPick off.
@@ -715,6 +837,7 @@ describe("a site's Main Entry", () => {
     // Explicit unpin clears the Main Entry, and picking again still does not auto-set it.
     await companion.setMainEntry(1, null);
     expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
     expect(await companion.shortcut(1)).toBe("choose");
     await companion.entries(1);
     await companion.fill(1, alice.uuid);
@@ -870,5 +993,182 @@ describe("forgetting everything at once", () => {
 
     expect(getLoginsRequests()).toHaveLength(2);
     expect(await companion.fill(1, "0011")).toBe(true);
+  });
+});
+
+describe("the popup's search, quick-copy and generator", () => {
+  beforeEach(() => {
+    keefast.entries.set("example.com", [alice, bob]);
+    keefast.entries.set("other.test", [{ ...carol, group: "Work / Email" }]);
+  });
+
+  it("asks keefast again for the site's Entries when the user refreshes", async () => {
+    await companion.entries(1);
+    await companion.entries(1);
+    expect(getLoginsRequests()).toHaveLength(1);
+
+    await companion.entries(1, { refresh: true });
+
+    expect(getLoginsRequests()).toHaveLength(2);
+  });
+
+  it("has keefast copy several fields of a site's Entry in turn, bringing no value here", async () => {
+    await companion.entries(1);
+
+    expect(await companion.copyForSite(1, "0022", "username")).toBe(true);
+    expect(await companion.copyForSite(1, "0022", "password")).toBe(true);
+
+    expect(keefast.copied).toEqual([
+      { uuid: "0022", field: "username", value: "bob" },
+      { uuid: "0022", field: "password", value: "hunter2" },
+    ]);
+    expect(getLoginsRequests()).toHaveLength(1);
+    const sent = keefast.received.filter(({ action }) => action === "keefast-copy-field");
+    expect(sent.every(({ url }) => url === "https://example.com/login")).toBe(true);
+  });
+
+  it("copies nothing from an Entry not listed for the site", async () => {
+    await companion.entries(1);
+
+    expect(await companion.copyForSite(1, "0033", "password")).toBe(false);
+    expect(keefast.copied).toEqual([]);
+  });
+
+  it("searches for the page's site on a page it can fill", async () => {
+    const found = await companion.find(1, "carol");
+
+    expect(found.map(({ uuid }) => uuid)).toEqual(["0033"]);
+    const request = keefast.received.find((m) => m.action === "keefast-search-entries")!;
+    expect(request.url).toBe("https://example.com/login");
+  });
+
+  it("searches naming no site on a tab it can't fill, such as a new tab page", async () => {
+    const found = await companion.find(2, "carol");
+
+    expect(found).toEqual([
+      expect.objectContaining({ uuid: "0033", group: "Work / Email", vault: "Personal" }),
+    ]);
+    const request = keefast.received.find((m) => m.action === "keefast-search-entries")!;
+    expect(request).not.toHaveProperty("url");
+    expect(JSON.stringify(found)).not.toContain("pa55");
+  });
+
+  it("doesn't ask keefast for nothing typed", async () => {
+    expect(await companion.find(2, "  ")).toEqual([]);
+    expect(keefast.received.some((m) => m.action === "keefast-search-entries")).toBe(false);
+  });
+
+  it("has keefast copy a found Entry's field naming no site, and gives it to no site", async () => {
+    expect(await companion.copyFound("0033", "totp")).toBe(true);
+
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+    expect(keefast.picked).toEqual([]);
+  });
+
+  it("makes a password on a tab it can't fill, for the user to copy, keeping none to fill", async () => {
+    expect(await companion.generateAnywhere(2)).toBe("G3nerated!");
+    expect(await companion.fillGenerated(2)).toBe(false);
+
+    expect(await companion.copyGenerated("G3nerated!")).toBe(true);
+    expect(keefast.copiedGenerated).toEqual(["G3nerated!"]);
+  });
+
+  it("asks keefast for a password of the length and symbols the palette chose, to fill it", async () => {
+    tabs.pages.set(1, at("https://example.com/sign-up", signUp));
+
+    const password = await companion.generate(1, { length: 16, symbols: false });
+
+    expect(password).toBe("G3neratedxxxxxxx");
+    const asked = keefast.received.find(({ action }) => action === "keefast-generate-password");
+    expect(asked).toMatchObject({ length: 16, symbols: false });
+    expect(await companion.fillGenerated(1)).toBe(true);
+    expect(tabs.newPasswords.at(-1)?.password).toBe("G3neratedxxxxxxx");
+  });
+
+  it("keeps a password made on a page it can fill, to fill it", async () => {
+    tabs.pages.set(1, at("https://example.com/sign-up", signUp));
+
+    expect(await companion.generateAnywhere(1)).toBe("G3nerated!");
+    expect(await companion.fillGenerated(1)).toBe(true);
+  });
+});
+
+describe("copying the TOTP code after filling a login", () => {
+  let copyTotp: boolean;
+
+  beforeEach(() => {
+    copyTotp = true;
+    keefast.entries.set("example.com", [alice, carol]);
+    companion = new Companion(client, tabs, defaults, { copyTotpOnFill: async () => copyTotp });
+  });
+
+  it("has keefast copy the Entry's code after its login is filled, when the user turned it on", async () => {
+    await companion.entries(1);
+
+    expect(await companion.fill(1, "0033")).toBe(true);
+
+    expect(tabs.filled).toEqual([
+      { tab: 1, origin: "https://example.com", credentials: withPassword(carol) },
+    ]);
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+  });
+
+  it("copies nothing while the setting is off, as it is until the user turns it on", async () => {
+    copyTotp = false;
+    await companion.entries(1);
+
+    expect(await companion.fill(1, "0033")).toBe(true);
+    expect(keefast.copied).toEqual([]);
+
+    const unset = new Companion(client, tabs, defaults);
+    await unset.entries(1);
+    expect(await unset.fill(1, "0033")).toBe(true);
+    expect(keefast.copied).toEqual([]);
+  });
+
+  it("leaves the clipboard alone when the page has a 2FA field on this step, which is filled", async () => {
+    tabs.pages.set(1, at("https://example.com/login", { ...signIn, totp: true }));
+    await companion.entries(1);
+
+    expect(await companion.fill(1, "0033")).toBe(true);
+
+    expect(tabs.filled[0]!.credentials.totp).toBe("123456");
+    expect(keefast.copied).toEqual([]);
+  });
+
+  it("copies nothing for an Entry without TOTP, nor for one field filled alone", async () => {
+    await companion.entries(1);
+    expect(await companion.fill(1, "0011")).toBe(true);
+    await companion.entries(1);
+    expect(await companion.fill(1, "0033", { part: "password" })).toBe(true);
+
+    expect(keefast.copied).toEqual([]);
+  });
+
+  it("copies the code of an Entry the shortcut fills", async () => {
+    keefast.entries.set("example.com", [carol]);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+  });
+
+  it("copies the code of an Entry picked from search, once it is given to the site", async () => {
+    keefast.entries.set("example.com", []);
+    keefast.entries.set("other.test", [carol]);
+
+    expect(await companion.fillPicked(1, "0033", false)).toBe(true);
+
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+    const copy = keefast.received.find(({ action }) => action === "keefast-copy-field")!;
+    expect(copy.url).toBe("https://example.com/login");
+  });
+
+  it("still fills when keefast copies nothing", async () => {
+    await companion.entries(1);
+    keefast.entries.set("example.com", [alice]);
+
+    expect(await companion.fill(1, "0033")).toBe(true);
+    expect(keefast.copied).toEqual([]);
   });
 });

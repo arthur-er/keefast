@@ -1,4 +1,5 @@
-//! Locking Vaults: on demand, after inactivity, and when the OS locks or suspends (ADR 0004).
+//! Locking Vaults: on demand, after inactivity, and when the OS locks or suspends (ADR 0004),
+//! and closing them, which locks them and then forgets them rather than keeping them locked.
 //!
 //! A locked Vault drops everything decrypted (its keys and secrets are zeroized as they go)
 //! and keeps only where its Vault file is, and where the user was in it. A Vault with unsaved
@@ -90,6 +91,29 @@ impl Workspace {
     /// [`Self::lock_all`].
     pub fn lock_vault(&mut self, id: VaultId, clipboard: &mut dyn Clipboard) -> Vec<PendingSave> {
         self.request_lock(vec![id], clipboard, false)
+    }
+
+    /// Closes a Vault, unlocked or locked, without quitting: it goes as a lock does, its unsaved
+    /// changes saved first or asked about just the same, and then it isn't kept locked but
+    /// forgotten until it is opened again. Its Vault file stays among the recent ones.
+    pub fn close_vault(&mut self, id: VaultId, clipboard: &mut dyn Clipboard) -> Vec<PendingSave> {
+        if let Some(at) = self.locked.iter().position(|locked| locked.id == id) {
+            self.locked.remove(at);
+            self.leave_closed_vault(id);
+            return Vec::new();
+        }
+        let Some(open) = self.vault_mut(id) else {
+            return Vec::new();
+        };
+        open.close_requested = true;
+        self.request_lock(vec![id], clipboard, false)
+    }
+
+    /// Takes the user off a Vault that closed: to all the Vaults.
+    fn leave_closed_vault(&mut self, id: VaultId) {
+        if self.view.vault() == Some(id) || self.view.entry.is_some_and(|(vault, _)| vault == id) {
+            self.view = View::from(EntryScope::AllVaults);
+        }
     }
 
     /// Tells the Workspace the OS screen locked or the machine is suspending: every Vault
@@ -188,6 +212,7 @@ impl Workspace {
                 return None;
             }
             open.lock_requested = false;
+            open.close_requested = false;
         }
         // Answering is the user's input, so the idle lock doesn't ask again at once.
         self.note_activity();
@@ -247,15 +272,13 @@ impl Workspace {
     /// Locks Vaults now, dropping their decrypted contents. Browser requests waiting on them
     /// are answered that they are locked, and the extensions are told once.
     pub(crate) fn lock_now(&mut self, ids: &[VaultId]) {
-        let before = self.locked.len();
+        let before = self.vaults.len();
         for &id in ids {
             self.lock_one(id);
         }
-        // Passwords the generator gave go with any lock, as what is copied does.
-        if self.locked.len() > before {
+        if self.vaults.len() < before {
+            // Passwords the generator gave go with any lock, as what is copied does.
             self.forget_generated();
-        }
-        if self.locked.len() > before {
             self.announce_locked();
             self.forget_unused_favicons();
         }
@@ -268,6 +291,10 @@ impl Workspace {
         self.cut_off_browser_requests(id);
         let shown_in = self.groups_shown_in(id);
         let open = self.vaults.remove(at);
+        if open.close_requested {
+            self.leave_closed_vault(id);
+            return;
+        }
         let name = open.display_name();
         let view = self.leave_vault(id);
         let at = self.locked.partition_point(|locked| locked.id < id);

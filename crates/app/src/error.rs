@@ -171,6 +171,12 @@ impl From<EditVaultError> for ApiError {
             EditVaultError::Edit(EditError::InRecycleBin) => {
                 "Entries from the browser can't be saved in the Recycle Bin."
             }
+            EditVaultError::Edit(EditError::EntryInRecycleBin) => {
+                "Restore the Entry from the Recycle Bin first."
+            }
+            EditVaultError::Edit(EditError::NotInRecycleBin) => {
+                "The Entry is no longer in the Recycle Bin."
+            }
             EditVaultError::Edit(EditError::FieldNameEmpty) => "Give every custom field a name.",
             EditVaultError::Edit(EditError::FieldNameTaken) => {
                 "Each field needs a name of its own, other than Title, UserName, Password, URL or \

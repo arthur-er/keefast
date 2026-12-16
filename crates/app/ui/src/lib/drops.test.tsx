@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { FilesDropped } from "@/bindings";
 
-vi.mock("@/api", () => ({ onEvent: vi.fn() }));
+// The backend's events, to send one as it would.
+const listeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
+vi.mock("@/api", () => ({
+  onEvent: (name: string, listener: (payload: unknown) => void) => {
+    listeners.set(name, listener);
+    return () => {};
+  },
+}));
 
 const { allPictures, routeDrop, setDropFallback, useDropZone } = await import("./drops");
 
@@ -61,6 +68,16 @@ describe("a dropped file", () => {
 
     expect(routeDrop(drop(["Personal.kdbx"]))).toBe("fallback");
     expect(window).toHaveBeenCalledOnce();
+  });
+
+  it("reaches the window's fallback with no zone showing", () => {
+    const window = vi.fn();
+    setDropFallback(window);
+    landOn(document.body);
+
+    listeners.get("filesDropped")?.(drop(["Personal.kdbx"]));
+
+    expect(window).toHaveBeenCalledWith(drop(["Personal.kdbx"]));
   });
 
   it("goes nowhere once its zone is gone", () => {

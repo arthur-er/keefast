@@ -1,13 +1,15 @@
 //! Files dragged from the desktop onto keefast's window.
 //!
 //! Tauri takes the OS's drops itself (its drag-and-drop handler is on, as on Windows the
-//! webview's own would otherwise get none), so the web UI never sees a dropped file or its path.
+//! webview's own would otherwise get none), so the web UI never sees what a dropped file holds.
 //! It is told where the files are over the window and, once they are dropped, their names and
 //! where they landed, with the drop's number. The part of the UI under that point decides what the
 //! drop is for, such as an Entry's attachments or a TOTP QR code, and hands the number to the
-//! command that reads the files. Each drop is taken once, by the first command that asks for it,
-//! so files dropped on one place can't also be used by another, such as being opened as a Vault
-//! file. Only the latest drop can be taken.
+//! command that reads the files. A drop on no such part is the window's, handed to
+//! `open_dropped_files` to open a Vault file, Key file or Plugin package (`crate::dropped`): only
+//! then does the UI get a path, as it does from a file picker. Each drop is taken once, by the
+//! first command that asks for it, so files dropped on one place can't also be used by another,
+//! such as being opened as a Vault file. Only the latest drop can be taken.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};

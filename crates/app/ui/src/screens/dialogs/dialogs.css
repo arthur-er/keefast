@@ -32,6 +32,13 @@
   .dg-tile.warn { background: var(--warn-bg); color: var(--warn); box-shadow: none; }
   .dg-tile.danger { background: var(--danger-bg); color: var(--danger); box-shadow: none; }
   .dg-tile.accent { background: var(--accent-bg); color: var(--accent-fg); box-shadow: none; }
+  .dg-move { max-height: 280px; }
+  .dg-move .li { height: 34px; gap: 8px; cursor: default; }
+  .dg-move .li + .li { border-top: 0; }
+  .dg-move .li.is-on { background: var(--bg-active); }
+  .dg-move .li.is-current { color: var(--fg-2); }
+  .dg-move .li .dg-gico { width: 22px; height: 22px; border-radius: 5px; }
+  .dg-move .li .dg-gico svg.lucide { width: 14px; height: 14px; }
   .dg-subject { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-inset); border: 1px solid var(--border); }
   .dg-subject .t { font-weight: 500; line-height: 1.25; }
   .dg-subject .u { font-size: var(--text-sm); color: var(--fg-2); line-height: 1.3; }

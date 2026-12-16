@@ -1,16 +1,18 @@
 // Vault settings C: one Vault's own settings, kept in its Vault file (ADR 0005): its name, its
-// Vault file (saving, locking and showing it), its Recycle Bin, how it answers the Companion extension (Default access policy,
+// Vault file (saving, locking, closing and showing it), its Recycle Bin, how it answers the Companion extension (Default access policy,
 // Browser group), its Pairings, its Agent group and Agent pairings, and its master key and encryption. Same page as General
 // Settings C; leaves when the Vault locks.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderOpen, Globe, Lock, PlugZap, Save, Shield } from "lucide-react";
+import { FolderOpen, Globe, Lock, PlugZap, Save, Shield, Trash2, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AccessPolicy, PairingView, VaultId, VaultSettings, VaultSummary } from "@/bindings";
-import { useAgentSettings, useVaultSettings, useWorkspace } from "@/api/queries";
+import type { AccessPolicy, GroupId, PairingView, VaultId, VaultSettings, VaultSummary } from "@/bindings";
+import { useAgentSettings, useGroups, useVaultSettings, useWorkspace } from "@/api/queries";
 import { Button, Popover, PopoverTrigger, Segmented, Switch, toast } from "@/kit";
 import { cn } from "@/lib/utils";
+import { findGroup } from "@/screens/dialogs/logic";
+import { emptyRecycleBin } from "@/screens/vault-browser/actions";
 import { useShell } from "@/shell/state";
 import { vaultStatus } from "@/shell/vaultStatus";
 
@@ -34,6 +36,7 @@ const POLICY_NOTE = "When a site asks for an Entry you haven't decided on for it
 
 const NAME_NOTE = "Shown in the sidebar and when a browser asks for logins.";
 const RECYCLE_NOTE = "Deleted Entries and Groups move to the Recycle Bin, so a delete can be undone.";
+const EMPTY_NOTE = "Deletes everything in the Recycle Bin for good.";
 
 export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?: string }) {
   const snapshot = useWorkspace().data;
@@ -77,7 +80,7 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
           },
           {
             id: "file",
-            search: `Vault file ${settings.location.description} path location kdbx disk save lock status show in folder`,
+            search: `Vault file ${settings.location.description} path location kdbx disk save lock close status show in folder`,
             render: () => <VaultFileRow settings={settings} summary={summary} />,
           },
           {
@@ -93,6 +96,19 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
               </SettingRow>
             ),
           },
+          ...(summary.recycleBin
+            ? [
+                {
+                  id: "emptyRecycleBin",
+                  search: `Empty Recycle Bin ${EMPTY_NOTE} trash delete for good purge`,
+                  render: () => (
+                    <SettingRow label="Empty Recycle Bin" desc={EMPTY_NOTE}>
+                      <EmptyRecycleBinButton vault={vault} bin={summary.recycleBin!} />
+                    </SettingRow>
+                  ),
+                },
+              ]
+            : []),
         ]],
       },
       {
@@ -252,7 +268,29 @@ function VaultFileRow({ settings, summary }: { settings: VaultSettings; summary:
       <Button size="sm" variant="ghost" onClick={() => void api.lockVault(summary.id).catch(fail)}>
         <Lock /> Lock
       </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        title="Close this Vault until it is opened again. Its Vault file stays among the recent ones."
+        onClick={() => void api.closeVault(summary.id).catch(fail)}
+      >
+        <X /> Close
+      </Button>
     </SettingRow>
+  );
+}
+
+/** Empties the Recycle Bin, after a confirmation that starts on Cancel. */
+function EmptyRecycleBinButton({ vault, bin }: { vault: VaultId; bin: GroupId }) {
+  const { actions } = useShell();
+  const groups = useGroups(vault).data;
+  const node = groups ? findGroup(groups, bin) : null;
+  const empty = !node || (node.totalEntries === 0 && node.children.length === 0);
+  return (
+    <Button variant="secondary" className="text-danger" disabled={empty} onClick={() => emptyRecycleBin(vault, node?.totalEntries ?? 0, actions)}>
+      <Trash2 />
+      Empty Recycle Bin…
+    </Button>
   );
 }
 

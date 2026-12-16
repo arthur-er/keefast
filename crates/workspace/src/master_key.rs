@@ -99,6 +99,7 @@ impl PendingCreate {
             revision: Some(revision),
             fetched: Fetched::FromProvider,
             os_locks: None,
+            key_file: self.new.secrets.key_file_to_remember(),
         })
     }
 }
@@ -148,6 +149,8 @@ impl Workspace {
         let open = self.vault_mut(id).ok_or(ChangeKeyError::VaultNotOpen)?;
         open.vault.change_key(&key, now);
         open.note_key_change();
+        // Remembered once the Vault file has the new key: until then the old one still opens it.
+        open.new_key_file = secrets.key_file_to_remember();
         Ok(())
     }
 

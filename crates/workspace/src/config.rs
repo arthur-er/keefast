@@ -1,7 +1,7 @@
 //! The app config: machine-local preferences, kept as TOML in the OS config directory. It never
 //! holds secrets (ADR 0005).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use keefast_core::{CharacterRecipe, PassphraseRecipe};
 use crate::atomic_file;
 use crate::generator::{GeneratorMode, GeneratorSettings};
 use crate::storage::VaultLocation;
+use crate::window_geometry::WindowGeometry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -48,6 +49,19 @@ pub struct AppConfig {
     /// Whether keefast checks for updates on its own: `None` until the user is asked, as keefast
     /// makes no network requests they haven't agreed to (ADR 0014).
     pub check_for_updates: Option<bool>,
+    /// The Groups the user collapsed in the sidebar, by UUID in hex. A UI preference of this
+    /// machine, not the Vault file's `IsExpanded`, so collapsing one isn't an edit to save and
+    /// Merge (ADR 0002).
+    pub collapsed_groups: BTreeSet<String>,
+    /// Where the window was and how big, as the user last left it; `None` until then, when it
+    /// opens at its default size in the middle of the screen.
+    pub window: Option<WindowGeometry>,
+    /// Whether the Key file that last unlocked each recent Vault file is remembered, to be
+    /// offered again when it is unlocked next. On unless the user turns it off (ADR 0004).
+    pub remember_key_files: bool,
+    /// The Key file that last unlocked each recent Vault file: where it is, never what it holds.
+    /// Kept in the config file with the recent Vault file, and forgotten with it.
+    pub key_files: HashMap<VaultLocation, PathBuf>,
 }
 
 /// How wide the Vault browser's sidebar and Entry list are, in logical pixels, as the user
@@ -125,6 +139,10 @@ impl Default for AppConfig {
             shortcuts: BTreeMap::new(),
             close_to_tray: false,
             check_for_updates: None,
+            collapsed_groups: BTreeSet::new(),
+            window: None,
+            remember_key_files: true,
+            key_files: HashMap::new(),
         }
     }
 }
@@ -222,6 +240,14 @@ struct ConfigFile {
     /// Left out until the user is asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     check_for_updates: Option<bool>,
+    /// The UUIDs, in hex, of the Groups collapsed in the sidebar.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    collapsed_groups: BTreeSet<String>,
+    remember_key_files: bool,
+    /// `[window]`, left out until the window has been placed by the user. Read leniently: a
+    /// table this version doesn't understand opens the window at its default place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<toml::Value>,
 }
 
 impl Default for ConfigFile {
@@ -232,7 +258,9 @@ impl Default for ConfigFile {
 
 /// A Vault file's location, tagged with its Storage provider:
 /// `{ provider = "local", path = "/home/me/personal.kdbx" }` or
-/// `{ provider = "dropbox", path = "/Vaults/Personal.kdbx" }`.
+/// `{ provider = "dropbox", path = "/Vaults/Personal.kdbx" }`. A recent Vault file may also
+/// have `key_file = "/media/usb/personal.keyx"`, the Key file that last unlocked it, which
+/// versions before it ignore.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum StoredLocation {
@@ -240,9 +268,44 @@ enum StoredLocation {
     Dropbox { path: String },
 }
 
+/// The window's place: `[window]` with `x`, `y`, `width`, `height` and `maximized`.
+#[derive(Serialize, Deserialize)]
+struct WindowFile {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
 impl From<ConfigFile> for AppConfig {
     fn from(file: ConfigFile) -> Self {
+        let key_files = file
+            .recent_vaults
+            .iter()
+            .filter_map(|recent| {
+                let path = recent
+                    .get("key_file")?
+                    .as_str()
+                    .filter(|path| !path.is_empty())?;
+                Some((read_location(recent.clone())?, PathBuf::from(path)))
+            })
+            .collect();
         Self {
+            key_files,
+            remember_key_files: file.remember_key_files,
+            window: file
+                .window
+                .and_then(|window| window.try_into::<WindowFile>().ok())
+                .filter(|window| window.width > 0 && window.height > 0)
+                .map(|window| WindowGeometry {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                }),
             recent_vaults: file
                 .recent_vaults
                 .into_iter()
@@ -269,6 +332,7 @@ impl From<ConfigFile> for AppConfig {
             shortcuts: file.shortcuts,
             close_to_tray: file.close_to_tray,
             check_for_updates: file.check_for_updates,
+            collapsed_groups: file.collapsed_groups,
         }
     }
 }
@@ -288,7 +352,17 @@ impl From<&AppConfig> for ConfigFile {
             recent_vaults: config
                 .recent_vaults
                 .iter()
-                .filter_map(write_location)
+                .filter_map(|location| {
+                    let mut recent = write_location(location)?;
+                    let key_file = config
+                        .key_files
+                        .get(location)
+                        .and_then(|path| path.to_str());
+                    if let (Some(table), Some(key_file)) = (recent.as_table_mut(), key_file) {
+                        table.insert("key_file".to_owned(), key_file.into());
+                    }
+                    Some(recent)
+                })
                 .collect(),
             generator: toml::Value::try_from(GeneratorFile::from(&config.generator)).ok(),
             last_login_vault: config.last_login_vault.as_ref().and_then(write_location),
@@ -296,6 +370,18 @@ impl From<&AppConfig> for ConfigFile {
             shortcuts: config.shortcuts.clone(),
             close_to_tray: config.close_to_tray,
             check_for_updates: config.check_for_updates,
+            collapsed_groups: config.collapsed_groups.clone(),
+            remember_key_files: config.remember_key_files,
+            window: config.window.and_then(|window| {
+                toml::Value::try_from(WindowFile {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                })
+                .ok()
+            }),
         }
     }
 }

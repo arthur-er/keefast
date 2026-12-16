@@ -6,6 +6,7 @@ mod attachments;
 mod background;
 mod browser;
 mod browser_hosts;
+mod bulk;
 mod cache;
 mod clipboard;
 mod clock;
@@ -22,6 +23,7 @@ mod secret_store;
 mod storage;
 mod totp_qr;
 mod unlock_secrets;
+mod window_geometry;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -43,14 +45,15 @@ pub use attachments::{read_attachment, write_attachment};
 pub use background::settled_vault_file_changes;
 pub use browser::{
     AccessAnswer, AccessId, AccessRequest, BrowserHandled, BrowserReply, BrowserSession,
-    ConnectionId, FormFill, FormPick, KEEPASSXC_VERSION, LoginId, LoginRequest, LoginTarget,
-    Outgoing, PairingId, PairingRequest, PendingAccess, PendingLogin, PendingPairing,
+    ConnectionId, FormFill, FormPick, KEEPASSXC_VERSION, LoginEdits, LoginId, LoginRequest,
+    LoginTarget, Outgoing, PairingId, PairingRequest, PendingAccess, PendingLogin, PendingPairing,
     ProtocolError,
 };
 pub use browser_hosts::{
     ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
     LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
+pub use bulk::{EntriesChanged, EntryRef};
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
@@ -78,6 +81,7 @@ pub use storage::{
 };
 pub use totp_qr::{QrModules, TotpQrError, read_totp_qr, totp_qr};
 pub use unlock_secrets::{NewKeyError, UnlockSecrets, write_new_key_file};
+pub use window_geometry::{MonitorArea, WindowGeometry, WindowPlacement, place_window};
 
 /// A Vault the Workspace has open, unlocked or locked. Vaults are numbered in the order they
 /// were opened, and keep their number while locked.
@@ -445,6 +449,11 @@ pub struct OpenVault {
     key_changed_at: Option<u64>,
     /// Whether a save was asked for while another was running.
     save_requested: bool,
+    /// Whether the Vault closes rather than locks once its lock goes through.
+    close_requested: bool,
+    /// The Key file of a new master key, remembered for the Vault file once a save has written
+    /// that key (see [`UnlockSecrets::key_file_to_remember`]).
+    new_key_file: Option<Option<PathBuf>>,
 }
 
 impl OpenVault {
@@ -482,6 +491,12 @@ impl OpenVault {
     /// It is hidden from the Entry list, the browser and the copy commands meanwhile.
     pub fn is_locking(&self) -> bool {
         self.lock_requested
+    }
+
+    /// Whether the Vault is waiting to close, rather than lock, until its unsaved changes are
+    /// saved or discarded.
+    pub fn is_closing(&self) -> bool {
+        self.lock_requested && self.close_requested
     }
 
     /// Whether the last save failed and the Vault hasn't been saved since.
@@ -556,6 +571,7 @@ impl PendingOpen {
             revision,
             fetched,
             os_locks: Some(self.os_locks),
+            key_file: self.secrets.key_file_to_remember(),
         })
     }
 
@@ -600,6 +616,8 @@ pub struct UnlockedVault {
     /// For a Vault unlocked with its key, how many OS locks and suspends there had been when
     /// the unlock began; `None` for a Vault just created.
     os_locks: Option<u64>,
+    /// The Key file to remember for the Vault file (see [`UnlockSecrets::key_file_to_remember`]).
+    key_file: Option<Option<PathBuf>>,
 }
 
 /// A save that has not run yet: a snapshot of the Vault, so the slow part (key derivation,
@@ -1031,6 +1049,25 @@ impl Workspace {
         }
     }
 
+    /// The Groups the user collapsed in the sidebar, by UUID in hex.
+    pub fn collapsed_groups(&self) -> &std::collections::BTreeSet<String> {
+        &self.config.collapsed_groups
+    }
+
+    /// Collapses or expands a Group in the sidebar, and remembers it in the app config, on this
+    /// machine only: the Vault file isn't changed.
+    pub fn set_group_collapsed(&mut self, group: GroupId, collapsed: bool) {
+        let hex = group.to_hex();
+        let changed = if collapsed {
+            self.config.collapsed_groups.insert(hex)
+        } else {
+            self.config.collapsed_groups.remove(&hex)
+        };
+        if changed {
+            self.save_config();
+        }
+    }
+
     /// Changes how wide the Vault browser's panes are, and remembers it in the app config.
     pub fn set_pane_widths(&mut self, widths: PaneWidths) {
         if self.config.pane_widths != widths {
@@ -1145,11 +1182,64 @@ impl Workspace {
         })
     }
 
+    /// Forgets a recent Vault file, and the Key file that last unlocked it with it.
     pub fn forget_recent(&mut self, location: &VaultLocation) {
         self.config
             .recent_vaults
             .retain(|recent| recent != location);
+        self.config.key_files.remove(location);
         self.save_config();
+    }
+
+    /// The Key file that last unlocked the Vault file at `location`, if keefast remembers it.
+    /// Only where it is: keefast never keeps a Key file's contents (ADR 0004).
+    pub fn remembered_key_file(&self, location: &VaultLocation) -> Option<&Path> {
+        self.config.key_files.get(location).map(PathBuf::as_path)
+    }
+
+    /// Whether the Key file that last unlocked each recent Vault file is remembered.
+    pub fn remember_key_files(&self) -> bool {
+        self.config.remember_key_files
+    }
+
+    /// Turns remembering Key files on or off, and remembers the choice in the app config.
+    /// Turned off, every Key file remembered so far is forgotten at once.
+    pub fn set_remember_key_files(&mut self, remember: bool) {
+        self.config.remember_key_files = remember;
+        if !remember {
+            self.config.key_files.clear();
+        }
+        self.save_config();
+    }
+
+    /// Remembers the Key file that unlocked, or is now the key of, the Vault file at `location`
+    /// (`Some(None)`: none, so one remembered before is forgotten), if Key files are remembered.
+    fn remember_key_file(&mut self, location: &VaultLocation, key_file: Option<Option<PathBuf>>) {
+        let Some(key_file) = key_file.filter(|_| self.config.remember_key_files) else {
+            return;
+        };
+        let changed = match key_file {
+            Some(path) => {
+                self.config.key_files.insert(location.clone(), path.clone()) != Some(path)
+            }
+            None => self.config.key_files.remove(location).is_some(),
+        };
+        if changed {
+            self.save_config();
+        }
+    }
+
+    /// Where the window was and how big, as the user last left it.
+    pub fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.config.window
+    }
+
+    /// Remembers where the window is and how big, in the app config, if it moved.
+    pub fn set_window_geometry(&mut self, geometry: WindowGeometry) {
+        if self.config.window != Some(geometry) {
+            self.config.window = Some(geometry);
+            self.save_config();
+        }
     }
 
     fn remember_recent(&mut self, location: &VaultLocation) {
@@ -1317,6 +1407,7 @@ impl Workspace {
 
     fn add(&mut self, unlocked: UnlockedVault) -> VaultId {
         self.remember_recent(&unlocked.location);
+        self.remember_key_file(&unlocked.location, unlocked.key_file.clone());
         if let Some(open) = self.open_vault_at(&unlocked.location) {
             return open;
         }
@@ -1361,6 +1452,8 @@ impl Workspace {
             online,
             key_changed_at: None,
             save_requested: false,
+            close_requested: false,
+            new_key_file: None,
         };
         let at = self.vaults.partition_point(|open| open.id < id);
         self.vaults.insert(at, open);
@@ -1877,6 +1970,7 @@ impl Workspace {
     pub fn finish_save(&mut self, finished: FinishedSave) -> Result<(), SaveVaultError> {
         // Read before the Merge, which may take the Group shown away.
         let shown_in = self.groups_shown_in(finished.id);
+        let mut new_key_file = None;
         let Some(open) = self
             .vaults
             .iter_mut()
@@ -1926,6 +2020,11 @@ impl Workspace {
                     // machine still has to Merge what Dropbox holds, which has the old key.
                     if problem != Some(SyncProblem::Offline) {
                         open.key_change_saved(finished.edits);
+                        if open.key_changed_at.is_none()
+                            && let Some(key_file) = open.new_key_file.take()
+                        {
+                            new_key_file = Some((open.location.clone(), key_file));
+                        }
                     }
                 }
                 (Ok(()), problem)
@@ -1956,6 +2055,9 @@ impl Workspace {
         if merged {
             // The Merge may have taken away the Group or Entry the user is in.
             self.keep_view_to_what_exists(&shown_in);
+        }
+        if let Some((location, key_file)) = new_key_file {
+            self.remember_key_file(&location, Some(key_file));
         }
         if lock {
             self.lock_now(&[finished.id]);

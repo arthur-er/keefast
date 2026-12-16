@@ -1,8 +1,8 @@
 // The toolbar over the Entry list and detail: where the user is, the countdown to the clipboard
-// clearing, the save status (a popover with each open Vault), and the command palette's button. Under it, the last Merge notice.
+// clearing, the save status (a popover with each open Vault, to save or lock it), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
-import { Command, FileSearch, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
+import { Command, FileSearch, GitMerge, Hash, LayoutGrid, Lock, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Scope } from "@/bindings";
@@ -18,7 +18,7 @@ import { scopeVault } from "./hooks";
 import { COLOR_NAMES, dotClass, groupPath } from "./Sidebar";
 import { smartListName } from "./smartLists";
 import { useShell } from "./state";
-import { showView, useView } from "./view";
+import { showView, useShowScope, useView } from "./view";
 import { toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
 
 export function Toolbar() {
@@ -39,6 +39,8 @@ export function Toolbar() {
 
 function Crumbs() {
   const view = useView();
+  const { actions } = useShell();
+  const showScope = useShowScope();
   const snapshot = useWorkspace().data;
   const scope = view?.scope;
   const vaultId = scope ? (scopeVault(scope) ?? undefined) : undefined;
@@ -75,22 +77,41 @@ function Crumbs() {
   const vault = snapshot?.vaults.find((v) => v.id === scope.vault);
   if (!vault) return null;
   const Icon = vaultIcon(vault);
-  const parts = [vault.name];
+  // Each crumb but the last goes there: the Vault's Entries, then each Group down the path.
+  const parts: { label: string; scope: Scope }[] = [{ label: vault.name, scope: { kind: "vault", vault: vault.id } }];
   if (scope.kind === "group" && groups) {
     const path = groupPath(groups, scope.group).slice(1);
-    parts.push(...path.map((group) => (group.isRecycleBin ? "Recycle Bin" : group.name)));
+    parts.push(
+      ...path.map((group) => ({
+        label: group.isRecycleBin ? "Recycle Bin" : group.name,
+        scope: { kind: "group", vault: vault.id, group: group.id } as Scope,
+      })),
+    );
   }
-  if (scope.kind === "smartList") parts.push(smartListName(scope.list));
+  if (scope.kind === "smartList") parts.push({ label: smartListName(scope.list), scope });
+  const go = (to: Scope) =>
+    actions.leave(() => {
+      actions.showBrowser();
+      showScope(to);
+    });
   return (
-    <div className="crumbs min-w-0">
+    <nav className="crumbs min-w-0" aria-label="Breadcrumbs">
       <Icon />
       {parts.map((part, index) => (
         <Fragment key={index}>
           {index > 0 && <span className="sep">/</span>}
-          {index === parts.length - 1 ? <b className="truncate">{part}</b> : <span className="truncate">{part}</span>}
+          {index === parts.length - 1 ? (
+            <b className="truncate" aria-current="location">
+              {part.label}
+            </b>
+          ) : (
+            <button type="button" className="crumb truncate" onClick={() => go(part.scope)}>
+              {part.label}
+            </button>
+          )}
         </Fragment>
       ))}
-    </div>
+    </nav>
   );
 }
 
@@ -157,6 +178,21 @@ function StatusButton() {
                 <span className={cn("status-dot", dotClass(own.tone))} />
                 {own.short}
               </span>
+              {vault.state === "unlocked" && (
+                <span className="hstack gap-0.5">
+                  <IconButton
+                    size="sm"
+                    label={`Save ${vault.name}`}
+                    disabled={!vault.unsavedChanges && !vault.saveFailed}
+                    onClick={() => void api.saveVault(vault.id).catch(showError)}
+                  >
+                    <Save />
+                  </IconButton>
+                  <IconButton size="sm" label={`Lock ${vault.name}`} onClick={() => void api.lockVault(vault.id).catch(showError)}>
+                    <Lock />
+                  </IconButton>
+                </span>
+              )}
             </div>
           );
         })}

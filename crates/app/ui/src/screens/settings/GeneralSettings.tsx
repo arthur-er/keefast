@@ -114,6 +114,19 @@ export function GeneralSettings({ section }: { section?: string }) {
               </SettingRow>
             ),
           },
+          {
+            id: "rememberKeyFiles",
+            search: "Remember Key files Offer the Key file that last unlocked each Vault file again keyfile forget",
+            render: () => (
+              <SettingRow label="Remember Key files" desc="Offer the Key file that last unlocked each Vault file again. Only where it is is kept, never what it holds">
+                <Switch
+                  label="Remember Key files"
+                  checked={settings.rememberKeyFiles}
+                  onCheckedChange={(enabled) => change({ rememberKeyFiles: enabled }, () => api.setRememberKeyFiles(enabled))}
+                />
+              </SettingRow>
+            ),
+          },
         ]],
       },
       {
@@ -188,7 +201,10 @@ export function GeneralSettings({ section }: { section?: string }) {
         cards: [[{ id: "account", search: "Dropbox account connect disconnect sync cloud", render: () => <DropboxAccount /> }]],
       });
     }
-    list.push(
+    // Before a Vault is unlocked (General Settings shows in Open a Vault), Plugins and Agent hosts
+    // can't be reached yet.
+    const anyUnlocked = snapshot?.vaults.some((vault) => vault.state === "unlocked") ?? false;
+    if (anyUnlocked) list.push(
       {
         id: "plugins",
         name: "Plugins",
@@ -201,6 +217,8 @@ export function GeneralSettings({ section }: { section?: string }) {
         desc: "Answer the prompts of keefast Headless hosts that serve your Vaults to AI Agents.",
         cards: [[{ id: "agentHosts", search: "Agent hosts Approver Headless host prompts pair keefast-agent", render: () => <AgentHostsLink onManage={() => actions.openAgentHosts()} /> }]],
       },
+    );
+    list.push(
       {
         id: "network",
         name: "Network",
@@ -611,6 +629,10 @@ const KEYS: readonly [string, readonly KeyRow[]][] = [
     ["Entry history", "history"],
     ["Generate a password", "generatePassword"],
     ["Delete Entry", "deleteEntry"],
+    ["Duplicate Entry", "duplicateEntry"],
+  ]],
+  ["Groups", [
+    ["Rename Group", "renameGroup"],
   ]],
 ];
 

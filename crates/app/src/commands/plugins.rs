@@ -345,6 +345,27 @@ pub async fn choose_plugin_package(
     Ok(Some(PluginOffer::new(text, offer)))
 }
 
+/// Says what installing the Plugin package at `path`, dropped on the window, would do, as
+/// `choose_plugin_package` does for one chosen. Installs nothing: installing still takes the
+/// user's agreement to what it asks for (ADR 0009). Only a `.kfplugin` file is read.
+#[tauri::command]
+#[specta::specta]
+pub async fn inspect_plugin_package(core: Core<'_>, path: String) -> ApiResult<PluginOffer> {
+    let file = Path::new(&path);
+    let is_package = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kfplugin"));
+    if !is_package {
+        return Err(ApiError::invalid(
+            "Only a keefast Plugin package (.kfplugin) installs a Plugin.",
+        ));
+    }
+    let bytes = read(file).await?;
+    let offer = core.read_plugins(|store, host| store.inspect(host, &bytes))?;
+    Ok(PluginOffer::new(path, offer))
+}
+
 /// Installs the package `choose_plugin_package` showed, or updates the installed Plugin to it,
 /// if it is still the package with `digest`.
 #[tauri::command]

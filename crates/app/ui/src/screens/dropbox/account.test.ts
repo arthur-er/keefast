@@ -8,7 +8,7 @@ function vault(name: string, provider: "local" | "dropbox", state: VaultSummary[
   return {
     id: name.length,
     name,
-    location: { provider, path: `/Vaults/${name}.kdbx`, name, description: name },
+    location: { provider, path: `/Vaults/${name}.kdbx`, name, description: name, keyFile: null },
     state,
     unsavedChanges: false,
     saving: false,

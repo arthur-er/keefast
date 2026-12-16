@@ -2,13 +2,18 @@
 // keefast for the page's Entries, and fill the one the user picks, with its TOTP code on a 2FA
 // step; search the paired Vaults for one when none is for the site, and fill the one picked; or
 // fill a password keefast's generator made. Entries' passwords and TOTP codes stay here, never
-// in the popup or the palette, and only until filled; they show only a generated password, for
-// the user to see what they sign up with. Then, what the page does: offer keefast the logins
-// the user submits there that it doesn't have yet. On a payment form, list the Entries with a
+// in the popup or the palette, for two minutes at most, so that a sign-in's next steps fill the
+// Entry its first step did; they show only a generated password, for the user to see what they
+// sign up with. Then, what the page does: offer keefast the logins the user submits there that
+// it doesn't have yet, with the username a first step submitted alone, kept here in memory for
+// a few minutes, when the password's step has none. On a payment form, list the Entries with a
 // Card and fill the one the user picks (ADR 0010), whose values likewise stay here until filled.
 // A site with several Entries may have a Main Entry, remembered here by UUID alone, which the
-// icons and the shortcut fill without asking; never a Card. For the context menu, keefast
-// copies an Entry's field to the clipboard itself, so copying brings no value here.
+// icons and the shortcut fill without asking; never a Card. For the context menu and the popup,
+// keefast copies an Entry's field, or a password its generator made, to the clipboard itself, so
+// copying brings no value here; when the user lets it, keefast copies an Entry's TOTP code so
+// right after its login is filled, for the site's 2FA step to come. The popup also searches, and
+// makes passwords, on a tab with no site to fill.
 import nacl from "tweetnacl";
 import type { SubmittedLogin } from "./capture";
 import { encodeBase64 } from "./crypto";
@@ -18,6 +23,7 @@ import {
   type CopyableField,
   type Entry,
   type FoundEntry,
+  type GeneratorOverrides,
   type KeefastClient,
 } from "./keefast";
 import { type CardValues, type PaymentToken, valuesFor } from "./payment";
@@ -104,6 +110,17 @@ const NO_DEFAULTS: SiteDefaultsStore = {
   autoSetOnPick: async () => false,
 };
 
+/** What the user chose for the extension, which the Companion reads when it needs it. */
+export interface CompanionSettings {
+  /**
+   * Whether, right after filling a login on a page with no 2FA field yet, keefast copies the
+   * Entry's TOTP code, for the site's 2FA step to come.
+   */
+  copyTotpOnFill(): Promise<boolean>;
+}
+
+const NO_SETTINGS: CompanionSettings = { copyTotpOnFill: async () => false };
+
 /** An Entry as the popup and the palette list it, without its password. */
 export interface EntrySummary {
   uuid: string;
@@ -133,6 +150,18 @@ const KEEP_GENERATED_MS = 2 * 60_000;
  * there from one keefast already has.
  */
 const KNOW_ENTRIES_MS = 15 * 60_000;
+
+/**
+ * How long the Entry filled in a tab is filled again, rather than the site's Main Entry, on the
+ * sign-in's next steps: its password step, then its 2FA step.
+ */
+const FILLED_STEPS_MS = 5 * 60_000;
+
+/**
+ * How long the username a sign-in's first step submitted alone is kept, in memory only, for its
+ * password step.
+ */
+const KEEP_USERNAME_STEP_MS = 5 * 60_000;
 
 /** Kept for a tab until its expiry. */
 interface Kept {
@@ -165,21 +194,33 @@ interface KnownEntry {
   passwordHash: string;
 }
 
-/** What the extension knows of the site in a tab, to make sense of logins submitted there. */
+/** What the extension knows of a site in a tab, to make sense of logins submitted there. */
 interface Known {
   origin: string;
   entries: KnownEntry[];
-  /** The Entry last filled in the tab. */
+  /** The Entry last filled in the tab, and when. */
   filled?: string;
+  filledAt?: number;
   /** The logins already offered to keefast from the tab, hashed. */
   offered: Set<string>;
   expiry?: ReturnType<typeof setTimeout>;
 }
 
+/** The username a sign-in's first step submitted alone, until its password step. */
+interface UsernameStep extends Kept {
+  username: string;
+}
+
+/** The key of what is kept for a site in a tab: the page's and its frames' sites each have one. */
+const siteKey = (tab: number, origin: string) => `${tab} ${origin}`;
+
 export class Companion {
   private listed = new Map<number, Listed>();
-  private known = new Map<number, Known>();
+  /** By {@link siteKey}. */
+  private known = new Map<string, Known>();
   private generated = new Map<number, Generated>();
+  /** By {@link siteKey}. */
+  private usernameSteps = new Map<string, UsernameStep>();
   /** Salts the hashes kept of passwords, so they can't be looked up. */
   private readonly salt = nacl.randomBytes(32);
 
@@ -187,18 +228,21 @@ export class Companion {
     private readonly client: KeefastClient,
     private readonly tabs: Tabs,
     private readonly defaults: SiteDefaultsStore = NO_DEFAULTS,
+    private readonly settings: CompanionSettings = NO_SETTINGS,
   ) {}
 
   /**
    * The Entries that can fill the page in `tab`, or none if the extension can't fill the page.
    * On a 2FA step (or with `filter: "totp"`), those are the Entries with TOTP; with
    * `filter: "all"`, all matching Entries are returned. When a Main Entry is saved for the site
-   * and present among the returned Entries, it is sorted first and named in `mainEntry`.
+   * and present among the returned Entries, it is sorted first and named in `mainEntry`. With
+   * `refresh`, keefast is asked again rather than the Entries it gave a moment ago reused.
    */
   async entries(
     tab: number,
-    options?: { filter?: "totp" | "all" },
+    options?: { filter?: "totp" | "all"; refresh?: boolean },
   ): Promise<PageEntries | undefined> {
+    if (options?.refresh) this.forget(tab);
     const listed = await this.listFor(tab);
     if (!listed) return undefined;
     const filling =
@@ -259,7 +303,8 @@ export class Companion {
         : part === "username" || part === "password"
           ? entries
           : entriesFilling(listed);
-    this.forget(tab);
+    // Kept until it expires, not dropped once filled: the sign-in's next step, such as its
+    // password or 2FA step, fills the same Entry.
     let filled = false;
     if (part === "login") {
       const credentials: Credentials = { username: entry.username, password: entry.password };
@@ -267,9 +312,15 @@ export class Companion {
         // Asked now, not taken from the listing: the code changes every 30 seconds or so.
         credentials.totp = await this.client.totp(entry.uuid);
         // keefast gives it only while the Entry is the site's: listing it again may tell.
-        if (credentials.totp === undefined && isTwoFactorStep(fields)) return false;
+        if (credentials.totp === undefined && isTwoFactorStep(fields)) {
+          this.forget(tab);
+          return false;
+        }
       }
       filled = await this.tabs.fill(tab, origin, credentials);
+      if (filled && entry.hasTotp && !fields.totp) {
+        await this.copyTotpForNextStep(entry.uuid, listed.url, listed.submitUrl);
+      }
     } else if (part === "username") {
       filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
     } else if (part === "password") {
@@ -280,8 +331,8 @@ export class Companion {
       if (totp === undefined) return false;
       filled = await this.tabs.fillPart(tab, origin, "totp", totp);
     }
-    const known = this.known.get(tab);
-    if (filled && known?.origin === origin) known.filled = entry.uuid;
+    const known = this.known.get(siteKey(tab, origin));
+    if (filled && known) this.noteFilled(known, entry.uuid);
     if (filled && !options?.fromShortcut) {
       await this.maybeAutoSetMain(origin, matching, entry.uuid);
     }
@@ -327,6 +378,9 @@ export class Companion {
       if (fields.totp && entry.totp !== undefined) credentials.totp = entry.totp;
       if (isTwoFactorStep(fields) && credentials.totp === undefined) return false;
       filled = await this.tabs.fill(tab, origin, credentials);
+      if (filled && entry.totp !== undefined && !fields.totp) {
+        await this.copyTotpForNextStep(entry.uuid, page.url, page.submitUrl);
+      }
     } else if (part === "username") {
       filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
     } else if (part === "password") {
@@ -339,7 +393,7 @@ export class Companion {
     if (!known.entries.some((other) => other.uuid === entry.uuid)) {
       known.entries.push(this.knownEntry(entry));
     }
-    if (filled) known.filled = entry.uuid;
+    if (filled) this.noteFilled(known, entry.uuid);
     // Only once the site is added to the Entry: keefast lists it for the site from then on, so
     // it can be the site's Main Entry.
     if (filled && addUrl && before?.origin === origin) {
@@ -394,12 +448,16 @@ export class Companion {
 
   /**
    * A new password from keefast's generator, for the page in `tab`, or none if the extension
-   * can't fill the page. It is kept for a while for {@link fillGenerated} to fill.
+   * can't fill the page. It is kept for a while for {@link fillGenerated} to fill. With
+   * `overrides`, its length or symbols differ from the user's settings for this password.
    */
-  async generate(tab: number): Promise<string | undefined> {
+  async generate(tab: number, overrides?: GeneratorOverrides): Promise<string | undefined> {
     const page = await this.tabs.inspect(tab);
     if (!page) return undefined;
-    const password = await this.client.generatePassword();
+    const password =
+      overrides && (overrides.length !== undefined || overrides.symbols !== undefined)
+        ? await this.client.generatePasswordWith(overrides)
+        : await this.client.generatePassword();
     drop(this.generated, tab);
     this.generated.set(tab, {
       origin: page.origin,
@@ -449,7 +507,7 @@ export class Companion {
           : part === "username" || part === "password"
             ? listed.entries
             : entriesFilling(listed);
-      const target = await this.pickSingleOrMain(listed.origin, entries);
+      const target = await this.pickSingleOrMain(tab, listed.origin, entries);
       if (target && (await this.fill(tab, target.uuid, { part, fromShortcut: true }))) {
         return "filled";
       }
@@ -470,7 +528,7 @@ export class Companion {
     if (!listed) return "choose";
     const entries =
       field === "totp" ? listed.entries.filter((entry) => entry.hasTotp) : listed.entries;
-    const target = await this.pickSingleOrMain(listed.origin, entries);
+    const target = await this.pickSingleOrMain(tab, listed.origin, entries);
     if (!target) return "choose";
     const copied = await this.client.copyField(target.uuid, field, listed.url, listed.submitUrl);
     if (!copied) {
@@ -518,11 +576,129 @@ export class Companion {
   }
 
   /**
-   * Offers keefast a login the user submitted on `page`, in `tab`, for the user to save there,
-   * unless it is an Entry keefast listed for the site, or was offered already. It updates the
-   * Entry it changes the password of, when the extension knows which. Waits for the user.
+   * Has keefast copy a `field` of the Entry `uuid` listed for the site in `tab`, for the popup's
+   * quick-copy buttons; says whether it did. Unlike {@link copyListed}, the site's Entries stay
+   * listed, so the user can copy another field of it next. It may become the site's Main Entry,
+   * as a fill would.
    */
-  async submitted(tab: number, page: Page, login: SubmittedLogin): Promise<void> {
+  async copyForSite(tab: number, uuid: string, field: CopyableField): Promise<boolean> {
+    const listed = await this.listFor(tab);
+    const entry = listed?.entries.find((item) => item.uuid === uuid);
+    if (!listed || !entry) return false;
+    const matching =
+      field === "totp" ? listed.entries.filter((item) => item.hasTotp) : listed.entries;
+    const copied = await this.client.copyField(uuid, field, listed.url, listed.submitUrl);
+    if (!copied) {
+      // keefast may no longer give the Entry to the site.
+      this.forget(tab);
+      return false;
+    }
+    await this.maybeAutoSetMain(listed.origin, matching, uuid);
+    return true;
+  }
+
+  /**
+   * The Entries in the paired Vaults matching `query`, for the popup: for the page in `tab`, as
+   * {@link search} finds them, or, on a tab with no site to fill, such as a new tab page or a
+   * PDF, naming no site. Never their passwords, and nothing for an empty query.
+   */
+  async find(tab: number, query: string): Promise<FoundEntry[]> {
+    if (query.trim() === "") return [];
+    const page = await this.tabs.inspect(tab);
+    return page
+      ? this.client.search(page.url, page.submitUrl, query)
+      : this.client.searchWithoutSite(query);
+  }
+
+  /**
+   * Has keefast copy a `field` of the Entry `uuid` that {@link find} found, naming no site:
+   * keefast remembers nothing for one, and the value comes neither here nor to a page. Says
+   * whether it copied.
+   */
+  copyFound(uuid: string, field: CopyableField): Promise<boolean> {
+    return this.client.copyFieldWithoutSite(uuid, field);
+  }
+
+  /**
+   * A new password from keefast's generator, for the popup on any tab: kept for
+   * {@link fillGenerated} when the extension can fill the page in `tab`, as {@link generate}
+   * keeps it, and otherwise only shown, for the user to copy.
+   */
+  async generateAnywhere(tab: number): Promise<string> {
+    return (await this.generate(tab)) ?? (await this.client.generatePassword());
+  }
+
+  /**
+   * Has keefast copy `password`, one its generator just made for the extension, so that keefast
+   * clears it after its wait and keeps it out of clipboard history; says whether it did.
+   */
+  copyGenerated(password: string): Promise<boolean> {
+    return this.client.copyGenerated(password);
+  }
+
+  /**
+   * After a login was filled on a page with no 2FA field yet, has keefast copy the Entry's
+   * current TOTP code, when the user lets it, so the code is ready for the site's 2FA step and
+   * keefast clears it after its wait. Copying is a convenience: it failing leaves the fill as it
+   * was.
+   */
+  private async copyTotpForNextStep(
+    uuid: string,
+    url: string,
+    submitUrl: string | undefined,
+  ): Promise<void> {
+    try {
+      if (!(await this.settings.copyTotpOnFill())) return;
+      await this.client.copyField(uuid, "totp", url, submitUrl);
+    } catch {
+      // keefast copied nothing; the login is filled all the same.
+    }
+  }
+
+  /**
+   * Keeps the username a sign-in's first step submitted alone on the site at `origin` in `tab`,
+   * in memory for a few minutes, for its password step. keefast is told nothing.
+   */
+  usernameStep(tab: number, origin: string, username: string): void {
+    const key = siteKey(tab, origin);
+    drop(this.usernameSteps, key);
+    this.usernameSteps.set(key, {
+      username,
+      expiry: setTimeout(() => drop(this.usernameSteps, key), KEEP_USERNAME_STEP_MS),
+    });
+  }
+
+  /**
+   * Forgets what was kept for `tab`'s sites other than `origin`, the site it went to: the
+   * usernames of first steps, the Entries it knew, the one it filled. With no `origin`, the tab
+   * was closed, and everything is forgotten.
+   */
+  navigated(tab: number, origin?: string): void {
+    const prefix = `${tab} `;
+    const stays = origin === undefined ? undefined : siteKey(tab, origin);
+    for (const key of [...this.usernameSteps.keys()]) {
+      if (key.startsWith(prefix) && key !== stays) drop(this.usernameSteps, key);
+    }
+    for (const [key, known] of [...this.known]) {
+      if (key.startsWith(prefix) && key !== stays) {
+        clearTimeout(known.expiry);
+        this.known.delete(key);
+      }
+    }
+    if (origin === undefined || this.listed.get(tab)?.origin !== origin) this.forget(tab);
+  }
+
+  /**
+   * Offers keefast a login the user submitted on `page`, in `tab`, for the user to save there,
+   * unless it is an Entry keefast listed for the site, or was offered already. A login without
+   * a username, as a sign-in's password step submits, takes the one its first step submitted.
+   * It updates the Entry it changes the password of, when the extension knows which. Waits for
+   * the user. Nothing is asked of keefast but to save: not the site's Entries.
+   */
+  async submitted(tab: number, page: Page, submitted: SubmittedLogin): Promise<void> {
+    const step = this.usernameSteps.get(siteKey(tab, page.origin));
+    const login =
+      submitted.username === "" && step ? { ...submitted, username: step.username } : submitted;
     const known = this.knownAt(tab, page.origin);
     const fingerprint = this.fingerprint(login.username, login.password);
     if (known.offered.has(fingerprint) || this.isListed(known, login)) return;
@@ -599,17 +775,23 @@ export class Companion {
   }
 
   /**
-   * What the extension knows of the site at `origin` in `tab`, kept a while longer: afresh
-   * when the tab has moved to another site.
+   * What the extension knows of the site at `origin` in `tab`, kept a while longer. The page and
+   * each frame's site in the tab are known apart; going to another site forgets them
+   * ({@link navigated}).
    */
   private knownAt(tab: number, origin: string): Known {
-    const previous = this.known.get(tab);
+    const key = siteKey(tab, origin);
+    const previous = this.known.get(key);
     if (previous) clearTimeout(previous.expiry);
-    const known: Known =
-      previous?.origin === origin ? previous : { origin, entries: [], offered: new Set() };
-    known.expiry = setTimeout(() => this.known.delete(tab), KNOW_ENTRIES_MS);
-    this.known.set(tab, known);
+    const known: Known = previous ?? { origin, entries: [], offered: new Set() };
+    known.expiry = setTimeout(() => this.known.delete(key), KNOW_ENTRIES_MS);
+    this.known.set(key, known);
     return known;
+  }
+
+  private noteFilled(known: Known, uuid: string): void {
+    known.filled = uuid;
+    known.filledAt = Date.now();
   }
 
   private knownEntry({ uuid, username, password }: Entry): KnownEntry {
@@ -631,12 +813,22 @@ export class Companion {
   }
 
   /**
-   * The Entry to fill or copy without asking: the only one of `entries`, or else the site's Main
-   * Entry if keefast gave it among them. A remembered UUID is a hint only: keefast's Access
-   * decisions, Pairings and locks decide what it gives.
+   * The Entry to fill or copy without asking: the only one of `entries`, or else the one filled
+   * in the tab a moment ago, as a sign-in's next steps fill the Entry its first step did, or else
+   * the site's Main Entry if keefast gave it among them. A remembered UUID is a hint only:
+   * keefast's Access decisions, Pairings and locks decide what it gives.
    */
-  private async pickSingleOrMain(origin: string, entries: Entry[]): Promise<Entry | undefined> {
+  private async pickSingleOrMain(
+    tab: number,
+    origin: string,
+    entries: Entry[],
+  ): Promise<Entry | undefined> {
     if (entries.length === 1) return entries[0];
+    const known = this.known.get(siteKey(tab, origin));
+    if (known?.filled !== undefined && Date.now() - (known.filledAt ?? 0) < FILLED_STEPS_MS) {
+      const filled = entries.find((entry) => entry.uuid === known.filled);
+      if (filled) return filled;
+    }
     if (entries.length > 1) {
       const mainUuid = await this.defaults.get(origin);
       if (mainUuid !== undefined) {
@@ -686,11 +878,11 @@ function sortMainFirst<T extends { uuid: string }>(entries: T[], mainUuid?: stri
   return [entries[index]!, ...entries.slice(0, index), ...entries.slice(index + 1)];
 }
 
-/** Drops what is kept for `tab`, before its expiry. */
-function drop(kept: Map<number, Kept>, tab: number): void {
-  const item = kept.get(tab);
+/** Drops what is kept for `key`, a tab or a site in it, before its expiry. */
+function drop<K>(kept: Map<K, Kept>, key: K): void {
+  const item = kept.get(key);
   if (item) clearTimeout(item.expiry);
-  kept.delete(tab);
+  kept.delete(key);
 }
 
 /** The listed Entries that can fill the page: on a 2FA step, those with TOTP. */

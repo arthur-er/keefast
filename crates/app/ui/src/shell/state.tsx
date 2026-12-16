@@ -12,7 +12,8 @@
 //   hosts, which replace them and keep the sidebar. `openSettings(section)`, `openVaultSettings(vault)` and `openPlugins()`
 //   go there; `showBrowser()` comes back.
 // - **Overlays.** `overlay` floats over the shell, one at a time: the command palette A (4/7),
-//   confirmations (`delete` for deleting for good), an attachment's preview. Add a kind to
+//   confirmations (`delete` for deleting for good), moving Entries or a Group (`move`), an
+//   attachment's preview. Add a kind to
 //   `Overlay` and render it in `shell/Overlays.tsx`. Browser requests and the lock prompt are
 //   separate (`screens/dialogs/RequestDialogs.tsx`): the backend asks for them, and they show
 //   over everything. Popovers (generator, menus) anchor to their trigger instead.
@@ -25,7 +26,7 @@
 
 import { createContext, type ReactNode, useContext, useMemo, useReducer, useRef } from "react";
 
-import type { EntryId, GroupId, MergeNotice, PluginOffer, SortOrder, VaultId } from "@/bindings";
+import type { EntryId, EntryKey, GroupId, MergeNotice, PluginOffer, SortOrder, VaultId } from "@/bindings";
 
 export type Page =
   | { kind: "browser" }
@@ -62,7 +63,20 @@ export interface AttachmentOverlay {
 export interface DeleteOverlay {
   kind: "delete";
   vault: VaultId;
-  item: { kind: "entry"; entry: EntryId } | { kind: "group"; group: GroupId };
+  item:
+    | { kind: "entry"; entry: EntryId }
+    | { kind: "group"; group: GroupId }
+    /** Several selected Entries, of any Vaults (`vault` is the first's), `forGood` of which
+     * deleting deletes for good. */
+    | { kind: "entries"; entries: EntryKey[]; forGood: number };
+}
+
+/** Moving Entries, or a Group, into another Group of their Vault: Move to Group… and Move
+ * Group… (`screens/dialogs/MoveDialog.tsx`). */
+export interface MoveOverlay {
+  kind: "move";
+  vault: VaultId;
+  item: { kind: "entries"; entries: EntryKey[] } | { kind: "group"; group: GroupId };
 }
 
 /** Installing a Plugin: what its package asks for, to agree to before anything is installed, or
@@ -71,9 +85,10 @@ export type PluginOverlay =
   | { kind: "installPlugin"; offer: PluginOffer }
   | { kind: "pluginRefused"; message: string; detail: string | null };
 
-export type Overlay = { kind: "palette" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | PluginOverlay;
+export type Overlay = { kind: "palette" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
 
-export type OpenVaultMode = "unlock" | "new";
+/** Open a Vault's main area: unlocking a Vault file, a New Vault, or General Settings before any Vault is unlocked. */
+export type OpenVaultMode = "unlock" | "new" | "settings";
 
 export interface ShellState {
   page: Page;

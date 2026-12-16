@@ -1,13 +1,14 @@
 // Files dropped on keefast's window from the desktop (crates/app/src/drops.rs). The backend
 // takes the OS's drop and tells the UI the files' names and where they landed, with the drop's
-// number; the UI never sees their paths or contents.
+// number; the UI never sees their contents, and no path of a file dropped on a zone.
 //
 // A part of a screen that takes dropped files is a drop zone: an element marked
 // `data-drop-zone`, made with `useDropZone`. A drop goes to the zone under the point it landed
 // on, if that zone accepts those files, and to no one else: the zone hands its number to the
 // command that reads the files, which takes the drop once. Only a drop on no zone goes to the
-// fallback, which the window as a whole may set (`setDropFallback`) to open a dropped Vault file,
-// Key file or Plugin package, so a file dropped on an Entry's attachments is never also opened.
+// fallback, which the window as a whole sets (`setDropFallback`, in App.tsx) to open a dropped
+// Vault file, Key file or Plugin package, so a file dropped on an Entry's attachments is never
+// also opened.
 
 import { useEffect, useId, useSyncExternalStore } from "react";
 
@@ -56,6 +57,8 @@ export function routeDrop(drop: FilesDropped): "zone" | "fallback" | "none" {
 /** What a drop on no zone goes to: the window's own handling of dropped files. */
 export function setDropFallback(handler: ((drop: FilesDropped) => void) | null): void {
   fallback = handler;
+  // The window takes drops with no zone showing too.
+  if (handler) listen();
 }
 
 function setDragging(point: DropPoint | null) {

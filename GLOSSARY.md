@@ -14,6 +14,14 @@ _Avoid_: Database, file, store
 A Vault that is still open but whose decrypted contents have been dropped, until it is unlocked again with its key. Neither the app nor the browser can see into it.
 _Avoid_: Closed Vault, sleeping Vault
 
+**Close Vault**:
+Forgetting an open Vault: locked or unlocked, it leaves the sidebar and its Vault file goes back to the recent list. A Vault with unsaved changes asks first, as locking does.
+_Avoid_: Remove Vault, unmount
+
+**Remembered Key file**:
+The path of the Key file that last unlocked a Vault file, kept in the app config and offered the next time it is unlocked. Never its contents.
+_Avoid_: Saved key, cached Key file
+
 **Vault file**:
 The encrypted KDBX file that a Vault is read from and saved to, wherever it is stored.
 _Avoid_: Database file, kdbx
@@ -43,8 +51,12 @@ A folder-like container in a Vault that holds Entries and other Groups.
 _Avoid_: Folder, category
 
 **Recycle Bin**:
-The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good.
+The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good, and emptying it deletes everything in it for good.
 _Avoid_: Trash, deleted items
+
+**Restore**:
+Moving an Entry out of the Recycle Bin, back to the Group it was deleted from, or to the Vault's top Group when that Group is gone. Undo after a delete restores.
+_Avoid_: Undelete, recover
 
 **Smart list**:
 A list in the sidebar of a Vault's Entries outside the Recycle Bin, picked by what they have rather than where they are: With TOTP, Recently modified (changed in the last 30 days, newest first) and Expired.
@@ -115,7 +127,7 @@ _Avoid_: Default login, primary account, favourite
 ### The desktop app
 
 **Tray**:
-The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. Its menu shows keefast, locks all Vaults, or quits.
+The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. It says how many Vaults are unlocked and locked and how many requests wait, never their names, and is greyed while none is unlocked. Its menu shows keefast, locks all Vaults, clears the clipboard while keefast still has something there to clear, or quits.
 _Avoid_: System tray icon, status icon, menu bar
 
 **Start on boot**:

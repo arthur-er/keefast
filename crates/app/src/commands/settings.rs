@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use super::Core;
 use super::generator::GeneratorOptions;
 use crate::core::AppCore;
+use crate::dto::GroupId;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::{autostart, browser, shortcuts, tray};
 
@@ -80,6 +81,8 @@ pub struct AppSettings {
     pub download_favicons: bool,
     pub generator: GeneratorOptions,
     pub pane_widths: PaneWidthsView,
+    /// The Groups the user collapsed in the sidebar, on this machine.
+    pub collapsed_groups: Vec<GroupId>,
     /// The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
     /// their defaults. Only those the user changed.
     pub shortcuts: BTreeMap<String, Vec<String>>,
@@ -89,6 +92,8 @@ pub struct AppSettings {
     pub tray_available: bool,
     /// Whether keefast checks for updates on its own; `None` until the user is asked.
     pub check_for_updates: Option<bool>,
+    /// Whether the Key file that last unlocked each recent Vault file is offered again.
+    pub remember_key_files: bool,
     /// Why the app config couldn't be read or saved, if it couldn't.
     pub config_error: Option<String>,
 }
@@ -180,10 +185,16 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
                 sidebar: widths.sidebar,
                 entry_list: widths.entry_list,
             },
+            collapsed_groups: workspace
+                .collapsed_groups()
+                .iter()
+                .map(|hex| GroupId(hex.clone()))
+                .collect(),
             shortcuts: workspace.shortcuts().clone(),
             close_to_tray: workspace.close_to_tray(),
             tray_available: tray::tray_available(),
             check_for_updates: workspace.check_for_updates(),
+            remember_key_files: workspace.remember_key_files(),
             config_error: workspace.config_error().map(ToString::to_string),
         }
     }))
@@ -263,6 +274,15 @@ pub async fn set_close_to_tray(app: AppHandle, core: Core<'_>, enabled: bool) ->
     Ok(())
 }
 
+/// Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+/// off, every Key file remembered so far is forgotten.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_remember_key_files(core: Core<'_>, enabled: bool) -> ApiResult<()> {
+    core.update(|workspace| workspace.set_remember_key_files(enabled));
+    Ok(())
+}
+
 /// Turns checking for updates once a day on or off; turned on, keefast checks soon.
 #[tauri::command]
 #[specta::specta]
@@ -294,6 +314,16 @@ pub async fn set_pane_widths(core: Core<'_>, widths: PaneWidthsView) -> ApiResul
             entry_list: widths.entry_list,
         })
     });
+    Ok(())
+}
+
+/// Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
+/// Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_group_collapsed(core: Core<'_>, group: GroupId, collapsed: bool) -> ApiResult<()> {
+    let group = group.resolve()?;
+    core.update_quietly(|workspace| workspace.set_group_collapsed(group, collapsed));
     Ok(())
 }
 

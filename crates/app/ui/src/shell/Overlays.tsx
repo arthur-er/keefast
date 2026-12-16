@@ -1,5 +1,5 @@
 // What floats over the shell, one at a time (`ShellState.overlay`): a confirmation, deleting for
-// good (Confirms A's dialog, `screens/dialogs`), installing a Plugin (`screens/plugins`), an
+// good (Confirms A's dialog, `screens/dialogs`), moving Entries or a Group, installing a Plugin (`screens/plugins`), an
 // attachment's preview, and command palette A
 // (`screens/command-palette`), which lists the commands the screens register (`useAppCommands`).
 
@@ -10,6 +10,7 @@ import { api, errorMessage } from "@/api";
 import { Button, Dialog } from "@/kit";
 import { CommandPalette } from "@/screens/command-palette/CommandPalette";
 import { DeleteDialog } from "@/screens/dialogs/DeleteDialog";
+import { MoveDialog } from "@/screens/dialogs/MoveDialog";
 import { InstallDialog, RefusedDialog } from "@/screens/plugins/InstallDialog";
 
 import { type AttachmentOverlay, type ConfirmOverlay, useShell } from "./state";
@@ -24,6 +25,8 @@ export function Overlays() {
       return <Confirm overlay={overlay} onClose={actions.closeOverlay} onOpenChange={close} />;
     case "delete":
       return <DeleteDialog overlay={overlay} onClose={actions.closeOverlay} />;
+    case "move":
+      return <MoveDialog overlay={overlay} onClose={actions.closeOverlay} />;
     case "attachment":
       return <AttachmentPreview overlay={overlay} onOpenChange={close} />;
     case "palette":

@@ -33,6 +33,15 @@
   .vb-nav-locked svg.lucide { color: var(--fg-2); }
   .vb-tree .nav-item svg.lucide { color: var(--fg-2); }
   .vb-tree .nav-item.is-selected svg.lucide { color: var(--fg-1); }
+  .vb-tree-row { position: relative; }
+  .vb-twisty { position: absolute; top: 6px; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--r-xs, 3px); background: transparent; color: var(--fg-2); }
+  .vb-twisty:hover { background: var(--bg-hover); color: var(--fg-0); }
+  .vb-twisty:focus-visible { outline: none; box-shadow: var(--ring); }
+  .vb-twisty svg.lucide { width: 12px !important; height: 12px !important; transition: transform var(--dur-fast) var(--ease); }
+  .vb-twisty.is-open svg.lucide { transform: rotate(90deg); }
+  .vb-drop.is-drop > .nav-head, .vb-drop.is-drop .vb-tree-row > .nav-item, .vb-side-bottom.vb-drop.is-drop .nav-item { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-bg); }
+  .vb-drop.is-drop > .nav-head { border-radius: var(--r-sm); }
+  .vb-color.is-empty { opacity: 0.45; }
   .vb-bmark { display: inline-grid; place-items: center; color: var(--accent-fg); margin-left: -2px; }
   .vb-bmark svg.lucide { width: 12px !important; height: 12px !important; color: var(--accent-fg) !important; }
   .vb-colors { display: flex; gap: 2px; padding: 2px 4px; }

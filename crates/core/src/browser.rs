@@ -606,6 +606,18 @@ impl Vault {
         login: &CapturedLogin,
         now: Timestamp,
     ) -> Result<EntryId, EditError> {
+        self.add_login_titled(group, login, None, now)
+    }
+
+    /// Saves a captured login as [`Self::add_login`] does, titled `title` as the user named it
+    /// before saving, or the site's host when it is blank or none.
+    pub fn add_login_titled(
+        &mut self,
+        group: Option<GroupId>,
+        login: &CapturedLogin,
+        title: Option<&str>,
+        now: Timestamp,
+    ) -> Result<EntryId, EditError> {
         let group = match group {
             Some(group) if self.is_group_in_recycle_bin(group)? => {
                 return Err(EditError::InRecycleBin);
@@ -613,8 +625,12 @@ impl Vault {
             Some(group) => group,
             None => self.ensure_browser_group(now)?,
         };
+        let title = title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map_or_else(|| login.site_name(), str::to_owned);
         let fields = EntryFields {
-            title: login.site_name(),
+            title,
             username: login.username.clone(),
             password: login.password.clone(),
             url: login.url.clone(),
@@ -780,6 +796,14 @@ fn set_custom_data<'a>(custom_data: &'a mut Element, key: &str, value: &str) -> 
 /// Removes the custom data item `key`, if there is one.
 fn remove_custom_data(custom_data: &mut Element, key: &str) {
     custom_data.children.retain(|node| !is_item(node, key));
+}
+
+/// Takes the remembered Access decisions off an Entry element, as a copy of the Entry must not
+/// inherit them (see [`Vault::duplicate_entry`]).
+pub(crate) fn forget_access_decisions(entry: &mut Element) {
+    if let Some(custom_data) = entry.child_mut("CustomData") {
+        remove_custom_data(custom_data, ACCESS_KEY);
+    }
 }
 
 /// Whether `node` is the custom data item `key`.

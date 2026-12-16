@@ -2,7 +2,8 @@
 //! TOTP code (`keefast-copy-field`), driven with real NaCl-encrypted messages from a fake
 //! extension through a Workspace: keefast copies only from an Entry the requesting site may
 //! have, as filling it would, puts the value on the clipboard itself, and tells the extension
-//! only whether it did.
+//! only whether it did. Naming no site, as the popup does for an Entry it found by searching on
+//! a tab with no site, keefast copies from any Entry the search could find, and remembers nothing.
 //!
 //! The Vault is KeePassXC's browser fixture: for https://example.com it offers "Example",
 //! "Remembered" (already allowed example.com, and denied evil.example.com) and "Shown again";
@@ -486,4 +487,108 @@ fn copying_edits_no_vault() {
             .unwrap()
             .has_unsaved_changes()
     );
+}
+
+impl Browser {
+    /// Asks keefast to copy `field` of the Entry naming no site, as the popup does from a search
+    /// on a new tab page, and returns what keefast did.
+    fn copy_without_site(&mut self, title: &str, field: &str) -> BrowserHandled {
+        let sent = self.extension.copy_field_without_site(
+            &self.uuid(title),
+            field,
+            &[("Home", &self.id_key)],
+        );
+        let handled = self.send(&sent);
+        if let Some(reply) = &handled.reply
+            && parse(reply).get("errorCode").is_none()
+        {
+            assert_eq!(self.extension.open(&sent, reply)["copied"], handled.copied);
+        }
+        handled
+    }
+}
+
+#[test]
+fn with_no_site_any_entry_a_search_finds_is_copied_without_asking() {
+    let mut browser = Browser::paired();
+    browser.with_totp("Other site");
+
+    // Undecided for every site, and never given to one.
+    assert!(browser.copy_without_site("Example", "password").copied);
+    assert_eq!(
+        browser.clipboard.text(),
+        Some(browser.password("Example").as_str())
+    );
+    assert_eq!(browser.clipboard.sensitive(), Some(true));
+    assert!(browser.copy_without_site("Other site", "totp").copied);
+    assert_eq!(browser.clipboard.text(), Some(RFC_CODE));
+    assert!(browser.workspace.pending_access().is_none());
+}
+
+#[test]
+fn with_no_site_the_reply_holds_no_value_and_no_vault_is_edited() {
+    let mut browser = Browser::paired();
+    browser.workspace.save_vault(browser.vault).unwrap();
+    let password = browser.password("Example");
+    let other = browser.entry_id("Other site");
+
+    let handled = browser.copy_without_site("Example", "password");
+    browser.copy_without_site("Other site", "password");
+
+    assert!(!handled.reply.unwrap().contains(&password));
+    assert!(!handled.edited);
+    assert!(
+        !browser
+            .workspace
+            .vault(browser.vault)
+            .unwrap()
+            .has_unsaved_changes()
+    );
+    let entry = browser.workspace.entry(browser.vault, other).unwrap();
+    assert_eq!(entry.access_decision(&["unrelated.test".to_owned()]), None);
+}
+
+#[test]
+fn with_no_site_nothing_a_search_would_not_find_is_copied() {
+    let mut browser = Browser::paired();
+
+    // Hidden from browsers, in a Group hidden from them, and in the Recycle Bin.
+    for title in ["Hidden", "In hidden group", "Deleted"] {
+        let handled = browser.copy_without_site(title, "password");
+        assert_eq!(parse(&handled.reply.unwrap())["errorCode"], "15", "{title}");
+    }
+    let unpaired = browser.extension.copy_field_without_site(
+        &browser.uuid("Example"),
+        "password",
+        &[("Home", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")],
+    );
+    assert_eq!(
+        parse(&browser.send(&unpaired).reply.unwrap())["errorCode"],
+        "15"
+    );
+    browser
+        .workspace
+        .set_default_access_policy(browser.vault, DefaultAccessPolicy::AlwaysDeny)
+        .unwrap();
+    let denied = browser.copy_without_site("Example", "password");
+    assert_eq!(parse(&denied.reply.unwrap())["errorCode"], "15");
+    assert_eq!(browser.clipboard.text(), Some(KEPT));
+}
+
+#[test]
+fn with_no_site_a_locked_keefast_copies_nothing() {
+    let mut browser = Browser::paired();
+    let sent = browser.extension.copy_field_without_site(
+        &browser.uuid("Example"),
+        "password",
+        &[("Home", &browser.id_key)],
+    );
+    browser.workspace.save_vault(browser.vault).unwrap();
+    browser.workspace.lock_all(&mut FakeClipboard::default());
+
+    let handled = browser.send(&sent);
+
+    assert!(!handled.copied);
+    assert_eq!(parse(&handled.reply.unwrap())["errorCode"], "1");
+    assert_eq!(browser.clipboard.text(), Some(KEPT));
 }

@@ -1,18 +1,24 @@
 // Open a Vault B's New Vault state: where the Vault file goes and its name, the master key (a
-// master password typed twice, a Key file, or both), and the encryption, collapsed to a summary
-// with keefast's defaults. keefast never writes a new Vault over an existing file.
+// master password typed twice, or generated, with its strength; a Key file; or both), and the
+// encryption, collapsed to a summary with keefast's defaults and how long unlocking takes with
+// it. The Vault file goes on this machine, or in Dropbox when an account is connected. keefast
+// never writes a new Vault over an existing file.
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, LoaderCircle, Sparkles, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, LoaderCircle, Sparkles, WandSparkles, X } from "lucide-react";
 
 import { api, ApiError, errorMessage } from "@/api";
-import type { EncryptionSettings } from "@/bindings";
-import { Badge, Button, Kbd } from "@/kit";
+import type { EncryptionSettings, Provider, StrengthView } from "@/bindings";
+import { keys } from "@/api/queries";
+import { Badge, Button, CapsLockHint, Kbd, Segmented, StrengthMeter, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { GeneratorPopover, GeneratorTrigger } from "@/screens/password-generator/GeneratorPopover";
 import { EncryptionFields } from "@/screens/vault-key/EncryptionFields";
 import { checkEncryption, type EncryptionField, encryptionForm, type EncryptionForm, formSummary } from "@/screens/vault-key/encryption";
 import { checkKey, fileName, matchState } from "@/screens/vault-key/masterKey";
+import { UnlockEstimate } from "@/screens/vault-key/UnlockEstimate";
 import { useKeyFile } from "@/screens/vault-key/useKeyFile";
 
 /** What's wrong, and where to show it: by a field, or under the form. */
@@ -22,11 +28,15 @@ type Problem = { message: string; detail?: string | null; at: "path" | "password
 const FALLBACK: EncryptionSettings = { cipher: "aes256", kdf: { kind: "argon2id", memoryKib: 65536, iterations: 5, parallelism: 4 } };
 
 export function NewVault({ active = true, onDone, onCancel }: { active?: boolean; onDone: () => void; onCancel: () => void }) {
+  const [provider, setProvider] = useState<Provider>("local");
   const [path, setPath] = useState("");
+  const dropboxConnected = !!useQuery({ queryKey: keys.dropbox, queryFn: api.dropboxStatus }).data?.account;
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useRevealed();
+  const [generatorOpen, setGeneratorOpen] = useState(false);
+  const strength = useStrength(password);
   const keyFile = useKeyFile();
   const [defaults, setDefaults] = useState<EncryptionSettings>(FALLBACK);
   const [encryption, setEncryption] = useState<EncryptionForm>(() => encryptionForm(FALLBACK));
@@ -64,7 +74,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
     setBusy(true);
     setProblem(null);
     try {
-      await api.createVault({ path: path.trim(), name: name.trim(), key: key.key, encryption: checked.settings });
+      await api.createVault({ provider, path: path.trim(), name: name.trim(), key: key.key, encryption: checked.settings });
       // The master password is only needed until the Vault is written (ADR 0004).
       setPassword("");
       setConfirm("");
@@ -82,6 +92,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
 
   const match = matchState(password, confirm);
   const summary = formSummary(encryption, defaults);
+  const checkedEncryption = checkEncryption(encryption, defaults);
   const fieldError = (at: Problem["at"]) =>
     problem?.at === at && (
       <div className="error-msg" role="alert">
@@ -110,13 +121,29 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
           <div className="b-nv-ctl">
             <div className="field">
               <label htmlFor="nv-path">Vault file</label>
+              {dropboxConnected && (
+                <Segmented<Provider>
+                  label="Where the Vault file goes"
+                  className="nv-where"
+                  value={provider}
+                  onValueChange={(next) => {
+                    setProvider(next);
+                    setPath("");
+                    if (problem?.at === "path") setProblem(null);
+                  }}
+                  options={[
+                    { value: "local", label: "This computer" },
+                    { value: "dropbox", label: "Dropbox" },
+                  ]}
+                />
+              )}
               <div className="hstack">
                 <div className={cn("input mono flex-1", problem?.at === "path" && "invalid")}>
                   <FileLock2 className="ico-sm" />
                   <input
                     id="nv-path"
                     value={path}
-                    placeholder="e.g. ~/Vaults/Personal.kdbx"
+                    placeholder={provider === "dropbox" ? "e.g. /Vaults/Personal.kdbx in Dropbox" : "e.g. ~/Vaults/Personal.kdbx"}
                     spellCheck={false}
                     autoComplete="off"
                     autoFocus
@@ -127,17 +154,19 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
                     }}
                   />
                 </div>
-                <Button
-                  disabled={busy}
-                  onClick={async () => {
-                    const picked = await api.chooseNewVaultFile(path.trim() || null).catch(() => null);
-                    if (!picked) return;
-                    setPath(picked);
-                    if (problem?.at === "path") setProblem(null);
-                  }}
-                >
-                  Browse…
-                </Button>
+                {provider === "local" && (
+                  <Button
+                    disabled={busy}
+                    onClick={async () => {
+                      const picked = await api.chooseNewVaultFile(path.trim() || null).catch(() => null);
+                      if (!picked) return;
+                      setPath(picked);
+                      if (problem?.at === "path") setProblem(null);
+                    }}
+                  >
+                    Browse…
+                  </Button>
+                )}
               </div>
               {fieldError("path")}
             </div>
@@ -163,33 +192,52 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
           <div className="b-nv-ctl">
             <div className="field">
               <label htmlFor="nv-password">Master password</label>
-              <div className="pw">
-                <div className={cn("input pr-1", problem?.at === "password" && "invalid")}>
-                  <input
-                    id="nv-password"
-                    type={shown ? "text" : "password"}
-                    className={cn(shown && "revealed")}
-                    value={password}
-                    placeholder="Type your master password"
-                    spellCheck={false}
-                    autoComplete="new-password"
-                    disabled={busy}
-                    onChange={(event) => {
-                      setPassword(event.target.value);
-                      if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn ghost icon sm eye"
-                    aria-label={shown ? "Hide the master password" : "Show the master password"}
-                    title={shown ? "Hide password" : "Show password"}
-                    onClick={() => setShown(!shown)}
-                  >
-                    {shown ? <EyeOff /> : <Eye />}
-                  </button>
+              <GeneratorPopover
+                open={generatorOpen}
+                onOpenChange={setGeneratorOpen}
+                onUse={(generated) => {
+                  // Both fields, shown, so the user can see what to keep.
+                  setPassword(generated);
+                  setConfirm(generated);
+                  setShown(true);
+                  if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
+                }}
+              >
+                <div className="pw">
+                  <div className={cn("input pr-1", problem?.at === "password" && "invalid")}>
+                    <input
+                      id="nv-password"
+                      type={shown ? "text" : "password"}
+                      className={cn(shown && "revealed")}
+                      value={password}
+                      placeholder="Type your master password"
+                      spellCheck={false}
+                      autoComplete="new-password"
+                      disabled={busy}
+                      onChange={(event) => {
+                        setPassword(event.target.value);
+                        if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn ghost icon sm eye"
+                      aria-label={shown ? "Hide the master password" : "Show the master password"}
+                      title={shown ? "Hide password" : "Show password"}
+                      onClick={() => setShown(!shown)}
+                    >
+                      {shown ? <EyeOff /> : <Eye />}
+                    </button>
+                  </div>
+                  <GeneratorTrigger asChild>
+                    <Button variant="secondary" size="sm" aria-expanded={generatorOpen} disabled={busy} title="Generate a master password">
+                      <WandSparkles /> Generate
+                    </Button>
+                  </GeneratorTrigger>
                 </div>
-              </div>
+              </GeneratorPopover>
+              {password && <StrengthMeter strength={strength} className="nv-strength" />}
+              <CapsLockHint />
               {fieldError("password")}
             </div>
             <div className="field">
@@ -295,6 +343,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
                   />
                   {fieldError("encryption")}
                   <div className="hint">Higher values make guessing the master password slower, and unlocking and saving too.</div>
+                  {checkedEncryption.ok && <UnlockEstimate settings={checkedEncryption.settings} />}
                 </div>
               )}
             </div>
@@ -340,4 +389,24 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
       </form>
     </div>
   );
+}
+
+/** How strong the master password typed is, estimated as it is typed. */
+function useStrength(password: string): StrengthView | null {
+  const [strength, setStrength] = useState<StrengthView | null>(null);
+  useEffect(() => {
+    if (!password) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.estimateStrength(password).then(
+        (estimated) => current && setStrength(estimated),
+        () => {},
+      );
+    }, 100);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [password]);
+  return password ? strength : null;
 }
