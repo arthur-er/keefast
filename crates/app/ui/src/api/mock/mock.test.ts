@@ -279,6 +279,33 @@ describe("mock backend", () => {
       { id: "copy-expiry", title: "Copy expiry", field: "expiry", shortcut: "Ctrl Shift E" },
     ]);
   });
+
+  it("counts down to clearing what was copied, and clears it at once when asked", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    let clearedEvents = 0;
+    await mock.events.clipboardCleared.listen(() => {
+      clearedEvents += 1;
+    });
+
+    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" });
+    const copied = await api.copyField(github!.vault, github!.id, { kind: "password" });
+    expect(copied.clearsInSeconds).toBe(30);
+    const pending = (await api.getWorkspace()).clipboardClearsIn;
+    expect(pending).not.toBeNull();
+    expect(pending!).toBeGreaterThan(25);
+
+    await api.clearClipboardNow();
+    expect((await api.getWorkspace()).clipboardClearsIn).toBeNull();
+    expect(clearedEvents).toBe(1);
+
+    const tokenCopied = await api.copyText("kfa_one_time", true);
+    expect(tokenCopied.clearsInSeconds).toBe(30);
+    expect((await api.getWorkspace()).clipboardClearsIn).not.toBeNull();
+    await api.clearClipboardNow();
+    expect((await api.getWorkspace()).clipboardClearsIn).toBeNull();
+    expect(clearedEvents).toBe(2);
+  });
 });
 
 describe("Disabling a Plugin in Settings → Plugins", () => {

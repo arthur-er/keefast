@@ -1,8 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Companion, type InspectedPage, type PaymentFrame, type Tabs } from "../src/companion";
+import {
+  Companion,
+  type InspectedPage,
+  type PaymentFrame,
+  type SiteDefaultsStore,
+  type Tabs,
+} from "../src/companion";
 import type { CardValues } from "../src/payment";
 import type { Credentials, PageFields } from "../src/forms";
 import { KeefastClient, type Pairing } from "../src/keefast";
+import type { FillPart } from "../src/target-fill";
 import { FakeKeefast } from "./fake-keefast";
 
 const alice = { uuid: "0011", name: "Example", username: "alice", password: "s3cret" };
@@ -26,7 +33,9 @@ class FakeTabs implements Tabs {
   /** The values filled into each document, by its id. */
   payments: { documentId: string; values: CardValues }[] = [];
   filled: { tab: number; origin: string; credentials: Credentials }[] = [];
+  parts: { tab: number; origin: string; part: Exclude<FillPart, "login">; value: string }[] = [];
   newPasswords: { tab: number; origin: string; password: string }[] = [];
+  allowTargetedNewPassword = true;
   async inspect(tab: number) {
     return this.pages.get(tab);
   }
@@ -35,9 +44,27 @@ class FakeTabs implements Tabs {
     this.filled.push({ tab, origin, credentials });
     return true;
   }
+  async fillPart(
+    tab: number,
+    origin: string,
+    part: Exclude<FillPart, "login">,
+    value: string,
+  ) {
+    if (this.pages.get(tab)?.origin !== origin) return false;
+    this.parts.push({ tab, origin, part, value });
+    return true;
+  }
   async fillNewPassword(tab: number, origin: string, password: string) {
     const page = this.pages.get(tab);
     if (page?.origin !== origin || !page.fields.newPassword) return false;
+    this.newPasswords.push({ tab, origin, password });
+    return true;
+  }
+  async fillNewPasswordTargeted(tab: number, origin: string, password: string) {
+    const page = this.pages.get(tab);
+    if (page?.origin !== origin || (!page.fields.newPassword && !this.allowTargetedNewPassword)) {
+      return false;
+    }
     this.newPasswords.push({ tab, origin, password });
     return true;
   }
@@ -62,8 +89,26 @@ const withPassword = ({ username, password }: { username: string; password: stri
   password,
 });
 
+class FakeSiteDefaults implements SiteDefaultsStore {
+  byOrigin = new Map<string, string>();
+  autoSet = true;
+  async get(origin: string) {
+    return this.byOrigin.get(origin);
+  }
+  async set(origin: string, uuid: string) {
+    this.byOrigin.set(origin, uuid);
+  }
+  async clear(origin: string) {
+    this.byOrigin.delete(origin);
+  }
+  async autoSetOnPick() {
+    return this.autoSet;
+  }
+}
+
 let keefast: FakeKeefast;
 let tabs: FakeTabs;
+let defaults: FakeSiteDefaults;
 let companion: Companion;
 
 beforeEach(async () => {
@@ -84,7 +129,8 @@ beforeEach(async () => {
     },
   });
   await client.pair();
-  companion = new Companion(client, tabs);
+  defaults = new FakeSiteDefaults();
+  companion = new Companion(client, tabs, defaults);
 });
 
 const getLoginsRequests = () => keefast.received.filter((m) => m.action === "get-logins");
@@ -589,5 +635,215 @@ describe("filling a Card", () => {
     expect(await companion.fillCard(2, "c0de", { url: `${psp}/f`, origin: psp })).toBe(false);
     expect(await companion.fillCard(2, "c0de")).toBe(true);
     expect(tabs.payments.map(({ documentId }) => documentId)).toEqual(["top"]);
+  });
+
+  it("isn't filled by the shortcut, even with a Main Entry for the site", async () => {
+    keefast.entries.set("shop.test", [alice, bob]);
+    defaults.byOrigin.set("https://shop.test", alice.uuid);
+
+    expect(await companion.shortcut(2)).toBe("choose");
+    expect(tabs.filled).toEqual([]);
+    expect(tabs.payments).toEqual([]);
+  });
+});
+
+describe("a site's Main Entry", () => {
+  const dave = {
+    uuid: "0044",
+    name: "Example (2FA alt)",
+    username: "dave",
+    password: "pw4",
+    totp: "654321",
+  };
+
+  beforeEach(() => {
+    keefast.entries.set("example.com", [alice, bob]);
+  });
+
+  it("is the first Entry the user picks among several, and the shortcut fills it from then on", async () => {
+    await companion.entries(1);
+    expect(await companion.fill(1, bob.uuid)).toBe(true);
+    expect(defaults.byOrigin.get("https://example.com")).toBe(bob.uuid);
+
+    tabs.filled = [];
+    expect(await companion.shortcut(1)).toBe("filled");
+    expect(tabs.filled.map(({ credentials }) => credentials)).toEqual([withPassword(bob)]);
+  });
+
+  it("stays when the user picks another Entry, which fills for this sign-in only", async () => {
+    defaults.byOrigin.set("https://example.com", bob.uuid);
+    await companion.entries(1);
+
+    expect(await companion.fill(1, alice.uuid)).toBe(true);
+
+    expect(tabs.filled.map(({ credentials }) => credentials)).toEqual([withPassword(alice)]);
+    expect(defaults.byOrigin.get("https://example.com")).toBe(bob.uuid);
+  });
+
+  it("is listed first, and named as the Main Entry", async () => {
+    defaults.byOrigin.set("https://example.com", bob.uuid);
+
+    const listed = await companion.entries(1);
+
+    expect(listed?.mainEntry).toBe(bob.uuid);
+    expect(listed?.entries.map(({ uuid }) => uuid)).toEqual([bob.uuid, alice.uuid]);
+  });
+
+  it("isn't remembered for a site with a single Entry", async () => {
+    keefast.entries.set("example.com", [alice]);
+    await companion.entries(1);
+
+    expect(await companion.fill(1, alice.uuid)).toBe(true);
+
+    expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+  });
+
+  it("is never remembered from a pick when the user turned that off, but can still be pinned and unpinned", async () => {
+    defaults.autoSet = false;
+    await companion.entries(1);
+
+    expect(await companion.fill(1, bob.uuid)).toBe(true);
+    expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    expect(await companion.shortcut(1)).toBe("choose");
+
+    // Explicit pin works even with autoSetMainOnPick off.
+    await companion.setMainEntry(1, bob.uuid);
+    expect((await companion.entries(1))?.mainEntry).toBe(bob.uuid);
+    expect(await companion.shortcut(1)).toBe("filled");
+    expect(tabs.filled.at(-1)?.credentials).toEqual(withPassword(bob));
+
+    // Explicit unpin clears the Main Entry, and picking again still does not auto-set it.
+    await companion.setMainEntry(1, null);
+    expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    expect(await companion.shortcut(1)).toBe("choose");
+    await companion.entries(1);
+    await companion.fill(1, alice.uuid);
+    expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+  });
+
+  it("is ignored when keefast no longer gives it for the site", async () => {
+    defaults.byOrigin.set("https://example.com", "deadbeef");
+
+    expect(await companion.shortcut(1)).toBe("choose");
+    expect(tabs.filled).toEqual([]);
+    const listed = await companion.entries(1);
+    expect(listed?.mainEntry).toBeUndefined();
+    expect(listed?.entries.map(({ uuid }) => uuid)).toEqual([alice.uuid, bob.uuid]);
+
+    // With only one Entry matching, a stale UUID still falls back to normal single-Entry auto-fill.
+    keefast.entries.set("example.com", [alice]);
+    // Clear the 2-minute cache by using another tab.
+    tabs.pages.set(3, at("https://example.com/login", signIn));
+    expect(await companion.shortcut(3)).toBe("filled");
+    expect(tabs.filled.at(-1)?.credentials).toEqual(withPassword(alice));
+  });
+
+  it("replaces a remembered UUID keefast no longer gives the site with the next pick", async () => {
+    defaults.byOrigin.set("https://example.com", "deadbeef");
+    await companion.entries(1);
+
+    expect(await companion.fill(1, bob.uuid)).toBe(true);
+
+    expect(defaults.byOrigin.get("https://example.com")).toBe(bob.uuid);
+  });
+
+  it("is the Entry picked from search on a site with several, once the site is added to it", async () => {
+    keefast.entries.set("other.test", [carol]);
+    await companion.entries(1);
+
+    expect(await companion.fillPicked(1, carol.uuid, true)).toBe(true);
+
+    expect(defaults.byOrigin.get("https://example.com")).toBe(carol.uuid);
+  });
+
+  it("isn't an Entry picked from search without adding the site to it, as keefast won't list it there", async () => {
+    keefast.entries.set("other.test", [carol]);
+    await companion.entries(1);
+
+    expect(await companion.fillPicked(1, carol.uuid, false)).toBe(true);
+
+    expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+  });
+
+  it("isn't filled when the user asks to fill only one field of it and it has none", async () => {
+    defaults.byOrigin.set("https://example.com", alice.uuid);
+
+    expect(await companion.shortcut(1, "totp")).toBe("choose");
+    expect(tabs.parts).toEqual([]);
+  });
+
+  it("is filled on a 2FA step when several Entries have TOTP", async () => {
+    keefast.entries.set("example.com", [carol, dave]);
+    tabs.pages.set(1, at("https://example.com/2fa", twoFactor));
+    defaults.byOrigin.set("https://example.com", dave.uuid);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+    expect(tabs.filled.map(({ credentials }) => credentials.totp)).toEqual(["654321"]);
+  });
+
+  it("isn't filled on a 2FA step when it has no TOTP, so the user chooses", async () => {
+    keefast.entries.set("example.com", [alice, carol, dave]);
+    tabs.pages.set(1, at("https://example.com/2fa", twoFactor));
+    defaults.byOrigin.set("https://example.com", alice.uuid);
+
+    expect(await companion.shortcut(1)).toBe("choose");
+    expect(tabs.filled).toEqual([]);
+  });
+});
+
+describe("the context menu's fills and copies", () => {
+  beforeEach(() => {
+    keefast.entries.set("example.com", [carol]);
+  });
+
+  it("fills only the username, the password or the TOTP code", async () => {
+    expect(await companion.shortcut(1, "username")).toBe("filled");
+    expect(await companion.shortcut(1, "password")).toBe("filled");
+    expect(await companion.shortcut(1, "totp")).toBe("filled");
+
+    expect(tabs.parts).toEqual([
+      { tab: 1, origin: "https://example.com", part: "username", value: "carol" },
+      { tab: 1, origin: "https://example.com", part: "password", value: "pa55" },
+      { tab: 1, origin: "https://example.com", part: "totp", value: "123456" },
+    ]);
+    expect(tabs.filled).toEqual([]);
+  });
+
+  it("has keefast copy a field of the site's Main Entry, filling nothing", async () => {
+    keefast.entries.set("example.com", [alice, carol]);
+    defaults.byOrigin.set("https://example.com", carol.uuid);
+
+    expect(await companion.copy(1, "username")).toBe("copied");
+    expect(await companion.copy(1, "password")).toBe("copied");
+    expect(await companion.copy(1, "totp")).toBe("copied");
+
+    expect(keefast.copied).toEqual([
+      { uuid: carol.uuid, field: "username", value: "carol" },
+      { uuid: carol.uuid, field: "password", value: "pa55" },
+      { uuid: carol.uuid, field: "totp", value: "123456" },
+    ]);
+    expect(tabs.filled).toEqual([]);
+    expect(tabs.parts).toEqual([]);
+  });
+
+  it("asks the user to choose among several Entries, and the one chosen may become the Main Entry", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+
+    expect(await companion.copy(1, "password")).toBe("choose");
+    expect(keefast.copied).toEqual([]);
+    expect(await companion.copyListed(1, bob.uuid, "password")).toBe(true);
+    expect(keefast.copied).toEqual([{ uuid: bob.uuid, field: "password", value: "hunter2" }]);
+    // Choosing to copy is a pick like choosing to fill.
+    expect(defaults.byOrigin.get("https://example.com")).toBe(bob.uuid);
+  });
+
+  it("gives the site an Entry picked from search before keefast copies it", async () => {
+    keefast.entries.set("other.test", [carol]);
+
+    expect(await companion.copyPicked(1, carol.uuid, "totp", true)).toBe(true);
+    expect(keefast.picked).toEqual([
+      { uuid: carol.uuid, url: "https://example.com/login", addUrl: true },
+    ]);
+    expect(keefast.copied).toEqual([{ uuid: carol.uuid, field: "totp", value: "123456" }]);
   });
 });

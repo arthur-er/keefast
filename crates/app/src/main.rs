@@ -9,6 +9,7 @@ mod autostart;
 mod background;
 mod browser;
 mod clipboard;
+mod clipboard_timer;
 mod commands;
 mod core;
 mod dto;

@@ -59,9 +59,9 @@ no component, so they find no facets.
 
 - Any master password unlocks except `wrong`, which fails as a wrong master key does.
 - File dialogs answer with made-up paths; copying uses the browser's clipboard and "clears" it
-  after the configured wait; Dropbox shows the prototype's folder tree, and connecting it
-  "succeeds in the browser" after 4 s unless stopped. A new Vault can't go where a Vault file the
-  mock knows is (`~/Vaults/Family.kdbx`).
+  after the configured wait, or at once with Clear now; Dropbox shows the prototype's folder
+  tree, and connecting it "succeeds in the browser" after 4 s unless stopped. A new Vault can't
+  go where a Vault file the mock knows is (`~/Vaults/Family.kdbx`).
 - States a screen must show, from the console, agent-browser's `eval`, or the URL:
 
   ```js

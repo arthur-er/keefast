@@ -5,7 +5,7 @@ use std::io;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use keefast_workspace::{PaneWidths, ThemeSetting, Workspace};
+use keefast_workspace::{Browser, PaneWidths, ThemeSetting, Workspace};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
@@ -141,12 +141,16 @@ fn browser_status(core: &AppCore, workspace: &Workspace) -> BrowserStatus {
             error: true,
             ..off
         },
-        Some(Ok(browsers)) if browsers.is_empty() => BrowserStatus {
-            message: Some(
-                "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi).".to_owned(),
-            ),
-            ..off
-        },
+        Some(Ok(browsers)) if browsers.is_empty() => {
+            let supported: Vec<&str> = Browser::ALL.iter().map(|b| b.name()).collect();
+            BrowserStatus {
+                message: Some(format!(
+                    "No supported browser found ({}).",
+                    supported.join(", ")
+                )),
+                ..off
+            }
+        }
         Some(Ok(browsers)) => {
             let names: Vec<String> = browsers.iter().map(|b| b.name().to_owned()).collect();
             BrowserStatus {

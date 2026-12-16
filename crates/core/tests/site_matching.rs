@@ -54,6 +54,84 @@ fn an_entry_is_not_for_other_domains_or_its_parent() {
 }
 
 #[test]
+fn an_entry_for_www_matches_the_bare_host_and_vice_versa() {
+    assert_matches(
+        "https://example.com/",
+        &[
+            "https://www.example.com",
+            "https://www.example.com/login",
+            "www.example.com",
+            "HTTPS://WWW.EXAMPLE.COM",
+            "http://www.example.com",
+        ],
+    );
+    assert_matches(
+        "https://www.example.com/",
+        &["https://example.com", "example.com", "http://example.com"],
+    );
+    assert_matches("https://example.co.uk/", &["https://www.example.co.uk"]);
+    assert_matches("https://www.example.co.uk/", &["https://example.co.uk"]);
+    assert_matches("https://alice.github.io/", &["https://www.alice.github.io"]);
+    assert_matches("https://www.alice.github.io/", &["https://alice.github.io"]);
+    assert_matches(
+        "https://example.com:8443/",
+        &["https://www.example.com:8443", "https://www.example.com"],
+    );
+}
+
+#[test]
+fn www_matching_does_not_relax_other_subdomains_prefixes_schemes_ports_or_public_suffixes() {
+    // Only a single leading `www.` label is equivalent to the bare host.
+    assert_no_match(
+        "https://example.com/",
+        &[
+            "https://www2.example.com",
+            "https://evil-www.example.com",
+            "https://wwwexample.com",
+            "https://www.www.example.com",
+            "https://other.example.com",
+        ],
+    );
+    assert_no_match("https://www2.example.com/", &["https://www.example.com"]);
+    assert_no_match(
+        "https://evil-www.example.com/",
+        &["https://www.example.com"],
+    );
+    assert_no_match("https://wwwexample.com/", &["https://www.example.com"]);
+    assert_no_match("https://login.example.com/", &["https://www.example.com"]);
+    assert_no_match(
+        "https://www.example.com/",
+        &["https://www.www.example.com", "https://login.example.com"],
+    );
+
+    // Schemes and ports remain strict.
+    assert_no_match(
+        "http://example.com/",
+        &["https://www.example.com", "www.example.com"],
+    );
+    assert_no_match(
+        "http://www.example.com/",
+        &["https://example.com", "example.com"],
+    );
+    assert_no_match("https://example.com/", &["https://www.example.com:8443"]);
+    assert_no_match("https://www.example.com/", &["https://example.com:8443"]);
+
+    // Public suffixes, `www.` itself, and hosts without a registrable domain match nothing new.
+    assert_no_match("https://co.uk/", &["https://www.co.uk"]);
+    assert_no_match("https://www.co.uk/", &["https://co.uk"]);
+    assert_no_match("https://other.co.uk/", &["https://www.co.uk"]);
+    assert_no_match("https://com/", &["https://www.com"]);
+    assert_no_match("https://www.com/", &["https://com"]);
+    assert_no_match("https://github.io/", &["https://www.github.io"]);
+    assert_no_match("https://www.github.io/", &["https://github.io"]);
+    assert_no_match("https://alice.github.io/", &["https://www.github.io"]);
+    assert_no_match("http://localhost/", &["http://www.localhost"]);
+    assert_no_match("http://www.localhost/", &["http://localhost"]);
+    assert_no_match("https://example.com/", &["https://www.", "https://www"]);
+    assert_no_match("https://www/", &["https://www.www"]);
+}
+
+#[test]
 fn matching_never_crosses_a_public_suffix() {
     // co.uk is a public suffix: each domain under it is a different site.
     assert_matches("https://www.example.co.uk/", &["example.co.uk"]);

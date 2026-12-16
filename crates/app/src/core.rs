@@ -5,9 +5,10 @@
 //! other slow work run on threads of their own, never holding the Workspace while they wait.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread;
+use std::time::Duration;
 
 use keefast_plugins::{PluginHost, PluginStore};
 use keefast_workspace::{
@@ -17,6 +18,7 @@ use keefast_workspace::{
 use crate::agent_hosts::AgentHosts;
 use crate::browser::BrowserBridge;
 use crate::clipboard::SystemClipboard;
+use crate::clipboard_timer::ClipboardTimer;
 use crate::error::{ApiError, ApiResult};
 use crate::events::{
     AppEvent, BrowserRequest, BrowserRequestKind, ClipboardCleared, Launched, MergeNotice,
@@ -44,7 +46,8 @@ pub enum Failures {
 
 pub struct AppCore {
     workspace: Mutex<Workspace>,
-    clipboard: Mutex<SystemClipboard>,
+    /// The system clipboard, or a fake one in tests.
+    clipboard: Mutex<Box<dyn Clipboard + Send>>,
     revision: AtomicU32,
     pub(crate) notifier: Box<dyn Notifier>,
     /// Where favicon downloads are queued for the download threads, once they run.
@@ -52,8 +55,8 @@ pub struct AppCore {
     pub(crate) browser: Mutex<BrowserBridge>,
     /// The browser requests the UI was last told about.
     shown_requests: Mutex<Requests>,
-    /// Counts copies, so only the latest copy's clipboard timer keeps running.
-    copies: AtomicU64,
+    /// Clears what keefast copied once its wait is over.
+    clipboard_timer: ClipboardTimer,
     /// What the command line asked to open first: keefast's own, or a later launch's.
     launch: Mutex<Launch>,
     /// Counts the later launches that asked for a Vault file, so the UI can tell them apart.
@@ -163,18 +166,33 @@ fn form_fills(host: &PluginHost) -> Vec<FormFill> {
 }
 
 impl AppCore {
-    pub fn new(mut workspace: Workspace, notifier: Box<dyn Notifier>, launch: Launch) -> Arc<Self> {
+    pub fn new(workspace: Workspace, notifier: Box<dyn Notifier>, launch: Launch) -> Arc<Self> {
+        Self::with_clipboard(
+            workspace,
+            Box::new(SystemClipboard::default()),
+            notifier,
+            launch,
+        )
+    }
+
+    /// [`Self::new`] with another clipboard than the system's, as tests need.
+    pub(crate) fn with_clipboard(
+        mut workspace: Workspace,
+        clipboard: Box<dyn Clipboard + Send>,
+        notifier: Box<dyn Notifier>,
+        launch: Launch,
+    ) -> Arc<Self> {
         let plugins = bundled_plugin_host(&user_shortcuts(&workspace));
         workspace.set_form_fills(form_fills(&plugins));
         Arc::new(Self {
             workspace: Mutex::new(workspace),
-            clipboard: Mutex::new(SystemClipboard::default()),
+            clipboard: Mutex::new(clipboard),
             revision: AtomicU32::new(0),
             notifier,
             favicons: Mutex::new(None),
             browser: Mutex::new(BrowserBridge::default()),
             shown_requests: Mutex::new(Requests::default()),
-            copies: AtomicU64::new(0),
+            clipboard_timer: ClipboardTimer::default(),
             launch: Mutex::new(launch),
             launches: AtomicU32::new(0),
             plugins: RwLock::new(plugins),
@@ -322,7 +340,7 @@ impl AppCore {
                     .clipboard
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                change(&mut workspace, &mut *clipboard)
+                change(&mut workspace, clipboard.as_mut())
             };
             (result, Self::aftermath(&mut workspace, had_copy))
         };
@@ -386,6 +404,8 @@ impl AppCore {
             self.notifier.bring_to_front();
         }
         if after.clipboard_cleared {
+            // Nothing is left to clear: the timer can sleep until the next copy.
+            self.clipboard_timer.wake();
             self.notifier
                 .emit(AppEvent::ClipboardCleared(ClipboardCleared {}));
         }
@@ -460,28 +480,32 @@ impl AppCore {
         self.run_saves(saves, Failures::Quiet);
     }
 
-    /// Starts the timer that clears what was just copied once its time comes, replacing the
-    /// timer of an earlier copy.
+    /// Has the clipboard timer clear what was just copied once its time comes, rather than
+    /// what was copied before it.
     pub fn clear_clipboard_when_due(self: &Arc<Self>) {
-        let copy = self.copies.fetch_add(1, Ordering::SeqCst) + 1;
-        let core = Arc::clone(self);
-        thread::spawn(move || {
-            while let Some(wait) = core.read(Workspace::clipboard_clears_in) {
-                thread::sleep(wait);
-                if core.copies.load(Ordering::SeqCst) != copy {
-                    return;
-                }
-                core.update_with_clipboard(|workspace, clipboard| {
-                    workspace.clear_clipboard_if_due(clipboard)
-                });
-            }
-        });
+        self.clipboard_timer.start_or_wake(self);
     }
 
-    /// Clears what keefast copied without waiting, as when quitting, so nothing copied outlives
-    /// the app.
+    /// Clears what keefast copied if its wait is over, and says how long until the clipboard is
+    /// due next, if it will be. The clipboard timer calls it each time it wakes.
+    pub(crate) fn clear_clipboard_if_due(&self) -> Option<Duration> {
+        if self.read(Workspace::clipboard_clears_in) == Some(Duration::ZERO) {
+            self.update_with_clipboard(|workspace, clipboard| {
+                workspace.clear_clipboard_if_due(clipboard);
+            });
+        }
+        self.read(Workspace::clipboard_clears_in)
+    }
+
+    /// Clears what keefast copied without waiting, unless something else was copied since: when
+    /// the user asks to, and when quitting, so nothing copied outlives the app.
     pub fn clear_clipboard_now(&self) {
         self.update_with_clipboard(|workspace, clipboard| workspace.clear_clipboard_now(clipboard));
+    }
+
+    /// Ends the clipboard timer as keefast exits, so it clears nothing afterwards.
+    pub fn stop_clipboard_timer(&self) {
+        self.clipboard_timer.stop();
     }
 }
 
@@ -501,6 +525,9 @@ pub fn vault_name(workspace: &Workspace, vault: VaultId) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use keefast_workspace::{Clock, LocalStorage};
 
     use super::*;
 
@@ -617,5 +644,209 @@ pub(crate) mod tests {
         assert_eq!(both.news_since(access), Some(BrowserRequestKind::Pairing));
         assert_eq!(access.news_since(both), Some(BrowserRequestKind::Access));
         assert_eq!(none.news_since(both), None);
+    }
+
+    /// A clock the test moves by hand.
+    pub struct FakeClock(Mutex<SystemTime>);
+
+    impl FakeClock {
+        pub fn advance(&self, by: Duration) {
+            *self.0.lock().unwrap() += by;
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> SystemTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    /// A clipboard in memory, shared with the test, recording what keefast did to it.
+    #[derive(Clone, Default)]
+    pub struct FakeClipboard(Arc<Mutex<Copied>>);
+
+    #[derive(Default)]
+    struct Copied {
+        text: Option<String>,
+        /// The `sensitive` flag of every write.
+        writes: Vec<bool>,
+        clears: usize,
+    }
+
+    impl FakeClipboard {
+        pub fn text(&self) -> Option<String> {
+            self.0.lock().unwrap().text.clone()
+        }
+
+        /// Whether the last write asked to be kept out of clipboard history.
+        pub fn last_sensitive(&self) -> Option<bool> {
+            self.0.lock().unwrap().writes.last().copied()
+        }
+
+        pub fn clears(&self) -> usize {
+            self.0.lock().unwrap().clears
+        }
+
+        /// Something else puts `text` on the clipboard, as when the user copies elsewhere.
+        pub fn copy_elsewhere(&self, text: &str) {
+            self.0.lock().unwrap().text = Some(text.to_owned());
+        }
+    }
+
+    impl Clipboard for FakeClipboard {
+        fn read_text(&self) -> Option<String> {
+            self.text()
+        }
+
+        fn write_text(&mut self, text: &str, sensitive: bool) {
+            let mut copied = self.0.lock().unwrap();
+            copied.text = Some(text.to_owned());
+            copied.writes.push(sensitive);
+        }
+
+        fn clear(&mut self) {
+            let mut copied = self.0.lock().unwrap();
+            copied.text = None;
+            copied.clears += 1;
+        }
+    }
+
+    pub struct Copying {
+        pub core: Arc<AppCore>,
+        pub clock: Arc<FakeClock>,
+        pub clipboard: FakeClipboard,
+        pub recorder: Arc<Recorder>,
+    }
+
+    /// A core with a fake clock and clipboard, clearing copies after 30 seconds.
+    pub fn copying() -> Copying {
+        let clock = Arc::new(FakeClock(Mutex::new(
+            UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        )));
+        let clipboard = FakeClipboard::default();
+        let recorder = Arc::new(Recorder::default());
+        let workspace = Workspace::with_clock(Arc::new(LocalStorage), clock.clone());
+        let core = AppCore::with_clipboard(
+            workspace,
+            Box::new(clipboard.clone()),
+            Box::new(recorder.clone()),
+            Launch::default(),
+        );
+        Copying {
+            core,
+            clock,
+            clipboard,
+            recorder,
+        }
+    }
+
+    impl Copying {
+        /// Copies `text` as the copy commands do, starting the clipboard timer.
+        fn copy(&self, text: &str) {
+            self.core
+                .update_with_clipboard(|workspace, clipboard| {
+                    workspace.copy_text(clipboard, text, true)
+                })
+                .unwrap();
+            self.core.clear_clipboard_when_due();
+            self.core.clipboard_timer.wake_and_settle();
+        }
+
+        /// Moves the clock on, and lets the clipboard timer see it.
+        fn wait(&self, seconds: u64) {
+            self.clock.advance(Duration::from_secs(seconds));
+            self.core.clipboard_timer.wake_and_settle();
+        }
+
+        fn cleared_events(&self) -> usize {
+            self.recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event, AppEvent::ClipboardCleared(_)))
+                .count()
+        }
+    }
+
+    #[test]
+    fn one_timer_thread_clears_a_copy_once_its_wait_is_over() {
+        let h = copying();
+        h.copy("first secret");
+        let timer = h.core.clipboard_timer.thread_id();
+        h.copy("second secret");
+        assert_eq!(h.core.clipboard_timer.thread_id(), timer);
+
+        h.wait(29);
+        assert_eq!(h.clipboard.text().as_deref(), Some("second secret"));
+
+        h.wait(1);
+        assert_eq!(h.clipboard.text(), None);
+        assert_eq!(h.clipboard.clears(), 1);
+        assert_eq!(h.cleared_events(), 1);
+        assert_eq!(h.core.read(Workspace::clipboard_clears_in), None);
+    }
+
+    #[test]
+    fn a_newer_copy_is_kept_for_its_own_wait() {
+        let h = copying();
+        h.copy("first secret");
+        h.wait(20);
+        h.copy("second secret");
+
+        h.wait(10);
+        assert_eq!(h.clipboard.text().as_deref(), Some("second secret"));
+        assert_eq!(h.cleared_events(), 0);
+
+        h.wait(20);
+        assert_eq!(h.clipboard.text(), None);
+        assert_eq!(h.cleared_events(), 1);
+    }
+
+    #[test]
+    fn clearing_now_clears_at_once_and_the_timer_does_nothing_more() {
+        let h = copying();
+        h.copy("a secret");
+
+        h.core.clear_clipboard_now();
+        assert_eq!(h.clipboard.text(), None);
+        assert_eq!(h.cleared_events(), 1);
+
+        h.clipboard.copy_elsewhere("a secret");
+        h.wait(30);
+        assert_eq!(h.clipboard.text().as_deref(), Some("a secret"));
+        assert_eq!(h.clipboard.clears(), 1);
+        assert_eq!(h.cleared_events(), 1);
+    }
+
+    #[test]
+    fn locking_clears_at_once_and_the_timer_does_nothing_more() {
+        let h = copying();
+        h.copy("a secret");
+
+        h.core
+            .lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+        assert_eq!(h.clipboard.text(), None);
+        assert_eq!(h.cleared_events(), 1);
+
+        h.wait(30);
+        assert_eq!(h.clipboard.clears(), 1);
+        assert_eq!(h.cleared_events(), 1);
+    }
+
+    #[test]
+    fn a_stopped_timer_ends_its_thread_and_clears_nothing_after() {
+        let h = copying();
+        h.copy("a secret");
+
+        h.core.stop_clipboard_timer();
+        assert_eq!(h.core.clipboard_timer.thread_id(), None);
+        h.core.clear_clipboard_when_due();
+        assert_eq!(h.core.clipboard_timer.thread_id(), None);
+
+        h.clock.advance(Duration::from_secs(60));
+        h.core.clipboard_timer.wake_and_settle();
+        assert_eq!(h.clipboard.text().as_deref(), Some("a secret"));
+        assert_eq!(h.cleared_events(), 0);
     }
 }

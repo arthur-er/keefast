@@ -8,13 +8,14 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage, onEvent } from "@/api";
 import { keys, useBackendEvents, useSettings, useWorkspace } from "@/api/queries";
-import { dismissToast, toast, Toaster } from "@/kit";
+import { dismissCountdownToast, toast, Toaster } from "@/kit";
 import { useActivityReporting } from "@/lib/activity";
 import { setChangedShortcuts, SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { useApplyTheme } from "@/lib/theme";
 import { OpenVault } from "@/screens/open-vault/OpenVault";
 import { RequestDialogs } from "@/screens/dialogs/RequestDialogs";
 import { installFromFile } from "@/screens/plugins/InstallDialog";
+import { useClearClipboardCommand } from "@/shell/ClipboardIndicator";
 import { useAppCommand } from "@/shell/commands";
 import { hasPendingRequest } from "@/shell/hooks";
 import { Overlays } from "@/shell/Overlays";
@@ -58,7 +59,7 @@ function Root() {
       }),
       onEvent("mergeNotice", actions.showMerge),
       onEvent("saveFailed", (failed) => toast(`${failed.vaultName}: ${failed.message}`, { icon: "error", duration: 8000 })),
-      onEvent("clipboardCleared", () => dismissToast()),
+      onEvent("clipboardCleared", () => dismissCountdownToast()),
     ];
     return () => stops.forEach((stop) => stop());
   }, [actions, client]);
@@ -74,6 +75,7 @@ function Root() {
   useAppCommand({ id: "plugins", title: "Plugins", section: "Go to", icon: Puzzle, enabled: anyUnlocked, run: () => actions.openPlugins() }, keysActive);
   useAppCommand({ id: "agentHosts", title: "Agent hosts", section: "Go to", icon: Bot, enabled: anyUnlocked, run: () => actions.openAgentHosts() }, keysActive);
   useQuitCommand(keysActive);
+  useClearClipboardCommand(keysActive);
   useAppCommand({ id: "installPlugin", title: "Install a Plugin…", section: "App", icon: FileUp, enabled: anyUnlocked, run: () => void installFromFile(actions) }, keysActive);
 
   if (!snapshot) {

@@ -254,7 +254,7 @@ const BROWSER_STATUS: Record<MockState["browserHosts"], AppSettings["browser"]> 
     error: true,
     browsers: [],
   },
-  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi).", error: false, browsers: [] },
+  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp, Zen).", error: false, browsers: [] },
   served: { enabled: true, message: "Another keefast is already serving the browser.", error: true, browsers: [] },
 };
 
@@ -895,6 +895,8 @@ export function createMockBackend(): Backend & {
         v.locked = true;
       }
     }
+    clearTimeout(clipboardTimer);
+    clipboardTimer = undefined;
     if (state.clipboardClearsAt !== null) {
       state.clipboardClearsAt = null;
       emit("clipboardCleared", {});
@@ -903,6 +905,25 @@ export function createMockBackend(): Backend & {
   }
 
   let clipboardTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function scheduleCopy(text: string) {
+    if (!text) throw new MockError("empty", "That field is empty, so nothing was copied.");
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    const seconds = state.settings.clipboardClearSeconds;
+    clearTimeout(clipboardTimer);
+    clipboardTimer = undefined;
+    state.clipboardClearsAt = seconds === null ? null : Date.now() / 1000 + seconds;
+    if (seconds !== null) {
+      clipboardTimer = setTimeout(() => {
+        clipboardTimer = undefined;
+        state.clipboardClearsAt = null;
+        emit("clipboardCleared", {});
+        changed();
+      }, seconds * 1000);
+    }
+    changed();
+    return { clearsInSeconds: seconds };
+  }
 
   const commands: Commands = {
     getWorkspace: command(() => snapshot()),
@@ -1359,20 +1380,18 @@ export function createMockBackend(): Backend & {
         : field.kind === "url" ? e.url
         : field.kind === "totp" ? (e.totp ? totpCode(e.totp).code : "")
         : (e.fields.find((f) => f.name === field.name)?.value ?? "");
-      if (!text) throw new MockError("empty", "That field is empty, so nothing was copied.");
-      void navigator.clipboard?.writeText(text).catch(() => {});
-      const seconds = state.settings.clipboardClearSeconds;
+      return scheduleCopy(text);
+    }),
+    copyText: command((text: string, _sensitive: boolean) => scheduleCopy(text)),
+    clearClipboardNow: command(() => {
       clearTimeout(clipboardTimer);
-      state.clipboardClearsAt = seconds === null ? null : Date.now() / 1000 + seconds;
-      if (seconds !== null) {
-        clipboardTimer = setTimeout(() => {
-          state.clipboardClearsAt = null;
-          emit("clipboardCleared", {});
-          changed();
-        }, seconds * 1000);
+      clipboardTimer = undefined;
+      if (state.clipboardClearsAt !== null) {
+        state.clipboardClearsAt = null;
+        emit("clipboardCleared", {});
       }
       changed();
-      return { clearsInSeconds: seconds };
+      return null;
     }),
     generatorLimits: command(() => ({ maxLength: 256, maxWords: 40, symbols: "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", lookalikes: "0O1Il|8B6G" })),
     setGeneratorSettings: command((settings: GeneratorOptions) => {
@@ -2195,6 +2214,8 @@ export function createMockBackend(): Backend & {
     events,
     simulate,
     reset() {
+      clearTimeout(clipboardTimer);
+      clipboardTimer = undefined;
       state = initialState();
       plugins = createMockPluginStore(changed);
       changed();

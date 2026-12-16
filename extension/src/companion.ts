@@ -6,12 +6,22 @@
 // the user to see what they sign up with. Then, what the page does: offer keefast the logins
 // the user submits there that it doesn't have yet. On a payment form, list the Entries with a
 // Card and fill the one the user picks (ADR 0010), whose values likewise stay here until filled.
+// A site with several Entries may have a Main Entry, remembered here by UUID alone, which the
+// icons and the shortcut fill without asking; never a Card. For the context menu, keefast
+// copies an Entry's field to the clipboard itself, so copying brings no value here.
 import nacl from "tweetnacl";
 import type { SubmittedLogin } from "./capture";
 import { encodeBase64 } from "./crypto";
-import { type Credentials, type PageFields, isTwoFactorStep } from "./forms";
-import { KeefastError, type Entry, type FoundEntry, type KeefastClient } from "./keefast";
+import { type Credentials, type PageFields, isPaymentShortcut, isTwoFactorStep } from "./forms";
+import {
+  KeefastError,
+  type CopyableField,
+  type Entry,
+  type FoundEntry,
+  type KeefastClient,
+} from "./keefast";
 import { type CardValues, type PaymentToken, valuesFor } from "./payment";
+import type { FillPart } from "./target-fill";
 
 /** A page the extension may fill, as its login form sees it. */
 export interface Page {
@@ -55,11 +65,44 @@ export interface Tabs {
   fill(tab: number, origin: string, credentials: Credentials): Promise<boolean>;
   /** Fills a new password into the tab's new password fields, if the tab is still at `origin`. */
   fillNewPassword(tab: number, origin: string, password: string): Promise<boolean>;
+  /**
+   * Fills one value, a username, password or TOTP code, into the input the user right-clicked,
+   * or else the page's field for it, if the tab is still at `origin`.
+   */
+  fillPart(
+    tab: number,
+    origin: string,
+    part: Exclude<FillPart, "login">,
+    value: string,
+  ): Promise<boolean>;
+  /**
+   * Fills a generated password into the tab's new password fields, or else the input the user
+   * right-clicked, if the tab is still at `origin`.
+   */
+  fillNewPasswordTargeted(tab: number, origin: string, password: string): Promise<boolean>;
   /** The documents in the tab with payment fields the extension may read: the page, and frames. */
   paymentFrames(tab: number): Promise<PaymentFrame[]>;
   /** Fills a Card's values into a document's payment fields, if it is still at its origin. */
   fillPayment(tab: number, frame: PaymentFrame, values: CardValues): Promise<boolean>;
 }
+
+/**
+ * Where the extension remembers each site's Main Entry, by the site's origin and the Entry's
+ * UUID alone, and whether the user lets it remember the first Entry picked (ADR 0007).
+ */
+export interface SiteDefaultsStore {
+  get(origin: string): Promise<string | undefined>;
+  set(origin: string, uuid: string): Promise<void>;
+  clear(origin: string): Promise<void>;
+  autoSetOnPick(): Promise<boolean>;
+}
+
+const NO_DEFAULTS: SiteDefaultsStore = {
+  get: async () => undefined,
+  set: async () => {},
+  clear: async () => {},
+  autoSetOnPick: async () => false,
+};
 
 /** An Entry as the popup and the palette list it, without its password. */
 export interface EntrySummary {
@@ -75,6 +118,8 @@ export interface EntrySummary {
 export interface PageEntries {
   entries: EntrySummary[];
   fields: PageFields;
+  /** The UUID of the site's remembered Main Entry, when set and present in `entries`. */
+  mainEntry?: string;
 }
 
 /** How long the Entries keefast gave for a tab are kept for the user to pick one. */
@@ -96,6 +141,9 @@ interface Kept {
 
 interface Listed extends Kept {
   origin: string;
+  /** The page and form the Entries were given for, which copying names to keefast again. */
+  url: string;
+  submitUrl?: string;
   entries: Entry[];
   /** What the page had to fill when last looked at. */
   fields: PageFields;
@@ -138,19 +186,35 @@ export class Companion {
   constructor(
     private readonly client: KeefastClient,
     private readonly tabs: Tabs,
+    private readonly defaults: SiteDefaultsStore = NO_DEFAULTS,
   ) {}
 
   /**
    * The Entries that can fill the page in `tab`, or none if the extension can't fill the page.
-   * On a 2FA step, those are the Entries with TOTP. Entries listed for the page's site a moment
-   * ago are listed again; otherwise keefast is asked, and it may ask the user first. Fails if
-   * keefast is locked or not running.
+   * On a 2FA step (or with `filter: "totp"`), those are the Entries with TOTP; with
+   * `filter: "all"`, all matching Entries are returned. When a Main Entry is saved for the site
+   * and present among the returned Entries, it is sorted first and named in `mainEntry`.
    */
-  async entries(tab: number): Promise<PageEntries | undefined> {
+  async entries(
+    tab: number,
+    options?: { filter?: "totp" | "all" },
+  ): Promise<PageEntries | undefined> {
     const listed = await this.listFor(tab);
     if (!listed) return undefined;
+    const filling =
+      options?.filter === "totp"
+        ? listed.entries.filter((entry) => entry.hasTotp)
+        : options?.filter === "all"
+          ? listed.entries
+          : entriesFilling(listed);
+    const savedMain = await this.defaults.get(listed.origin);
+    const mainEntry =
+      savedMain !== undefined && filling.some((entry) => entry.uuid === savedMain)
+        ? savedMain
+        : undefined;
+    const ordered = sortMainFirst(filling, mainEntry);
     return {
-      entries: entriesFilling(listed).map(({ uuid, name, username, hasTotp, group }) => ({
+      entries: ordered.map(({ uuid, name, username, hasTotp, group }) => ({
         uuid,
         name,
         username,
@@ -158,29 +222,69 @@ export class Companion {
         group,
       })),
       fields: listed.fields,
+      ...(mainEntry ? { mainEntry } : {}),
     };
   }
 
   /**
-   * Fills the listed Entry `uuid` into `tab`, with its current TOTP code if the page has a 2FA
-   * field, and says whether it did.
+   * Pins the Entry `uuid` as the Main Entry of the site in `tab`, or of `origin`, or unpins the
+   * site's with `null`: the user's choice, whether or not the extension remembers picks.
    */
-  async fill(tab: number, uuid: string): Promise<boolean> {
+  async setMainEntry(tab: number, uuid: string | null, origin?: string): Promise<void> {
+    const siteOrigin =
+      origin ?? this.listed.get(tab)?.origin ?? (await this.tabs.inspect(tab))?.origin;
+    if (!siteOrigin) return;
+    if (uuid === null) await this.defaults.clear(siteOrigin);
+    else await this.defaults.set(siteOrigin, uuid);
+  }
+
+  /**
+   * Fills the listed Entry `uuid` into `tab`, with its current TOTP code if the page has a 2FA
+   * field, or only its `part`, and says whether it did. Picked by the user, rather than filled
+   * by the shortcut, it may become the site's Main Entry.
+   */
+  async fill(
+    tab: number,
+    uuid: string,
+    options?: { part?: FillPart; fromShortcut?: boolean },
+  ): Promise<boolean> {
+    const part = options?.part ?? "login";
     const listed = this.listed.get(tab);
     const entry = listed?.entries.find((entry) => entry.uuid === uuid);
     if (!listed || !entry) return false;
+    const { origin, fields, entries } = listed;
+    const matching =
+      part === "totp"
+        ? entries.filter((item) => item.hasTotp)
+        : part === "username" || part === "password"
+          ? entries
+          : entriesFilling(listed);
     this.forget(tab);
-    const { origin, fields } = listed;
-    const credentials: Credentials = { username: entry.username, password: entry.password };
-    if (fields.totp && entry.hasTotp) {
-      // Asked now, not taken from the listing: the code changes every 30 seconds or so.
-      credentials.totp = await this.client.totp(entry.uuid);
-      // keefast gives it only while the Entry is the site's: listing it again may tell.
-      if (credentials.totp === undefined && isTwoFactorStep(fields)) return false;
+    let filled = false;
+    if (part === "login") {
+      const credentials: Credentials = { username: entry.username, password: entry.password };
+      if (fields.totp && entry.hasTotp) {
+        // Asked now, not taken from the listing: the code changes every 30 seconds or so.
+        credentials.totp = await this.client.totp(entry.uuid);
+        // keefast gives it only while the Entry is the site's: listing it again may tell.
+        if (credentials.totp === undefined && isTwoFactorStep(fields)) return false;
+      }
+      filled = await this.tabs.fill(tab, origin, credentials);
+    } else if (part === "username") {
+      filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
+    } else if (part === "password") {
+      filled = await this.tabs.fillPart(tab, origin, "password", entry.password);
+    } else {
+      if (!entry.hasTotp) return false;
+      const totp = await this.client.totp(entry.uuid);
+      if (totp === undefined) return false;
+      filled = await this.tabs.fillPart(tab, origin, "totp", totp);
     }
-    const filled = await this.tabs.fill(tab, origin, credentials);
     const known = this.known.get(tab);
     if (filled && known?.origin === origin) known.filled = entry.uuid;
+    if (filled && !options?.fromShortcut) {
+      await this.maybeAutoSetMain(origin, matching, entry.uuid);
+    }
     return filled;
   }
 
@@ -197,27 +301,51 @@ export class Companion {
 
   /**
    * Fills the Entry `uuid` the user picked in the command palette, found by {@link search},
-   * into `tab`, with its TOTP code if the page has a 2FA field, and says whether it did.
-   * keefast remembers the pick for the site, and with `addUrl` adds the site to the Entry.
+   * into `tab`, with its TOTP code if the page has a 2FA field (or only `options.part`), and
+   * says whether it did. keefast remembers the pick for the site, and with `addUrl` adds the
+   * site to the Entry.
    */
-  async fillPicked(tab: number, uuid: string, addUrl: boolean): Promise<boolean> {
+  async fillPicked(
+    tab: number,
+    uuid: string,
+    addUrl: boolean,
+    options?: { part?: FillPart },
+  ): Promise<boolean> {
+    const part = options?.part ?? "login";
     const page = await this.tabs.inspect(tab);
     if (!page) return false;
     const entry = await this.client.pick(uuid, page.url, page.submitUrl, addUrl);
     if (!entry) return false;
+    const before = this.listed.get(tab);
     // The site's Entries listed a moment ago may no longer be all it has.
     this.forget(tab);
     const { origin, fields } = page;
-    const credentials: Credentials = { username: entry.username, password: entry.password };
-    // The code came with the Entry, a moment ago.
-    if (fields.totp && entry.totp !== undefined) credentials.totp = entry.totp;
-    if (isTwoFactorStep(fields) && credentials.totp === undefined) return false;
-    const filled = await this.tabs.fill(tab, origin, credentials);
+    let filled = false;
+    if (part === "login") {
+      const credentials: Credentials = { username: entry.username, password: entry.password };
+      // The code came with the Entry, a moment ago.
+      if (fields.totp && entry.totp !== undefined) credentials.totp = entry.totp;
+      if (isTwoFactorStep(fields) && credentials.totp === undefined) return false;
+      filled = await this.tabs.fill(tab, origin, credentials);
+    } else if (part === "username") {
+      filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
+    } else if (part === "password") {
+      filled = await this.tabs.fillPart(tab, origin, "password", entry.password);
+    } else {
+      if (entry.totp === undefined) return false;
+      filled = await this.tabs.fillPart(tab, origin, "totp", entry.totp);
+    }
     const known = this.knownAt(tab, origin);
     if (!known.entries.some((other) => other.uuid === entry.uuid)) {
       known.entries.push(this.knownEntry(entry));
     }
     if (filled) known.filled = entry.uuid;
+    // Only once the site is added to the Entry: keefast lists it for the site from then on, so
+    // it can be the site's Main Entry.
+    if (filled && addUrl && before?.origin === origin) {
+      const others = entriesFilling(before).filter((other) => other.uuid !== entry.uuid);
+      await this.maybeAutoSetMain(origin, [...others, entry], entry.uuid);
+    }
     return filled;
   }
 
@@ -293,20 +421,100 @@ export class Companion {
   }
 
   /**
-   * Fills the page's only Entry. With several, none, or keefast unavailable, the user should
-   * see the palette or the popup to choose, or to learn what's wrong.
+   * Fills a new password from keefast's generator into the page's new password fields, or else
+   * the input the user right-clicked, for the context menu; says whether it did.
    */
-  async shortcut(tab: number): Promise<"filled" | "choose"> {
+  async generateAndFill(tab: number): Promise<boolean> {
+    const page = await this.tabs.inspect(tab);
+    if (!page) return false;
+    const password = await this.client.generatePassword();
+    return this.tabs.fillNewPasswordTargeted(tab, page.origin, password);
+  }
+
+  /**
+   * Fills the page's only Entry, or its Main Entry when keefast gives it for the site now; or
+   * only one `part` of it. A payment form gets nothing: a Card is never filled unpicked
+   * (ADR 0010). With several Entries and no Main Entry among them, none, or keefast
+   * unavailable, the user should see the palette or the popup to choose, or to learn what's
+   * wrong.
+   */
+  async shortcut(tab: number, part: FillPart = "login"): Promise<"filled" | "choose"> {
     try {
       const listed = await this.listFor(tab);
-      const entries = listed && entriesFilling(listed);
-      if (entries?.length === 1 && (await this.fill(tab, entries[0]!.uuid))) {
+      if (!listed) return "choose";
+      if (part === "login" && isPaymentShortcut(listed.fields)) return "choose";
+      const entries =
+        part === "totp"
+          ? listed.entries.filter((entry) => entry.hasTotp)
+          : part === "username" || part === "password"
+            ? listed.entries
+            : entriesFilling(listed);
+      const target = await this.pickSingleOrMain(listed.origin, entries);
+      if (target && (await this.fill(tab, target.uuid, { part, fromShortcut: true }))) {
         return "filled";
       }
     } catch (error) {
       if (!(error instanceof KeefastError)) throw error;
     }
     return "choose";
+  }
+
+  /**
+   * Has keefast copy a `field` of the page's only Entry, or of its Main Entry, to the clipboard
+   * itself, as the shortcut picks one to fill. With several Entries and no Main Entry among
+   * them, or none, the user should choose in the palette. `"nothing"` when the field is empty,
+   * or keefast no longer gives the Entry to the site.
+   */
+  async copy(tab: number, field: CopyableField): Promise<"copied" | "choose" | "nothing"> {
+    const listed = await this.listFor(tab);
+    if (!listed) return "choose";
+    const entries =
+      field === "totp" ? listed.entries.filter((entry) => entry.hasTotp) : listed.entries;
+    const target = await this.pickSingleOrMain(listed.origin, entries);
+    if (!target) return "choose";
+    const copied = await this.client.copyField(target.uuid, field, listed.url, listed.submitUrl);
+    if (!copied) {
+      // The site's Entries listed a moment ago may no longer be all it has.
+      this.forget(tab);
+      return "nothing";
+    }
+    return "copied";
+  }
+
+  /**
+   * Has keefast copy a `field` of the listed Entry `uuid` the user picked in the command
+   * palette; says whether it did. It may become the site's Main Entry, as a fill would.
+   */
+  async copyListed(tab: number, uuid: string, field: CopyableField): Promise<boolean> {
+    const listed = this.listed.get(tab);
+    const entry = listed?.entries.find((item) => item.uuid === uuid);
+    if (!listed || !entry) return false;
+    const matching =
+      field === "totp" ? listed.entries.filter((item) => item.hasTotp) : listed.entries;
+    const { origin, url, submitUrl } = listed;
+    this.forget(tab);
+    const copied = await this.client.copyField(entry.uuid, field, url, submitUrl);
+    if (copied) await this.maybeAutoSetMain(origin, matching, entry.uuid);
+    return copied;
+  }
+
+  /**
+   * Has keefast copy a `field` of the Entry `uuid` the user picked in the command palette,
+   * found by {@link search}; says whether it did. Picking it gives it to the site first, as
+   * filling it would: keefast remembers the pick, and with `addUrl` adds the site to the Entry.
+   */
+  async copyPicked(
+    tab: number,
+    uuid: string,
+    field: CopyableField,
+    addUrl: boolean,
+  ): Promise<boolean> {
+    const page = await this.tabs.inspect(tab);
+    if (!page) return false;
+    const entry = await this.client.pick(uuid, page.url, page.submitUrl, addUrl);
+    if (!entry) return false;
+    this.forget(tab);
+    return this.client.copyField(entry.uuid, field, page.url, page.submitUrl);
   }
 
   /**
@@ -380,6 +588,8 @@ export class Companion {
     this.knownAt(tab, page.origin).entries = entries.map((entry) => this.knownEntry(entry));
     const listed: Listed = {
       origin: page.origin,
+      url: page.url,
+      submitUrl: page.submitUrl,
       entries,
       fields: page.fields,
       expiry: setTimeout(() => this.forget(tab), KEEP_ENTRIES_MS),
@@ -420,9 +630,51 @@ export class Companion {
     return encodeBase64(nacl.hash(salted));
   }
 
+  /**
+   * The Entry to fill or copy without asking: the only one of `entries`, or else the site's Main
+   * Entry if keefast gave it among them. A remembered UUID is a hint only: keefast's Access
+   * decisions, Pairings and locks decide what it gives.
+   */
+  private async pickSingleOrMain(origin: string, entries: Entry[]): Promise<Entry | undefined> {
+    if (entries.length === 1) return entries[0];
+    if (entries.length > 1) {
+      const mainUuid = await this.defaults.get(origin);
+      if (mainUuid !== undefined) {
+        return entries.find((entry) => entry.uuid === mainUuid);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * On a site with several matching Entries and no Main Entry among them, remembers the one
+   * the user picked as its Main Entry, when the user lets the extension. A Main Entry the site
+   * still has is never replaced: picking another fills it for this sign-in only. A remembered
+   * one keefast no longer gives the site is as good as none.
+   */
+  private async maybeAutoSetMain(
+    origin: string,
+    entries: Entry[],
+    pickedUuid: string,
+  ): Promise<void> {
+    if (entries.length < 2) return;
+    if (!(await this.defaults.autoSetOnPick())) return;
+    const main = await this.defaults.get(origin);
+    if (main !== undefined && entries.some((entry) => entry.uuid === main)) return;
+    await this.defaults.set(origin, pickedUuid);
+  }
+
   private forget(tab: number): void {
     drop(this.listed, tab);
   }
+}
+
+/** Moves `mainUuid` to the top of `entries`, preserving the relative order of the others. */
+function sortMainFirst<T extends { uuid: string }>(entries: T[], mainUuid?: string): T[] {
+  if (!mainUuid) return entries;
+  const index = entries.findIndex((entry) => entry.uuid === mainUuid);
+  if (index <= 0) return entries;
+  return [entries[index]!, ...entries.slice(0, index), ...entries.slice(index + 1)];
 }
 
 /** Drops what is kept for `tab`, before its expiry. */

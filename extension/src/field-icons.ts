@@ -66,8 +66,8 @@ function roomy(input: HTMLInputElement): boolean {
 }
 
 const TITLES: Record<FieldKind, string> = {
-  login: "Fill with keefast",
-  totp: "Fill the code with keefast",
+  login: "Fill with keefast (Shift+click to choose)",
+  totp: "Fill the code with keefast (Shift+click to choose)",
   "new-password": "Generate a password with keefast",
   payment: "Fill a card with keefast",
 };
@@ -138,7 +138,7 @@ button.icon svg { display: block; width: 100%; height: 100%; }
 
 /** What the icons ask of the service worker. */
 export interface FieldHandlers {
-  click(field: FieldKind): Promise<FieldClickAnswer>;
+  click(field: FieldKind, choose: boolean): Promise<FieldClickAnswer>;
   connect(): Promise<{ ok: true } | { ok: false; reason: FailureReason }>;
 }
 
@@ -273,29 +273,41 @@ export class FieldIcons {
     // The field keeps focus, as clicking inside it would.
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", (event) => {
-      if (this.byUser(event)) void this.clicked(field, button);
+      if (this.byUser(event)) {
+        const choose = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+        void this.clicked(field, button, choose);
+      }
     });
     return button;
   }
 
-  private async clicked(field: MarkedField, button: HTMLButtonElement): Promise<void> {
+  private async clicked(
+    field: MarkedField,
+    button: HTMLButtonElement,
+    choose = false,
+  ): Promise<void> {
     if (button.getAttribute("aria-busy") === "true") return;
     this.closeTooltip();
     // As clicking into the field would: the palette gives focus back to it once closed.
     field.input.focus({ preventScroll: true });
     button.setAttribute("aria-busy", "true");
     try {
-      const answer = await this.handlers.click(field.kind);
-      if (answer.kind === "unavailable") this.showTooltip(field, button, answer.status);
+      const answer = await this.handlers.click(field.kind, choose);
+      if (answer.kind === "unavailable") this.showTooltip(field, button, answer.status, choose);
     } catch {
       // The extension was updated or reloaded meanwhile: it no longer answers this page.
-      this.showTooltip(field, button, "failed");
+      this.showTooltip(field, button, "failed", choose);
     } finally {
       button.removeAttribute("aria-busy");
     }
   }
 
-  private showTooltip(field: MarkedField, anchor: HTMLButtonElement, status: Unavailable): void {
+  private showTooltip(
+    field: MarkedField,
+    anchor: HTMLButtonElement,
+    status: Unavailable,
+    choose = false,
+  ): void {
     this.closeTooltip();
     const element = this.document.createElement("div");
     element.className = "tooltip";
@@ -325,9 +337,9 @@ export class FieldIcons {
         if (paired.ok) {
           // Carry on with what the user clicked the icon for.
           this.closeTooltip();
-          void this.clicked(field, anchor);
+          void this.clicked(field, anchor, choose);
         } else {
-          this.showTooltip(field, anchor, paired.reason);
+          this.showTooltip(field, anchor, paired.reason, choose);
         }
       });
       element.append(connect);

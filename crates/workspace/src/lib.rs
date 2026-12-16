@@ -41,12 +41,14 @@ use secrecy::SecretString;
 pub use attachments::{read_attachment, write_attachment};
 pub use background::settled_vault_file_changes;
 pub use browser::{
-    AccessAnswer, AccessId, AccessRequest, BrowserReply, BrowserSession, ConnectionId, FormFill,
-    FormPick, KEEPASSXC_VERSION, LoginId, LoginRequest, LoginTarget, Outgoing, PairingId,
-    PairingRequest, PendingAccess, PendingLogin, PendingPairing, ProtocolError,
+    AccessAnswer, AccessId, AccessRequest, BrowserHandled, BrowserReply, BrowserSession,
+    ConnectionId, FormFill, FormPick, KEEPASSXC_VERSION, LoginId, LoginRequest, LoginTarget,
+    Outgoing, PairingId, PairingRequest, PendingAccess, PendingLogin, PendingPairing,
+    ProtocolError,
 };
 pub use browser_hosts::{
-    ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME, NativeMessagingHosts,
+    ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
+    LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
@@ -1040,9 +1042,11 @@ impl Workspace {
         self.save_config();
     }
 
-    /// Copies an Entry's username or password to the clipboard, to be cleared after the
-    /// configured wait (see [`Self::clear_clipboard_if_due`]). An empty field is not copied, so
-    /// the clipboard keeps what it holds.
+    /// Copies an Entry's field to the clipboard, to be cleared after the configured wait (see
+    /// [`Self::clear_clipboard_if_due`]). Passwords, TOTP codes and protected custom fields, a
+    /// Plugin's protected Owned fields among them, are copied as sensitive, to be kept out of
+    /// clipboard history (ADR 0004); usernames, URLs and unprotected custom fields aren't. An
+    /// empty field is not copied, so the clipboard keeps what it holds.
     pub fn copy_field(
         &mut self,
         clipboard: &mut dyn Clipboard,
@@ -1063,27 +1067,52 @@ impl Workspace {
             .and_then(|open| open.vault.entry(entry_id))
             .ok_or(CopyError::NotFound)?;
         let totp_code;
-        let text = match field {
-            CopyField::Username => entry.username(),
-            CopyField::Password => entry.password().expose_secret(),
-            CopyField::Url => entry.url(),
+        let (text, sensitive) = match field {
+            CopyField::Username => (entry.username(), false),
+            CopyField::Password => (entry.password().expose_secret(), true),
+            CopyField::Url => (entry.url(), false),
             CopyField::CustomField(index) => entry
                 .custom_fields()
                 .get(index)
-                .map_or("", |field| field.value.expose_secret()),
+                .map_or(("", false), |field| {
+                    (field.value.expose_secret(), field.protected)
+                }),
             CopyField::TotpCode => {
-                totp_code = self
-                    .totp_code(vault, entry_id)
-                    .and_then(Result::ok)
-                    .map(|code| code.code().to_owned())
-                    .unwrap_or_default();
-                &totp_code
+                totp_code = zeroize::Zeroizing::new(
+                    self.totp_code(vault, entry_id)
+                        .and_then(Result::ok)
+                        .map(|code| code.code().to_owned())
+                        .unwrap_or_default(),
+                );
+                (totp_code.as_str(), true)
             }
         };
         if text.is_empty() {
             return Err(CopyError::Empty);
         }
-        self.pending_clear.copy(clipboard, text, clear_at);
+        self.pending_clear
+            .copy(clipboard, text, sensitive, clear_at);
+        Ok(())
+    }
+
+    /// Copies text that isn't kept in a Vault, such as an Agent pairing's token shown once, as
+    /// [`Self::copy_field`] copies a field: `sensitive` or not, and cleared after the configured
+    /// wait. Empty text is not copied, so the clipboard keeps what it holds.
+    pub fn copy_text(
+        &mut self,
+        clipboard: &mut dyn Clipboard,
+        text: &str,
+        sensitive: bool,
+    ) -> Result<(), CopyError> {
+        if text.is_empty() {
+            return Err(CopyError::Empty);
+        }
+        let clear_at = self
+            .config
+            .clipboard_clear_after
+            .map(|after| self.clock.now() + after);
+        self.pending_clear
+            .copy(clipboard, text, sensitive, clear_at);
         Ok(())
     }
 
@@ -1111,7 +1140,8 @@ impl Workspace {
     }
 
     /// Clears what keefast last copied from the clipboard without waiting, unless something
-    /// else has been copied since. Call it when quitting, so nothing copied outlives the app.
+    /// else has been copied since. Call it when quitting, so nothing copied outlives the app, and
+    /// when the user asks to clear the clipboard now.
     pub fn clear_clipboard_now(&mut self, clipboard: &mut dyn Clipboard) {
         self.pending_clear.clear_now(clipboard);
     }

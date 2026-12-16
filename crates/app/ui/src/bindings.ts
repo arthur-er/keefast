@@ -251,6 +251,17 @@ export const commands = {
 	 *  field isn't copied (the error's kind is `empty`), so the clipboard keeps what it holds.
 	 */
 	copyField: (vault: VaultId, entry: EntryId, field: CopyTarget) => typedError<Copied, ApiError>(__TAURI_INVOKE("copy_field", { vault, entry, field })),
+	/**
+	 *  Copies text the UI was given to show once and doesn't keep in a Vault, such as a new Agent
+	 *  pairing's token, as `copy_field` copies a field: kept out of clipboard history when
+	 *  `sensitive`, and cleared after the configured wait.
+	 */
+	copyText: (text: string, sensitive: boolean) => typedError<Copied, ApiError>(__TAURI_INVOKE("copy_text", { text, sensitive })),
+	/**
+	 *  Clears what keefast copied from the clipboard at once, unless something else was copied
+	 *  since, which is the user's. `ClipboardCleared` follows when there was a copy to clear.
+	 */
+	clearClipboardNow: () => typedError<null, ApiError>(__TAURI_INVOKE("clear_clipboard_now")),
 	/**  What the generator's controls may be set to. */
 	generatorLimits: () => typedError<GeneratorLimits, ApiError>(__TAURI_INVOKE("generator_limits")),
 	/**  Changes how passwords are generated, and remembers it in the app config. */
