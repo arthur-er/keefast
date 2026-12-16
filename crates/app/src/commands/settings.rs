@@ -5,12 +5,14 @@ use std::io;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use keefast_workspace::{Browser, PaneWidths, ThemeSetting, Workspace};
+use keefast_core::{EntryOrder, EntrySort};
+use keefast_workspace::{Browser, EntryListOrder, PaneWidths, ThemeSetting, Workspace};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use super::Core;
+use super::entries::SortOrder;
 use super::generator::GeneratorOptions;
 use crate::core::AppCore;
 use crate::dto::GroupId;
@@ -54,6 +56,45 @@ pub struct PaneWidthsView {
     pub entry_list: u32,
 }
 
+/// How the user last sorted the Entry list, kept for the next start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryListOrderView {
+    pub sort: SortOrder,
+    /// Z to A, oldest first.
+    pub reversed: bool,
+    /// Under Group headings rather than one flat list.
+    pub grouped: bool,
+}
+
+impl From<EntryListOrder> for EntryListOrderView {
+    fn from(list: EntryListOrder) -> Self {
+        Self {
+            sort: match list.order.by {
+                EntrySort::Title => SortOrder::Title,
+                EntrySort::Username => SortOrder::Username,
+                EntrySort::Url => SortOrder::Url,
+                EntrySort::Created => SortOrder::Created,
+                EntrySort::Modified => SortOrder::Modified,
+            },
+            reversed: list.order.reversed,
+            grouped: list.grouped,
+        }
+    }
+}
+
+impl From<EntryListOrderView> for EntryListOrder {
+    fn from(view: EntryListOrderView) -> Self {
+        Self {
+            order: EntryOrder {
+                by: view.sort.into(),
+                reversed: view.reversed,
+            },
+            grouped: view.grouped,
+        }
+    }
+}
+
 /// Where browser integration stands.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +124,7 @@ pub struct AppSettings {
     pub pane_widths: PaneWidthsView,
     /// The Groups the user collapsed in the sidebar, on this machine.
     pub collapsed_groups: Vec<GroupId>,
+    pub entry_list: EntryListOrderView,
     /// The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
     /// their defaults. Only those the user changed.
     pub shortcuts: BTreeMap<String, Vec<String>>,
@@ -188,6 +230,7 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
                 .iter()
                 .map(|hex| GroupId(hex.clone()))
                 .collect(),
+            entry_list: workspace.entry_list_order().into(),
             shortcuts: workspace.shortcuts().clone(),
             close_to_tray: workspace.close_to_tray(),
             tray_available: tray::tray_available(),
@@ -302,6 +345,15 @@ pub async fn set_pane_widths(core: Core<'_>, widths: PaneWidthsView) -> ApiResul
             entry_list: widths.entry_list,
         })
     });
+    Ok(())
+}
+
+/// Remembers how the Entry list is sorted, for the next start. Changes nothing else, so the UI
+/// isn't told.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_entry_list_order(core: Core<'_>, order: EntryListOrderView) -> ApiResult<()> {
+    core.update_quietly(|workspace| workspace.set_entry_list_order(order.into()));
     Ok(())
 }
 

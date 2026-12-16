@@ -16,11 +16,11 @@ describe("mock backend", () => {
   it("keeps Recycle Bin Entries out of every Vault's list and one Vault's, but not the Recycle Bin's", async () => {
     const api = unwrap(createMockBackend().commands);
     const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
-    const [github] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "GitHub", sort: "title" });
+    const [github] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "GitHub", sort: "title", reversed: false });
     await api.deleteEntry(personal.id, github!.id);
 
     const ids = async (scope: Parameters<typeof api.listEntries>[0]["scope"]) =>
-      (await api.listEntries({ scope, search: "", sort: "title" })).filter((entry) => entry.vault === personal.id).map((entry) => entry.id);
+      (await api.listEntries({ scope, search: "", sort: "title", reversed: false })).filter((entry) => entry.vault === personal.id).map((entry) => entry.id);
     expect(await ids({ kind: "allVaults" })).not.toContain(github!.id);
     expect(await ids({ kind: "vault", vault: personal.id })).not.toContain(github!.id);
     const bin = (await api.getWorkspace()).vaults.find((vault) => vault.id === personal.id)!.recycleBin!;
@@ -34,7 +34,7 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
 
     const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
-    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title" });
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
     await api.deleteEntry(personal.id, entry!.id);
     await api.quit();
     expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [{ vault: personal.id, vaultName: personal.name }] });
@@ -58,7 +58,7 @@ describe("mock backend", () => {
 
   it("searches and keeps secrets out of Entries until revealed", async () => {
     const api = unwrap(createMockBackend().commands);
-    const found = await api.listEntries({ scope: { kind: "allVaults" }, search: "git", sort: "title" });
+    const found = await api.listEntries({ scope: { kind: "allVaults" }, search: "git", sort: "title", reversed: false });
     expect(found[0]!.title).toBe("GitHub");
     const github = await api.getEntry(found[0]!.vault, found[0]!.id);
     expect(JSON.stringify(github)).not.toContain("x7#Lq9");
@@ -82,7 +82,7 @@ describe("mock backend", () => {
     expect((await api.getVaultSettings(personal.id)).name).toBe("Home");
     expect((await api.getWorkspace()).vaults.find((vault) => vault.id === personal.id)!.name).toBe("Home");
 
-    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title" });
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
     expect((await api.getEntry(personal.id, entry!.id)).deletesForGood).toBe(false);
     await api.setRecycleBinEnabled(personal.id, false);
     expect((await api.getVaultSettings(personal.id)).recycleBinEnabled).toBe(false);
@@ -91,7 +91,7 @@ describe("mock backend", () => {
 
   it("says how strong a password is without revealing it", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" });
+    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false });
     const detail = await api.getEntry(github!.vault, github!.id);
     expect(detail.strength?.score).toBe("strong");
     expect((await api.estimateStrength("aaaa")).score).toBe("weak");
@@ -101,7 +101,7 @@ describe("mock backend", () => {
 
   it("adds tags from the detail once, keeping the version before", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" });
+    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false });
     const before = await api.getEntry(github!.vault, github!.id);
     await api.addTags(github!.vault, github!.id, "work, dev");
     await api.addTags(github!.vault, github!.id, "work");
@@ -112,7 +112,7 @@ describe("mock backend", () => {
 
   it("gives a TOTP code with the one after it", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" });
+    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false });
     const code = (await api.getTotpCode(github!.vault, github!.id))!;
     expect(code.next).toMatch(/^\d{6}$/);
   });
@@ -120,7 +120,7 @@ describe("mock backend", () => {
   it("refuses an edit of an Entry Merged since the editor read it, until the user keeps it", async () => {
     const mock = createMockBackend();
     const api = unwrap(mock.commands);
-    const found = (await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" }))[0]!;
+    const found = (await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false }))[0]!;
     await api.setView({ scope: { kind: "allVaults" }, entry: { vault: found.vault, entry: found.id } });
     const opened = await api.getEntry(found.vault, found.id);
     const input = (title: string) => ({
@@ -198,7 +198,7 @@ describe("mock backend", () => {
 
     await api.saveLogin(login.id, target, { title: "My shop", username: "carol@shop.test" });
 
-    const entries = await api.listEntries({ scope: { kind: "allVaults" }, search: "My shop", sort: "title" });
+    const entries = await api.listEntries({ scope: { kind: "allVaults" }, search: "My shop", sort: "title", reversed: false });
     expect(entries).toContainEqual(expect.objectContaining({ title: "My shop", username: "carol@shop.test" }));
   });
 
@@ -225,7 +225,7 @@ describe("mock backend", () => {
 
   it("runs the Card Plugin's component for an Entry's Card, protected values left out", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title" });
+    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title", reversed: false });
     const entry = await api.getEntry(found!.vault, found!.id);
     expect(entry.facets).toHaveLength(1);
     const card = entry.facets[0]!;
@@ -241,7 +241,7 @@ describe("mock backend", () => {
     const cvv = card.fields[3]!;
     expect(await api.revealCustomField(entry.vault, entry.id, cvv.name)).toBe("481");
 
-    const github = (await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" }))[0]!;
+    const github = (await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false }))[0]!;
     expect((await api.getEntry(github.vault, github.id)).facets).toEqual([]);
   });
 
@@ -259,7 +259,7 @@ describe("mock backend", () => {
   });
   it("shows a Card's label under the title when the Entry has no username, never a protected value", async () => {
     const api = unwrap(createMockBackend().commands);
-    const all = await api.listEntries({ scope: { kind: "allVaults" }, search: "", sort: "title" });
+    const all = await api.listEntries({ scope: { kind: "allVaults" }, search: "", sort: "title", reversed: false });
     const shown = (title: string) => {
       const entry = all.find((candidate) => candidate.title === title)!;
       return [entry.username, entry.label];
@@ -277,14 +277,14 @@ describe("mock backend", () => {
       icon: { kind: "standard", number: 0 }, expires: null,
       customFields: [{ name: "Card number", value: "4111 1111 1111 1111", protected: true, original: null }],
     });
-    const [withLogin] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Visa with a login", sort: "title" });
+    const [withLogin] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Visa with a login", sort: "title", reversed: false });
     expect([withLogin!.username, withLogin!.label]).toEqual(["arthur", null]);
     expect(detail.label).toBe("Visa •••• 1111");
   });
 
   it("gives the Card's copy commands their shortcuts", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title" });
+    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title", reversed: false });
     const [facet] = (await api.getEntry(found!.vault, found!.id)).facets;
     expect(facet!.commands).toEqual([
       { id: "copy-number", title: "Copy card number", field: "number", shortcut: "Ctrl Shift C" },
@@ -301,7 +301,7 @@ describe("mock backend", () => {
       clearedEvents += 1;
     });
 
-    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title" });
+    const [github] = await api.listEntries({ scope: { kind: "allVaults" }, search: "github", sort: "title", reversed: false });
     const copied = await api.copyField(github!.vault, github!.id, { kind: "password" });
     expect(copied.clearsInSeconds).toBe(30);
     const pending = (await api.getWorkspace()).clipboardClearsIn;
@@ -330,13 +330,13 @@ describe("Disabling a Plugin in Settings → Plugins", () => {
     expect((await iban()).refusedShortcuts).toEqual(["Copy IBAN has no shortcut: Ctrl Shift C is taken by the Card Plugin."]);
 
     await api.setPluginEnabled("keefast.card", false);
-    const [visa] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Company Visa", sort: "title" });
+    const [visa] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Company Visa", sort: "title", reversed: false });
     expect(visa!.label).toBeNull();
     expect((await api.getEntry(visa!.vault, visa!.id)).facets).toEqual([]);
     expect((await iban()).refusedShortcuts).toEqual([]);
 
     await api.setPluginEnabled("keefast.card", true);
-    const [again] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Company Visa", sort: "title" });
+    const [again] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Company Visa", sort: "title", reversed: false });
     expect(again!.label).toBe("Visa •••• 1111");
   });
 });
@@ -378,7 +378,7 @@ describe("the Recycle Bin, Duplicate and changing several Entries at once (#205)
     const api = unwrap(createMockBackend().commands);
     const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
     const list = async (scope: Parameters<typeof api.listEntries>[0]["scope"] = { kind: "vault", vault: personal.id }, search = "") =>
-      (await api.listEntries({ scope, search, sort: "title" })).filter((entry) => entry.vault === personal.id);
+      (await api.listEntries({ scope, search, sort: "title", reversed: false })).filter((entry) => entry.vault === personal.id);
     const bin = { kind: "group" as const, vault: personal.id, group: personal.recycleBin! };
     // In the Vault's list or its Recycle Bin's.
     const find = async (title: string) =>

@@ -32,6 +32,14 @@ pub enum CopyTarget {
     CustomField {
         name: String,
     },
+    /// The notes, copied as sensitive.
+    Notes,
+    /// One of its other URLs, by its index in `EntryDetail::additional_urls`.
+    AdditionalUrl {
+        index: u32,
+    },
+    /// The TOTP code after the one now.
+    NextTotp,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -69,6 +77,9 @@ fn copy_entry_field(
             CopyTarget::Password => CopyField::Password,
             CopyTarget::Url => CopyField::Url,
             CopyTarget::Totp => CopyField::TotpCode,
+            CopyTarget::Notes => CopyField::Notes,
+            CopyTarget::AdditionalUrl { index } => CopyField::AdditionalUrl(index as usize),
+            CopyTarget::NextTotp => CopyField::NextTotpCode,
             CopyTarget::CustomField { name } => workspace
                 .entry(vault, entry)
                 .and_then(|found| {

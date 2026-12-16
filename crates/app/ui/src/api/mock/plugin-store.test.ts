@@ -79,7 +79,7 @@ describe("the mock's Plugins", () => {
 
   it("leaves a disabled Plugin's data to the custom fields", async () => {
     const api = unwrap(createMockBackend().commands);
-    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title" });
+    const [found] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Ultravioleta", sort: "title", reversed: false });
     await api.setPluginEnabled("keefast.card", false);
     const entry = await api.getEntry(found!.vault, found!.id);
     expect(entry.facets).toEqual([]);

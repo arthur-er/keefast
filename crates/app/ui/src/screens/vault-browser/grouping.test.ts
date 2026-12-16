@@ -8,7 +8,7 @@ function entry(vault: number, id: string, group: string, groupName: string, vaul
   return {
     vault, id, title: id, username: "", label: null, url: "", tags: [], color: null, icon: { kind: "standard", number: 0 },
     faviconUrl: null, expires: null, expired: false, created: null, modified: null, hasPassword: true, hasTotp: false,
-    attachmentCount: 0, group, groupName, vaultName, inRecycleBin: false,
+    attachmentCount: 0, group, groupName, vaultName, inRecycleBin: false, hits: null,
   };
 }
 
