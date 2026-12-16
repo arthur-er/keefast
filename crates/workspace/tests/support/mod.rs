@@ -354,28 +354,58 @@ impl Clock for FakeClock {
     }
 }
 
-/// A clipboard that holds text in memory, like the system clipboard would.
+/// A clipboard that holds text in memory, like the system clipboard would, recording whether
+/// each write was marked sensitive and how many times the clipboard was cleared.
 #[derive(Default)]
-pub struct FakeClipboard(Option<String>);
+pub struct FakeClipboard {
+    text: Option<String>,
+    sensitive: Option<bool>,
+    writes: Vec<bool>,
+    clears: usize,
+}
 
 impl FakeClipboard {
     pub fn text(&self) -> Option<&str> {
-        self.0.as_deref()
+        self.text.as_deref()
+    }
+
+    /// Whether the current contents were written as sensitive by keefast.
+    pub fn sensitive(&self) -> Option<bool> {
+        self.sensitive
+    }
+
+    /// The `sensitive` flag of every `write_text` call keefast made.
+    pub fn writes(&self) -> &[bool] {
+        &self.writes
+    }
+
+    /// How many times `clear()` was called on this clipboard.
+    pub fn clears(&self) -> usize {
+        self.clears
     }
 
     /// Something else puts `text` on the clipboard, as when the user copies elsewhere.
     pub fn copy_elsewhere(&mut self, text: &str) {
-        self.0 = Some(text.to_owned());
+        self.text = Some(text.to_owned());
+        self.sensitive = None;
     }
 }
 
 impl Clipboard for FakeClipboard {
     fn read_text(&self) -> Option<String> {
-        self.0.clone()
+        self.text.clone()
     }
 
-    fn write_text(&mut self, text: &str) {
-        self.0 = Some(text.to_owned());
+    fn write_text(&mut self, text: &str, sensitive: bool) {
+        self.text = Some(text.to_owned());
+        self.sensitive = Some(sensitive);
+        self.writes.push(sensitive);
+    }
+
+    fn clear(&mut self) {
+        self.text = None;
+        self.sensitive = None;
+        self.clears += 1;
     }
 }
 

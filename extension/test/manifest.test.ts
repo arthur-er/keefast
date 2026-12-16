@@ -32,6 +32,18 @@ describe.each(["chrome", "firefox"] as const)("the %s manifest", (browser) => {
 
     expect(manifest.optional_host_permissions).toEqual(["<all_urls>"]);
   });
+
+  it("adds its context menu items without a host permission", async () => {
+    const manifest = await manifestFor(browser);
+
+    expect(manifest.permissions).toEqual([
+      "activeTab",
+      "contextMenus",
+      "nativeMessaging",
+      "scripting",
+      "storage",
+    ]);
+  });
 });
 
 describe("manifest", () => {

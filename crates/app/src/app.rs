@@ -93,6 +93,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::icons::list_custom_icons,
             commands::icons::import_custom_icon,
             commands::clipboard::copy_field,
+            commands::clipboard::copy_text,
+            commands::clipboard::clear_clipboard_now,
             commands::generator::generator_limits,
             commands::generator::set_generator_settings,
             commands::generator::generate_password,
@@ -379,6 +381,7 @@ pub fn run(args: Args) {
         if let RunEvent::Exit = event
             && let Some(core) = app.try_state::<Arc<AppCore>>()
         {
+            core.stop_clipboard_timer();
             core.clear_clipboard_now();
         }
     });

@@ -11,7 +11,17 @@ export const hiddenSites = storage.defineItem<string[]>("local:hiddenSites", { f
 
 /** Whether filling an Entry found by the palette's search adds the site to the Entry's URLs. */
 export const addSiteOnPick = storage.defineItem<boolean>("local:addSiteOnPick", {
-  fallback: false,
+  fallback: true,
+});
+
+/** Each site origin's Main Entry, by Entry UUID: machine-local, holding no secrets (ADR 0007). */
+export const siteDefaults = storage.defineItem<Record<string, string>>("local:siteDefaults", {
+  fallback: {},
+});
+
+/** Whether picking an Entry on a site with several automatically makes it the site's Main Entry. */
+export const autoSetMainOnPick = storage.defineItem<boolean>("local:autoSetMainOnPick", {
+  fallback: true,
 });
 
 /**

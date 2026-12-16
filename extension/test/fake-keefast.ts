@@ -2,7 +2,7 @@
 // keefast does, so the client can be tested without a browser or the app.
 import nacl from "tweetnacl";
 import { decodeBase64, encodeBase64, incrementNonce } from "../src/crypto";
-import type { Entry, NativePort } from "../src/keefast";
+import type { CopyableField, Entry, NativePort } from "../src/keefast";
 
 type Message = Record<string, unknown>;
 
@@ -18,13 +18,29 @@ export interface FakeCard {
   denied?: string[];
 }
 
+/** A Vault open in keefast besides the first, with its own hash, Pairings and Entries. */
+export interface FakeVault {
+  hash: string;
+  /** Pairings as name and identification key. */
+  pairings: Map<string, string>;
+  /** Entries by site host. */
+  entries: Map<string, FakeEntry[]>;
+}
+
 export class FakeKeefast {
   running = true;
   locked = false;
-  /** Pairings as name and identification key. */
+  /** The first open Vault's Pairings, as name and identification key. */
   pairings = new Map<string, string>();
-  /** Entries by site host. */
+  /** The first open Vault's Entries, by site host. */
   entries = new Map<string, FakeEntry[]>();
+  /** The Vaults open after the first. */
+  otherVaults: FakeVault[] = [];
+  /**
+   * The Vault keefast shows, which it deals with the browser in: 0 for the first, else one more
+   * than its place in `otherVaults`.
+   */
+  shownVault = 0;
   /** The password the generator makes, or undefined when its settings can't make one. */
   generated: string | undefined = "G3nerated!";
   /** The name the user gives the next Pairing, or undefined to deny it. */
@@ -45,6 +61,8 @@ export class FakeKeefast {
   cards: FakeCard[] = [];
   /** The Cards given to fill a form, with the page and the frame they were given for. */
   filledForms: { uuid: string; url: string; frameUrl: string }[] = [];
+  /** The fields keefast copied to the clipboard itself, for the context menu. */
+  copied: { uuid: string; field: CopyableField; value: string }[] = [];
   connections = 0;
   received: Message[] = [];
   private held: (() => void)[] = [];
@@ -126,7 +144,7 @@ export class FakeKeefast {
       }
       switch (message.action) {
         case "get-databasehash":
-          reply(encrypted(request, { hash: "vault-hash" }));
+          reply(encrypted(request, { hash: this.shown().hash }));
           return;
         case "associate": {
           const name = this.pairingName;
@@ -134,23 +152,29 @@ export class FakeKeefast {
             reply(error(request, 6));
             return;
           }
-          this.pairings.set(name, message.idKey as string);
-          reply(encrypted(request, { hash: "vault-hash", id: name }));
+          const vault = this.shown();
+          vault.pairings.set(name, message.idKey as string);
+          reply(encrypted(request, { hash: vault.hash, id: name }));
           return;
         }
         case "test-associate": {
-          const paired = this.pairings.get(message.id as string) === message.key;
-          if (paired) proven.add(message.id as string);
+          // As keefast does, the Vault it shows first, else the first open that knows it.
+          const vault = [this.shown(), ...this.vaults()].find(
+            ({ pairings }) => pairings.get(message.id as string) === message.key,
+          );
+          if (vault) proven.add(message.id as string);
           reply(
-            paired ? encrypted(request, { hash: "vault-hash", id: message.id }) : error(request, 8),
+            vault ? encrypted(request, { hash: vault.hash, id: message.id }) : error(request, 8),
           );
           return;
         }
         case "get-logins": {
           const keys = message.keys as { id: string; key: string }[];
-          const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
           const host = new URL(message.url as string).host;
-          const entries = (paired && this.entries.get(host)) || [];
+          // Only the Vaults the extension is paired with.
+          const entries = this.vaults()
+            .filter(({ pairings }) => keys.some(({ id, key }) => pairings.get(id) === key))
+            .flatMap((vault) => vault.entries.get(host) ?? []);
           const answer = () => {
             entries.forEach(({ uuid }) => given.add(uuid));
             reply(
@@ -252,6 +276,7 @@ export class FakeKeefast {
             return;
           }
           this.picked.push({ uuid, url: message.url as string, addUrl: message.addUrl === true });
+          given.add(uuid);
           reply(
             encrypted(request, {
               count: 1,
@@ -303,6 +328,35 @@ export class FakeKeefast {
           );
           return;
         }
+        case "keefast-copy-field": {
+          // Only from an Entry the site may have: one of its own, or one picked for it.
+          const keys = message.keys as { id: string; key: string }[];
+          const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
+          const uuid = message.uuid as string;
+          const field = message.field as CopyableField;
+          const host = new URL(message.url as string).host;
+          const pickedHere = this.picked.some(
+            (pick) => pick.uuid === uuid && new URL(pick.url).host === host,
+          );
+          const entry = paired
+            ? [...(this.entries.get(host) ?? []), ...(pickedHere ? this.allEntries() : [])].find(
+                (entry) => entry.uuid === uuid,
+              )
+            : undefined;
+          if (!entry) {
+            reply(error(request, 15));
+            return;
+          }
+          const value =
+            field === "username"
+              ? entry.username
+              : field === "password"
+                ? entry.password
+                : (entry.totp ?? "");
+          if (value !== "") this.copied.push({ uuid, field, value });
+          reply(encrypted(request, { copied: value !== "" }));
+          return;
+        }
         case "generate-password":
           reply(
             this.generated === undefined
@@ -327,6 +381,17 @@ export class FakeKeefast {
 
   private allEntries(): FakeEntry[] {
     return [...this.entries.values()].flat();
+  }
+
+  /** The open Vaults, the first first. */
+  private vaults(): FakeVault[] {
+    const first = { hash: "vault-hash", pairings: this.pairings, entries: this.entries };
+    return [first, ...this.otherVaults];
+  }
+
+  /** The Vault keefast shows. */
+  private shown(): FakeVault {
+    return this.vaults()[this.shownVault]!;
   }
 
   /** Answers the held `get-logins` requests. */

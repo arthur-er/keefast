@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use keefast_native_host::ipc::{self, Replies, Server, ServerEvent};
-use keefast_workspace::{ConnectionId, Outgoing};
+use keefast_workspace::{BrowserHandled, ConnectionId, Outgoing, Workspace};
 
 use crate::core::AppCore;
 
@@ -86,17 +86,14 @@ fn on_event(core: &Arc<AppCore>, event: ServerEvent) {
         }
         ServerEvent::Message(id, message) => {
             let connection = ConnectionId(id);
-            let reply = core.update(|workspace| {
-                workspace.handle_browser_request(connection, &String::from_utf8_lossy(&message))
+            let handled = core.update_with_clipboard(|workspace, clipboard| {
+                workspace.handle_browser_request_with_clipboard(
+                    connection,
+                    &String::from_utf8_lossy(&message),
+                    clipboard,
+                )
             });
-            let bridge = core
-                .browser
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            bridge.send(reply.map(|message| Outgoing {
-                connection,
-                message,
-            }));
+            finish_message(core, connection, handled);
         }
         ServerEvent::Closed(id) => {
             core.browser
@@ -106,6 +103,28 @@ fn on_event(core: &Arc<AppCore>, event: ServerEvent) {
                 .remove(&ConnectionId(id));
             core.update(|workspace| workspace.disconnect_browser(ConnectionId(id)));
         }
+    }
+}
+
+/// Sends a browser request's reply, then autosaves when the request edited a Vault, as a pick in
+/// the command palette remembers its Access decision and may add the site to the Entry
+/// (`keefast-pick-entry`, `keefast-fill-form`), and starts the clipboard's clear timer when
+/// keefast copied for the extension (`keefast-copy-field`).
+fn finish_message(core: &Arc<AppCore>, connection: ConnectionId, handled: BrowserHandled) {
+    let bridge = core
+        .browser
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    bridge.send(handled.reply.map(|message| Outgoing {
+        connection,
+        message,
+    }));
+    drop(bridge);
+    if handled.edited {
+        core.autosave();
+    }
+    if handled.copied && core.read(Workspace::clipboard_clears_in).is_some() {
+        core.clear_clipboard_when_due();
     }
 }
 
@@ -128,4 +147,75 @@ pub fn send(core: &AppCore, replies: impl IntoIterator<Item = Outgoing>) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .send(replies);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use keefast_workspace::{
+        BrowserHandled, ConnectionId, SaveStatus, UnlockSecrets, VaultLocation,
+    };
+
+    use super::finish_message;
+    use crate::core::tests::core;
+
+    fn status_after_browser_edit(autosave: bool, edited: bool) -> SaveStatus {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browser.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let (core, _) = core();
+        let vault = core.update(|workspace| {
+            workspace.set_autosave(autosave);
+            let vault = workspace
+                .open_vault(
+                    &VaultLocation::Local(path.clone()),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap();
+            // An unsaved edit, as a pick in the command palette leaves.
+            workspace
+                .pair_browser(
+                    vault,
+                    "Browser",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .unwrap();
+            vault
+        });
+        assert!(core.read(|workspace| workspace.vault(vault).unwrap().has_unsaved_changes()));
+
+        finish_message(
+            &core,
+            ConnectionId(1),
+            BrowserHandled {
+                reply: None,
+                edited,
+                copied: false,
+            },
+        );
+
+        let started = Instant::now();
+        loop {
+            let status = core.read(|workspace| workspace.save_status());
+            if status != SaveStatus::Saving || started.elapsed() > Duration::from_secs(60) {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_vault_a_browser_request_edited_is_autosaved_when_autosave_is_on() {
+        assert_eq!(status_after_browser_edit(true, true), SaveStatus::Saved);
+        assert_eq!(status_after_browser_edit(false, true), SaveStatus::Unsaved);
+        assert_eq!(status_after_browser_edit(true, false), SaveStatus::Unsaved);
+    }
 }
