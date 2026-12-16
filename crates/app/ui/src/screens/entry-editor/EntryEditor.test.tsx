@@ -22,6 +22,9 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
+/** Loading the whole app afresh is slow while the rest of the suite runs beside it. */
+const SLOW = { timeout: 20_000 };
+
 async function editing() {
   vi.resetModules();
   const { createQueryClient } = await import("@/api/queries");
@@ -34,9 +37,9 @@ async function editing() {
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  await screen.findByRole("heading", { name: "GitHub" }, { timeout: 4000 });
+  await screen.findByRole("heading", { name: "GitHub" }, { timeout: 10_000 });
   fireEvent.keyDown(window, { key: "e" });
-  return screen.findByLabelText("Title", {}, { timeout: 4000 });
+  return screen.findByLabelText("Title", {}, { timeout: 10_000 });
 }
 
 /** Retitles the Entry being edited, leaving unsaved changes. */
@@ -47,7 +50,7 @@ function change(title: HTMLElement) {
 const asked = () => screen.queryByRole("dialog", { name: /Discard your changes to “GitHub”\?/ });
 const stillEditing = () => screen.queryByLabelText("Title") !== null;
 
-describe("leaving the Entry editor", () => {
+describe("leaving the Entry editor", SLOW, () => {
   it("leaves at once with nothing changed", async () => {
     await editing();
 
@@ -109,7 +112,7 @@ describe("leaving the Entry editor", () => {
   });
 });
 
-describe("the password generator", () => {
+describe("the password generator", SLOW, () => {
   it("takes R and Enter at once after Ctrl G from the password field", async () => {
     await editing();
     const field = screen.getByLabelText<HTMLInputElement>("Password");
@@ -131,5 +134,5 @@ describe("the password generator", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Generate a password" })).toBeNull());
     expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe(generated);
-  }, 15_000);
+  });
 });
