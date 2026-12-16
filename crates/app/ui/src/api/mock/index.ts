@@ -617,11 +617,11 @@ export function createMockBackend(): Backend & {
       v.entries.filter((e) => !inBin(v, e.group)).map((e) => [v, e] as [MockVault, MockEntry]);
     switch (scope.kind) {
       case "allVaults":
-        return readable().flatMap((v) => v.entries.map((e) => [v, e] as [MockVault, MockEntry]));
+        return readable().flatMap(outsideBin);
       case "vault":
         return readable()
           .filter((v) => v.id === scope.vault)
-          .flatMap((v) => v.entries.map((e) => [v, e] as [MockVault, MockEntry]));
+          .flatMap(outsideBin);
       case "group":
         return readable()
           .filter((v) => v.id === scope.vault)

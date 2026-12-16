@@ -100,6 +100,94 @@ fn search_covers_every_open_vault_or_just_the_one_shown() {
 }
 
 #[test]
+fn recycle_bin_entries_stay_out_of_all_vaults_and_vault_scopes_but_show_in_the_recycle_bin() {
+    let mut workspace = Workspace::new(storage());
+    let personal = open(&mut workspace, &personal_vault());
+    let work = open(&mut workspace, &work_vault());
+    let github = workspace
+        .visible_entries(EntryScope::Vault(personal))
+        .into_iter()
+        .find(|listed| listed.entry.title() == "GitHub")
+        .unwrap()
+        .entry
+        .id();
+    let work_group = workspace
+        .vault(personal)
+        .unwrap()
+        .vault()
+        .root()
+        .groups()
+        .iter()
+        .find(|group| group.name() == "Work")
+        .unwrap()
+        .id();
+
+    // Move an Entry and a Group (with an Entry inside) into the Recycle Bin.
+    workspace.delete_entry(personal, github).unwrap();
+    workspace.delete_group(personal, work_group).unwrap();
+
+    let personal_entries: Vec<&str> = workspace
+        .visible_entries(EntryScope::Vault(personal))
+        .into_iter()
+        .map(|listed| listed.entry.title())
+        .collect();
+    assert!(!personal_entries.contains(&"GitHub"));
+    assert!(!personal_entries.contains(&"Prod DB"));
+    assert!(personal_entries.contains(&"Email"));
+
+    let search_github = EntrySearch::new("github");
+    assert!(
+        workspace
+            .find_entries(
+                EntryScope::Vault(personal),
+                &search_github,
+                EntrySort::Title
+            )
+            .is_empty()
+    );
+    let across_vaults: Vec<VaultId> = workspace
+        .find_entries(EntryScope::AllVaults, &search_github, EntrySort::Title)
+        .into_iter()
+        .map(|listed| listed.vault)
+        .collect();
+    assert_eq!(across_vaults, [work]);
+
+    let all_personal: Vec<&str> = workspace
+        .visible_entries(EntryScope::AllVaults)
+        .into_iter()
+        .filter(|listed| listed.vault == personal)
+        .map(|listed| listed.entry.title())
+        .collect();
+    assert!(!all_personal.contains(&"GitHub"));
+    assert!(!all_personal.contains(&"Prod DB"));
+
+    // Opening the Recycle Bin Group itself still lists and searches its Entries.
+    let bin = workspace
+        .vault(personal)
+        .unwrap()
+        .vault()
+        .recycle_bin()
+        .expect("Recycle Bin created on delete");
+    let bin_titles: Vec<&str> = workspace
+        .visible_entries(EntryScope::Group(personal, bin))
+        .into_iter()
+        .map(|listed| listed.entry.title())
+        .collect();
+    assert!(bin_titles.contains(&"GitHub"));
+    assert!(bin_titles.contains(&"Prod DB"));
+    let bin_search: Vec<&str> = workspace
+        .find_entries(
+            EntryScope::Group(personal, bin),
+            &search_github,
+            EntrySort::Title,
+        )
+        .into_iter()
+        .map(|listed| listed.entry.title())
+        .collect();
+    assert_eq!(bin_search, ["GitHub"]);
+}
+
+#[test]
 fn the_entry_list_sorts_across_vaults() {
     let mut workspace = Workspace::new(storage());
     let personal = open(&mut workspace, &personal_vault());

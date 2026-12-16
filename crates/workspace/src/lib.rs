@@ -90,7 +90,9 @@ impl VaultId {
 /// Vault's Smart lists, or the Entries of every open Vault with a tag or colour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryScope {
+    /// Every open Vault's Entries outside the Recycle Bin.
     AllVaults,
+    /// One Vault's Entries outside the Recycle Bin.
     Vault(VaultId),
     Group(VaultId, GroupId),
     /// The Vault's Entries outside the Recycle Bin that the Smart list picks.
@@ -1335,12 +1337,20 @@ impl Workspace {
             EntryScope::Color(color) => self.marked_entries(|entry| entry.color() == Some(color)),
             EntryScope::AllVaults => self
                 .readable_vaults()
-                .flat_map(|open| listed(open.id, open.vault.root()))
+                .flat_map(|open| {
+                    entries_outside_recycle_bin(&open.vault).map(|entry| ListedEntry {
+                        vault: open.id,
+                        entry,
+                    })
+                })
                 .collect(),
             EntryScope::Vault(vault) => self
                 .readable_vault(vault)
                 .into_iter()
-                .flat_map(|open| listed(vault, open.vault.root()))
+                .flat_map(|open| {
+                    entries_outside_recycle_bin(&open.vault)
+                        .map(move |entry| ListedEntry { vault, entry })
+                })
                 .collect(),
             EntryScope::Group(vault, group) => self
                 .group(vault, group)
