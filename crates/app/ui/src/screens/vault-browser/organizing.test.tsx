@@ -51,6 +51,28 @@ const row = (title: string) => within(entryList()).getByText(title).closest<HTML
 const sidebar = () => screen.getByRole("complementary", { name: "Vaults" });
 const crumbs = () => screen.getByRole("navigation", { name: "Breadcrumbs" });
 
+/** A drag's data, as the browser carries it between dragstart and drop. */
+function dataTransfer() {
+  const data = new Map<string, string>();
+  return {
+    get types() {
+      return [...data.keys()];
+    },
+    setData: (type: string, value: string) => void data.set(type, value),
+    getData: (type: string) => data.get(type) ?? "",
+    effectAllowed: "all",
+    dropEffect: "none",
+  };
+}
+
+/** Drags `from` onto `to` as the browser does it. */
+function drag(from: HTMLElement, to: HTMLElement) {
+  const transfer = dataTransfer();
+  fireEvent.dragStart(from, { dataTransfer: transfer });
+  fireEvent.dragOver(to, { dataTransfer: transfer });
+  fireEvent.drop(to, { dataTransfer: transfer });
+}
+
 async function openBin() {
   fireEvent.click(within(sidebar()).getByRole("button", { name: /Recycle Bin/ }));
   await waitFor(() => expect(within(crumbs()).getByText("Recycle Bin")).toBeTruthy(), WAIT);
@@ -97,7 +119,7 @@ describe("Entries", SLOW, () => {
     expect(await screen.findByRole("heading", { name: "GitHub - Copy" }, WAIT)).toBeTruthy();
   });
 
-  it("moves, tags and deletes several selected Entries at once", async () => {
+  it("moves, tags, colours and deletes several selected Entries at once", async () => {
     await app();
     fireEvent.mouseDown(row("Google"), { button: 0, ctrlKey: true });
     const bar = await screen.findByRole("toolbar", { name: "Selected Entries" }, WAIT);
@@ -115,13 +137,44 @@ describe("Entries", SLOW, () => {
     fireEvent.keyDown(find, { key: "Enter" });
     expect(await screen.findByText(/to Finance/, {}, WAIT)).toBeTruthy();
 
+    // A menu opens on the press, as Radix's do.
+    fireEvent.pointerDown(within(bar).getByRole("button", { name: "Set Colour" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Red" }, WAIT));
+    expect(await screen.findByText(/Coloured 2 Entries/, {}, WAIT)).toBeTruthy();
+
     fireEvent.click(within(bar).getByRole("button", { name: "Delete 2 Entries" }));
     expect(await screen.findByText(/Moved 2 Entries to the Recycle Bin/, {}, WAIT)).toBeTruthy();
     await waitFor(() => expect(within(entryList()).queryByText("Google")).toBeNull(), WAIT);
   });
 });
 
+describe("dragging", SLOW, () => {
+  it("moves an Entry dropped on a sidebar Group, and deletes one dropped on the Recycle Bin", async () => {
+    await app();
+    drag(row("GitHub"), within(sidebar()).getByRole("button", { name: /^Finance/ }));
+    expect(await screen.findByText(/Moved 1 Entry to Finance/, {}, WAIT)).toBeTruthy();
+
+    drag(row("Google"), within(sidebar()).getByRole("button", { name: /Recycle Bin/ }));
+    expect(await screen.findByText(/Moved 1 Entry to the Recycle Bin/, {}, WAIT)).toBeTruthy();
+  });
+
+  it("moves a Group dropped on another under it", async () => {
+    await app();
+    drag(within(sidebar()).getByRole("button", { name: /^Finance/ }), within(sidebar()).getByRole("button", { name: /^Email/ }));
+    expect(await screen.findByText(/Moved the Group to/, {}, WAIT)).toBeTruthy();
+    expect(await within(sidebar()).findByRole("button", { name: "Collapse Email" }, WAIT)).toBeTruthy();
+  });
+});
+
 describe("Groups and the breadcrumbs", SLOW, () => {
+  it("renames the Group shown with F2", async () => {
+    await app();
+    fireEvent.click(within(sidebar()).getByRole("button", { name: /^Finance/ }));
+    await waitFor(() => expect(within(crumbs()).getByText("Finance")).toBeTruthy(), WAIT);
+    fireEvent.keyDown(window, { key: "F2" });
+    expect((await screen.findByRole("textbox", { name: "Group name" }, WAIT)).getAttribute("value")).toBe("Finance");
+  });
+
   it("make a subgroup, collapse its parent, and go back up by a breadcrumb", async () => {
     await app();
     const email = within(sidebar()).getByRole("button", { name: /^Email/ });
