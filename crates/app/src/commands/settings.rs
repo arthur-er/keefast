@@ -134,6 +134,8 @@ pub struct AppSettings {
     pub tray_available: bool,
     /// Whether keefast checks for updates on its own; `None` until the user is asked.
     pub check_for_updates: Option<bool>,
+    /// Whether the Key file that last unlocked each recent Vault file is offered again.
+    pub remember_key_files: bool,
     /// Why the app config couldn't be read or saved, if it couldn't.
     pub config_error: Option<String>,
 }
@@ -235,6 +237,7 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
             close_to_tray: workspace.close_to_tray(),
             tray_available: tray::tray_available(),
             check_for_updates: workspace.check_for_updates(),
+            remember_key_files: workspace.remember_key_files(),
             config_error: workspace.config_error().map(ToString::to_string),
         }
     }))
@@ -311,6 +314,15 @@ pub async fn set_close_to_tray(app: AppHandle, core: Core<'_>, enabled: bool) ->
     }
     core.update(|workspace| workspace.set_close_to_tray(enabled));
     tray::sync(&app, enabled);
+    Ok(())
+}
+
+/// Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+/// off, every Key file remembered so far is forgotten.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_remember_key_files(core: Core<'_>, enabled: bool) -> ApiResult<()> {
+    core.update(|workspace| workspace.set_remember_key_files(enabled));
     Ok(())
 }
 

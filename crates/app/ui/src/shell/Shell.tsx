@@ -3,11 +3,12 @@
 
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Settings2 } from "lucide-react";
+import { KeyRound, Settings2, X } from "lucide-react";
 
-import { api } from "@/api";
+import { api, errorMessage } from "@/api";
 import type { AppSettings, PaneWidthsView } from "@/bindings";
 import { keys, useSettings, useWorkspace } from "@/api/queries";
+import { toast } from "@/kit";
 import { cn } from "@/lib/utils";
 import { EntryHistoryPage } from "@/screens/entry-history/EntryHistory";
 import { SettingsPage } from "@/screens/settings/SettingsPage";
@@ -58,7 +59,7 @@ export function Shell() {
 }
 
 /** "Open Vault settings" and "Change master key and encryption…" for the Vault shown: Vault
- * settings C, whole or at the change-key card. */
+ * settings C, whole or at the change-key card; and "Close this Vault", unlocked or locked. */
 function useVaultSettingsCommands() {
   const { actions } = useShell();
   const view = useView();
@@ -85,6 +86,18 @@ function useVaultSettingsCommands() {
       icon: KeyRound,
       enabled: vault !== undefined,
       run: () => shown !== null && actions.openVaultSettings(shown, "key"),
+    },
+    active,
+  );
+  const any = snapshot?.vaults.find((v) => v.id === shown);
+  useAppCommand(
+    {
+      id: "closeVault",
+      title: "Close this Vault",
+      section: "Vaults",
+      icon: X,
+      enabled: any !== undefined,
+      run: () => any !== undefined && void api.closeVault(any.id).catch((error: unknown) => toast(errorMessage(error), { icon: "error" })),
     },
     active,
   );

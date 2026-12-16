@@ -10,7 +10,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { ArchiveRestore, CopyPlus, FolderInput, Palette, Tag, Trash2 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { Color, CopyTarget, EntryId, EntryKey, EntryLink, GroupId, Scope, VaultId } from "@/bindings";
+import type { Color, Copied, CopyTarget, EntryId, EntryKey, EntryLink, GroupId, Scope, VaultId } from "@/bindings";
 import { toast } from "@/kit";
 import { findGroup } from "@/screens/dialogs/logic";
 import type { ShellActions } from "@/shell/state";
@@ -19,19 +19,30 @@ import { showView } from "@/shell/view";
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 
 /** Copies a field, says so with the clipboard's countdown, and resolves whether it copied. */
-export async function copyField(vault: VaultId, entry: EntryId, field: CopyTarget, what: string): Promise<boolean> {
+export function copyField(vault: VaultId, entry: EntryId, field: CopyTarget, what: string): Promise<boolean> {
+  return copied(api.copyField(vault, entry, field), what);
+}
+
+/** Shows that something was copied, the toast counting down to the clipboard clearing when it will. */
+export async function copied(copy: Promise<Copied>, what: string): Promise<boolean> {
   try {
-    const copied = await api.copyField(vault, entry, field);
-    // The toast counts down to the clipboard clearing, when it will.
-    toast(copied.clearsInSeconds !== null ? <>{what} copied<span className="subtle"> · clipboard clears in</span></> : `${what} copied`, {
+    const done = await copy;
+    toast(done.clearsInSeconds !== null ? <>{what} copied<span className="subtle"> · clipboard clears in</span></> : `${what} copied`, {
       icon: "clipboard",
-      seconds: copied.clearsInSeconds ?? undefined,
+      seconds: done.clearsInSeconds ?? undefined,
     });
     return true;
   } catch (error) {
     toast(errorMessage(error), { icon: "info" });
     return false;
   }
+}
+
+/** Copies a value the UI holds that isn't saved in a Vault yet, such as an edited or generated
+ * password, through keefast's clipboard: kept out of clipboard history when `sensitive`, and
+ * cleared after the wait, as a saved field is. */
+export function copyValue(text: string, what: string, sensitive: boolean): Promise<boolean> {
+  return copied(api.copyText(text, sensitive), what);
 }
 
 /** Opens the Entry's URL, one of its other URLs, or an address in its notes. The backend opens

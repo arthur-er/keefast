@@ -236,6 +236,62 @@ impl FakeExtension {
         )
     }
 
+    /// Asks keefast to copy a `field` of the Entry `uuid`, naming no site, as the popup does for
+    /// an Entry it found by searching on a tab with no site to fill.
+    pub fn copy_field_without_site(&self, uuid: &str, field: &str, keys: &[(&str, &str)]) -> Sent {
+        self.encrypted(
+            "keefast-copy-field",
+            json!({
+                "action": "keefast-copy-field",
+                "uuid": uuid,
+                "field": field,
+                "keys": key_list(keys),
+            }),
+        )
+    }
+
+    /// Searches the paired Vaults for `query`, naming no site, as the popup does on a tab with
+    /// no site to fill.
+    pub fn search_entries_without_site(&self, query: &str, keys: &[(&str, &str)]) -> Sent {
+        self.encrypted(
+            "keefast-search-entries",
+            json!({
+                "action": "keefast-search-entries",
+                "query": query,
+                "keys": key_list(keys),
+            }),
+        )
+    }
+
+    /// Asks keefast for a password from its generator.
+    pub fn generate_password(&self) -> Sent {
+        self.encrypted(
+            "generate-password",
+            json!({ "action": "generate-password" }),
+        )
+    }
+
+    /// Asks keefast for a password from its generator, of `length` and with or without
+    /// `symbols` when given, as the palette's generator does.
+    pub fn generate_password_with(&self, length: Option<u32>, symbols: Option<bool>) -> Sent {
+        let mut message = json!({ "action": "keefast-generate-password" });
+        if let Some(length) = length {
+            message["length"] = length.into();
+        }
+        if let Some(symbols) = symbols {
+            message["symbols"] = symbols.into();
+        }
+        self.encrypted("keefast-generate-password", message)
+    }
+
+    /// Asks keefast to copy `password`, one its generator made, as the popup's Copy does.
+    pub fn copy_generated(&self, password: &str) -> Sent {
+        self.encrypted(
+            "keefast-copy-generated",
+            json!({ "action": "keefast-copy-generated", "password": password }),
+        )
+    }
+
     /// Asks keefast to lock, as the popup's Lock Vaults does.
     pub fn lock_database(&self) -> Sent {
         self.encrypted("lock-database", json!({ "action": "lock-database" }))

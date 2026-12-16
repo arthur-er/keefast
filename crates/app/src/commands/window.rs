@@ -1,11 +1,14 @@
-//! Quitting keefast, which closing its window doesn't do with Close to tray on (ADR 0013), and
-//! the answer to quitting with unsaved changes (`crate::quitting`).
+//! Quitting keefast, which closing its window doesn't do with Close to tray on (ADR 0013), the
+//! answer to quitting with unsaved changes (`crate::quitting`), and files dropped on the window
+//! as a whole (`crate::dropped`).
 
 use keefast_workspace::UnsavedQuit;
 use serde::Deserialize;
 use specta::Type;
 
 use super::Core;
+use crate::dropped;
+use crate::drops::Drops;
 use crate::error::ApiResult;
 
 /// Quits keefast, as the Tray's Quit does: with unsaved changes it asks first
@@ -39,5 +42,20 @@ pub async fn answer_quit(core: Core<'_>, answer: QuitAnswer) -> ApiResult<()> {
         QuitAnswer::Discard => UnsavedQuit::Discard,
         QuitAnswer::Cancel => UnsavedQuit::Cancel,
     });
+    Ok(())
+}
+
+/// Acts on the files of drop `drop`, dropped on no part of the window that takes files: a Vault
+/// file is offered to unlock, a Key file fills the unlock form showing, and a Plugin package is
+/// offered to install (`crate::dropped`). Nothing unlocks or installs by it. The drop is taken,
+/// as by any command that reads one.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_dropped_files(
+    core: Core<'_>,
+    drops: tauri::State<'_, Drops>,
+    drop: u32,
+) -> ApiResult<()> {
+    dropped::files_dropped(&core, &drops.take(drop)?);
     Ok(())
 }

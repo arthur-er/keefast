@@ -1,7 +1,7 @@
 //! The app config: machine-local preferences, kept as TOML in the OS config directory. It never
 //! holds secrets (ADR 0005).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use keefast_core::{CharacterRecipe, EntryOrder, EntrySort, PassphraseRecipe};
 use crate::atomic_file;
 use crate::generator::{GeneratorMode, GeneratorSettings};
 use crate::storage::VaultLocation;
+use crate::window_geometry::WindowGeometry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -54,6 +55,15 @@ pub struct AppConfig {
     pub collapsed_groups: BTreeSet<String>,
     /// How the user last sorted the Entry list, kept for the next start.
     pub entry_list: EntryListOrder,
+    /// Where the window was and how big, as the user last left it; `None` until then, when it
+    /// opens at its default size in the middle of the screen.
+    pub window: Option<WindowGeometry>,
+    /// Whether the Key file that last unlocked each recent Vault file is remembered, to be
+    /// offered again when it is unlocked next. On unless the user turns it off (ADR 0004).
+    pub remember_key_files: bool,
+    /// The Key file that last unlocked each recent Vault file: where it is, never what it holds.
+    /// Kept in the config file with the recent Vault file, and forgotten with it.
+    pub key_files: HashMap<VaultLocation, PathBuf>,
 }
 
 /// How the Entry list is sorted, and whether it lists a Vault's Entries under Group headings
@@ -150,6 +160,9 @@ impl Default for AppConfig {
             check_for_updates: None,
             collapsed_groups: BTreeSet::new(),
             entry_list: EntryListOrder::default(),
+            window: None,
+            remember_key_files: true,
+            key_files: HashMap::new(),
         }
     }
 }
@@ -257,6 +270,11 @@ struct ConfigFile {
     entry_sort_reversed: bool,
     /// Under Group headings, or one flat list.
     entry_list_grouped: bool,
+    remember_key_files: bool,
+    /// `[window]`, left out until the window has been placed by the user. Read leniently: a
+    /// table this version doesn't understand opens the window at its default place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<toml::Value>,
 }
 
 impl Default for ConfigFile {
@@ -267,7 +285,9 @@ impl Default for ConfigFile {
 
 /// A Vault file's location, tagged with its Storage provider:
 /// `{ provider = "local", path = "/home/me/personal.kdbx" }` or
-/// `{ provider = "dropbox", path = "/Vaults/Personal.kdbx" }`.
+/// `{ provider = "dropbox", path = "/Vaults/Personal.kdbx" }`. A recent Vault file may also
+/// have `key_file = "/media/usb/personal.keyx"`, the Key file that last unlocked it, which
+/// versions before it ignore.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum StoredLocation {
@@ -275,9 +295,44 @@ enum StoredLocation {
     Dropbox { path: String },
 }
 
+/// The window's place: `[window]` with `x`, `y`, `width`, `height` and `maximized`.
+#[derive(Serialize, Deserialize)]
+struct WindowFile {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
 impl From<ConfigFile> for AppConfig {
     fn from(file: ConfigFile) -> Self {
+        let key_files = file
+            .recent_vaults
+            .iter()
+            .filter_map(|recent| {
+                let path = recent
+                    .get("key_file")?
+                    .as_str()
+                    .filter(|path| !path.is_empty())?;
+                Some((read_location(recent.clone())?, PathBuf::from(path)))
+            })
+            .collect();
         Self {
+            key_files,
+            remember_key_files: file.remember_key_files,
+            window: file
+                .window
+                .and_then(|window| window.try_into::<WindowFile>().ok())
+                .filter(|window| window.width > 0 && window.height > 0)
+                .map(|window| WindowGeometry {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                }),
             recent_vaults: file
                 .recent_vaults
                 .into_iter()
@@ -331,7 +386,17 @@ impl From<&AppConfig> for ConfigFile {
             recent_vaults: config
                 .recent_vaults
                 .iter()
-                .filter_map(write_location)
+                .filter_map(|location| {
+                    let mut recent = write_location(location)?;
+                    let key_file = config
+                        .key_files
+                        .get(location)
+                        .and_then(|path| path.to_str());
+                    if let (Some(table), Some(key_file)) = (recent.as_table_mut(), key_file) {
+                        table.insert("key_file".to_owned(), key_file.into());
+                    }
+                    Some(recent)
+                })
                 .collect(),
             generator: toml::Value::try_from(GeneratorFile::from(&config.generator)).ok(),
             last_login_vault: config.last_login_vault.as_ref().and_then(write_location),
@@ -343,6 +408,17 @@ impl From<&AppConfig> for ConfigFile {
             entry_sort: sort_key(config.entry_list.order.by).to_owned(),
             entry_sort_reversed: config.entry_list.order.reversed,
             entry_list_grouped: config.entry_list.grouped,
+            remember_key_files: config.remember_key_files,
+            window: config.window.and_then(|window| {
+                toml::Value::try_from(WindowFile {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                })
+                .ok()
+            }),
         }
     }
 }
@@ -359,8 +435,12 @@ struct GeneratorFile {
     digits: bool,
     symbols: bool,
     exclude_lookalikes: bool,
+    /// More characters to leave out, such as symbols sites refuse.
+    exclude: String,
     words: u32,
     separator: String,
+    capitalize: bool,
+    digit: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -390,10 +470,13 @@ impl From<GeneratorFile> for GeneratorSettings {
                 digits: file.digits,
                 symbols: file.symbols,
                 exclude_lookalikes: file.exclude_lookalikes,
+                exclude: file.exclude,
             },
             passphrase: PassphraseRecipe {
                 words: file.words,
                 separator: file.separator,
+                capitalize: file.capitalize,
+                digit: file.digit,
             },
         }
     }
@@ -408,6 +491,7 @@ impl From<&GeneratorSettings> for GeneratorFile {
             digits,
             symbols,
             exclude_lookalikes,
+            ref exclude,
         } = settings.characters;
         Self {
             mode: match settings.mode {
@@ -420,8 +504,11 @@ impl From<&GeneratorSettings> for GeneratorFile {
             digits,
             symbols,
             exclude_lookalikes,
+            exclude: exclude.clone(),
             words: settings.passphrase.words,
             separator: settings.passphrase.separator.clone(),
+            capitalize: settings.passphrase.capitalize,
+            digit: settings.passphrase.digit,
         }
     }
 }

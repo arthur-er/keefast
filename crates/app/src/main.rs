@@ -12,6 +12,8 @@ mod clipboard;
 mod clipboard_timer;
 mod commands;
 mod core;
+mod dropped;
+mod drops;
 mod dto;
 mod error;
 mod events;
@@ -22,6 +24,7 @@ mod quitting;
 mod shortcuts;
 mod tray;
 mod updates;
+mod window_state;
 
 use keefast_workspace::{BrowserHosts, NativeMessagingHosts};
 

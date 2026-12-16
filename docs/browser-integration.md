@@ -25,8 +25,21 @@ pnpm build   # both bundles; or `pnpm dev` (`pnpm dev:firefox`) to reload it as 
 
 Click its toolbar button, then "Connect", and name the browser in keefast. On a login page, the
 popup lists the site's Entries: click one to fill it, or press Alt+Shift+K to fill the only one.
-The extension never asks for a master password: when keefast is locked or not running, it says
-so, and you unlock keefast itself.
+Each row's buttons have keefast copy its username, password or TOTP code; keefast clears what it
+copied after its usual wait. Refresh asks keefast for the site's Entries again, and the arrow
+keys move between them. The popup's search box searches every paired Vault on any tab, a new tab
+page or a PDF too, to fill a found Entry or copy from it; and its generator makes a password on
+any tab, to fill or have keefast copy. On a payment form it lists the Entries with a Card, to pick
+one to fill. The extension never asks for a master password: when keefast is locked or not
+running, it says so, and you unlock keefast itself.
+
+In the popup's settings, "Copy the TOTP code after filling a login" has keefast copy an Entry's
+code when it fills its login on a page that doesn't ask for the code yet, for the site's next
+step. It is off until you turn it on.
+
+Besides Alt+Shift+K, the extension has keyboard commands with no key of their own: open the
+command palette, fill a TOTP code, fill a new password and fill a card. Give them keys at
+`chrome://extensions/shortcuts`, or in Firefox at Manage Extension Shortcuts in `about:addons`.
 
 Turn on "Show keefast in sign-in fields" in the popup to get keefast's icon in login, 2FA and
 new password fields, as KeePassXC-Browser shows its own. The browser then asks to let the extension
@@ -35,8 +48,11 @@ Clicking the icon fills the site's only Entry, or opens a command palette over t
 lists the site's Entries, and as you type, searches keefast for any other, which keefast then
 remembers as allowed for the site (and, with "Add the site to Entries I fill from search", adds
 the site to). In a new password field, the palette shows a password from keefast's generator to
-fill. "Don't show keefast on this site" in the palette hides the icon there. With the icons
-off, nothing is filled until you ask, and pages are read only when you do.
+fill, or copy, at a length and with or without symbols for that one password. Tabs at the top of
+the palette switch between Entries, a new password and cards, and each Entry's buttons fill or
+copy only its username, password or TOTP code. "Don't show keefast on this site" in the palette
+hides the icon there; the popup's settings list every site it is hidden on, to show it again.
+With the icons off, nothing is filled until you ask, and pages are read only when you do.
 
 On a payment form, the icon sits in the card fields, and opens the palette listing the Entries
 with a Card (the Card Plugin fills payment forms, a Plugin capability you can see in Settings →

@@ -9,7 +9,7 @@ use std::time::Duration;
 use keefast_core::{CompositeKey, EntryFields, EntryId, GroupId, Timestamp, Vault};
 use keefast_workspace::{
     EntryScope, LocalStorage, MergeReport, SaveStatus, SaveVaultError, StorageError,
-    StorageProvider, UnlockSecrets, VaultId, VaultLocation, View, Workspace,
+    StorageProvider, UnlockSecrets, VaultId, VaultLocation, View, WatchError, Workspace,
 };
 use secrecy::{ExposeSecret, SecretString};
 use support::{FakeClock, FakeStorage, KEEPASSXC_KDBX4, PASSWORD, personal_vault, work_vault};
@@ -531,4 +531,48 @@ fn the_local_storage_provider_sees_a_vault_file_replaced_elsewhere_but_not_read(
     std::fs::write(&temp, b"second").unwrap();
     std::fs::rename(&temp, path).unwrap();
     assert!(changes.recv_timeout(Duration::from_secs(5)).is_ok());
+}
+
+#[test]
+fn a_vault_file_that_cant_be_watched_says_why_and_is_checked_when_asked() {
+    let storage = Arc::new(FakeStorage::default().with_file(&personal_vault(), KEEPASSXC_KDBX4));
+    storage.refuse_watches(WatchError::Unsupported);
+    let clock = Arc::new(FakeClock::at_unix_seconds(START));
+    let mut workspace = Workspace::with_clock(storage.clone(), clock);
+    workspace.watch_vault_files(|_| {});
+    let vault = workspace
+        .open_vault(&personal_vault(), &secrets())
+        .expect("fixture opens");
+    assert_eq!(
+        workspace.vault(vault).unwrap().watch_error(),
+        Some(WatchError::Unsupported)
+    );
+
+    // Another device's change, which no watch tells of.
+    let mut theirs = Vault::open(&storage.file(&personal_vault()).unwrap(), &key()).unwrap();
+    let root = theirs.root().id();
+    theirs
+        .create_entry(root, &fields("Made elsewhere", "pw"), elsewhere_later())
+        .unwrap();
+    storage.change_elsewhere(&personal_vault(), &theirs.save().unwrap());
+    assert!(workspace.begin_autosaves().is_empty(), "nothing tells it");
+
+    let check = workspace
+        .check_vault_file(vault)
+        .unwrap()
+        .expect("a check starts");
+    workspace.finish_save(check.run()).unwrap();
+
+    let merged = workspace.vault(vault).unwrap().vault();
+    assert!(
+        merged
+            .root()
+            .all_entries()
+            .any(|entry| entry.title() == "Made elsewhere")
+    );
+    assert_eq!(
+        storage.writes(),
+        0,
+        "a check of a saved Vault writes nothing"
+    );
 }

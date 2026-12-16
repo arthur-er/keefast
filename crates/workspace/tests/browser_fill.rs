@@ -1183,3 +1183,61 @@ fn a_decision_remembered_after_a_vaults_pairing_is_revoked_is_not_stored_in_it()
     assert_eq!(decided(personal), Some(AccessDecision::Allow));
     assert_eq!(decided(work), None);
 }
+
+#[test]
+fn a_renamed_pairing_keeps_finding_logins_under_its_new_name() {
+    let (mut browser, vault) = Browser::paired(storage());
+    browser.set_policy(vault, DefaultAccessPolicy::AlwaysAllow);
+
+    browser
+        .workspace
+        .rename_pairing(vault, "Home", "Living room")
+        .unwrap();
+
+    let pairings = browser.workspace.pairings(vault).unwrap();
+    assert_eq!(pairings.len(), 1);
+    assert_eq!(pairings[0].shown_name(), "Living room");
+    assert_eq!(pairings[0].key, browser.pairing.1);
+    assert_eq!(
+        browser.entries_now(&browser.get_logins(EXAMPLE)),
+        ["Example", "Remembered", "Shown again"]
+    );
+}
+
+#[test]
+fn an_access_request_names_a_renamed_pairing_as_the_user_renamed_it() {
+    let (mut browser, vault) = Browser::paired(storage());
+    browser
+        .workspace
+        .rename_pairing(vault, "Home", "Living room")
+        .unwrap();
+
+    let pending = browser.ask(&browser.get_logins(EXAMPLE));
+
+    assert_eq!(pending.pairings, ["Living room"]);
+}
+
+#[test]
+fn an_entry_hidden_from_browsers_is_no_longer_offered_and_can_be_offered_again() {
+    let (mut browser, vault) = Browser::paired(storage());
+    browser.set_policy(vault, DefaultAccessPolicy::AlwaysAllow);
+    let example = browser.entry_id(vault, "Example");
+
+    browser
+        .workspace
+        .set_hidden_from_browser(vault, example, true)
+        .unwrap();
+    assert_eq!(
+        browser.entries_now(&browser.get_logins(EXAMPLE)),
+        ["Remembered", "Shown again"]
+    );
+
+    browser
+        .workspace
+        .set_hidden_from_browser(vault, example, false)
+        .unwrap();
+    assert_eq!(
+        browser.entries_now(&browser.get_logins(EXAMPLE)),
+        ["Example", "Remembered", "Shown again"]
+    );
+}

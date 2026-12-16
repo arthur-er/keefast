@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keefast_workspace::{
     AppConfig, Browser, BrowserHosts, CachedFile, Clipboard, Clock, ConfigError, ConfigStore,
-    Revision, SecretStore, SecretStoreError, StorageError, StorageProvider, StoredFile, VaultCache,
-    VaultLocation, Watch,
+    DropboxError, Revision, SecretStore, SecretStoreError, StorageError, StorageProvider,
+    StoredFile, VaultCache, VaultLocation, Watch, WatchError,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -42,6 +42,10 @@ pub struct FakeStorage {
     offline: Mutex<bool>,
     reads: Mutex<usize>,
     conflicts: Mutex<usize>,
+    /// Whether Dropbox no longer lets keefast in.
+    revoked: Mutex<bool>,
+    /// Why Vault files can't be watched, when they can't.
+    refused_watches: Mutex<Option<WatchError>>,
 }
 
 impl FakeStorage {
@@ -121,6 +125,16 @@ impl FakeStorage {
     }
 
     /// Makes the provider unreachable, as without a network, until turned off again.
+    /// Makes watching Vault files fail with `error`, as on a network mount the OS can't watch.
+    pub fn refuse_watches(&self, error: WatchError) {
+        *self.refused_watches.lock().unwrap() = Some(error);
+    }
+
+    /// Makes every call fail as Dropbox does once it no longer lets keefast in.
+    pub fn revoke_access(&self, revoked: bool) {
+        *self.revoked.lock().unwrap() = revoked;
+    }
+
     pub fn go_offline(&self, offline: bool) {
         *self.offline.lock().unwrap() = offline;
     }
@@ -148,6 +162,9 @@ impl FakeStorage {
     }
 
     fn check_online(&self) -> Result<(), StorageError> {
+        if *self.revoked.lock().unwrap() {
+            return Err(StorageError::Dropbox(DropboxError::AccessRevoked));
+        }
         match *self.offline.lock().unwrap() {
             true => Err(StorageError::Offline("no network".into())),
             false => Ok(()),
@@ -226,16 +243,23 @@ impl StorageProvider for FakeStorage {
         Ok(Revision::new(revision.to_string()))
     }
 
-    fn watch(&self, location: &VaultLocation, on_change: OnChange) -> Option<Watch> {
+    fn watch(
+        &self,
+        location: &VaultLocation,
+        on_change: OnChange,
+    ) -> Result<Option<Watch>, WatchError> {
+        if let Some(error) = *self.refused_watches.lock().unwrap() {
+            return Err(error);
+        }
         let id = Arc::as_ptr(&on_change) as *const () as usize;
         self.watchers
             .lock()
             .unwrap()
             .push((location.clone(), on_change));
-        Some(Watch::new(Unwatch {
+        Ok(Some(Watch::new(Unwatch {
             watchers: Arc::clone(&self.watchers),
             id,
-        }))
+        })))
     }
 }
 

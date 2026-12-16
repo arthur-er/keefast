@@ -26,7 +26,7 @@ import { HistoryTab } from "@/screens/entry-history/HistoryTab";
 import { openHistory, useShowHistoryCommand } from "@/screens/entry-history/open";
 import { FacetCommands } from "@/screens/plugins/commands";
 import { FacetSection } from "@/screens/plugins/FacetSection";
-import { splitCode } from "@/screens/totp/totp";
+import { REMOVE_TOTP, splitCode } from "@/screens/totp/totp";
 import { TotpSetupPanel } from "@/screens/totp/TotpSetup";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
@@ -36,8 +36,10 @@ import { useTagColor } from "@/shell/tagColors";
 import { showView } from "@/shell/view";
 
 import { copyField, deleteEntry, openUrl, restoreEntries } from "./actions";
+import { AddTag } from "./AddTag";
 import { EntryAvatar } from "./EntryList";
 import { DROPDOWN_MENU, EntryManageItems } from "./EntryMenuItems";
+import { HideFromBrowsers } from "./HideFromBrowsers";
 import { type CopyHandler, FieldRow, selectsTextIn } from "./FieldRow";
 import { ColouredPassword, LargeType } from "./LargeType";
 
@@ -278,6 +280,8 @@ export function EntryDetail({ entry }: { entry: Entry }) {
             <TotpSetupPanel
               title={entry.totp ? "TOTP settings" : "Set up TOTP"}
               load={entry.totp?.status === "ready" ? () => api.revealTotpSetup(entry.vault, entry.id) : undefined}
+              saved={entry.totp?.status === "ready" ? { vault: entry.vault, entry: entry.id } : undefined}
+              confirmRemove={REMOVE_TOTP}
               onSave={async (setup) => {
                 await api.setTotp(entry.vault, entry.id, setup);
                 setTotpSetup(false);
@@ -601,62 +605,6 @@ function Overview({ entry, copied, onCopy }: { entry: Entry; copied: string | nu
   );
 }
 
-/** The `+` after the tags: a small field that adds what is typed to the Entry's tags on Enter,
- * without opening the editor. Commas separate several. */
-function AddTag({ entry }: { entry: Entry }) {
-  const [adding, setAdding] = useState(false);
-  const [text, setText] = useState("");
-  // Enter closes the field, which may blur it too: the tags are added once.
-  const open = useRef(false);
-  open.current = adding;
-  const close = () => {
-    open.current = false;
-    setAdding(false);
-    setText("");
-  };
-  const add = async () => {
-    const typed = text.trim();
-    if (!open.current) return;
-    close();
-    if (!typed) return;
-    try {
-      await api.addTags(entry.vault, entry.id, typed);
-    } catch (error) {
-      toast(errorMessage(error), { icon: "error" });
-    }
-  };
-  if (!adding) {
-    return (
-      <button type="button" className="btn ghost sm icon vb-tag-add" aria-label="Add tag" title="Add tag" onClick={() => setAdding(true)}>
-        <Plus />
-      </button>
-    );
-  }
-  return (
-    <label className="input vb-tag-input">
-      <input
-        autoFocus
-        aria-label="New tag"
-        placeholder="Tag"
-        value={text}
-        spellCheck={false}
-        autoComplete="off"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            void add();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            close();
-          }
-        }}
-        onBlur={() => void add()}
-      />
-    </label>
-  );
-}
-
 /** The icon of the Group the Entry is in. */
 function EntryGroupIcon({ entry }: { entry: Entry }) {
   const groups = useGroups(entry.vault).data;
@@ -832,6 +780,7 @@ function Access({ entry }: { entry: Entry }) {
         </div>
       )}
       <p className="hint mt-3">An Access decision overrides the Vault's Default access policy for that site.</p>
+      <HideFromBrowsers entry={entry} />
     </>
   );
 }

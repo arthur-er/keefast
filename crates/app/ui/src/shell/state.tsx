@@ -54,6 +54,8 @@ export interface AttachmentOverlay {
   entry: string;
   index: number;
   name: string;
+  /** For an attachment of an earlier version of the Entry: that version's index in its history. */
+  version?: number;
 }
 
 /** Confirms A's delete dialog, for an Entry or Group that deleting would delete for good
@@ -86,7 +88,8 @@ export type PluginOverlay =
 /** The standalone Password Generator (`screens/password-generator/GeneratorDialog.tsx`). */
 export type Overlay = { kind: "palette" } | { kind: "generator" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
 
-export type OpenVaultMode = "unlock" | "new";
+/** Open a Vault's main area: unlocking a Vault file, a New Vault, or General Settings before any Vault is unlocked. */
+export type OpenVaultMode = "unlock" | "new" | "settings";
 
 export interface ShellState {
   page: Page;

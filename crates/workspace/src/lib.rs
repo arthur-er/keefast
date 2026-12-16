@@ -21,7 +21,9 @@ mod os_lock;
 mod quitting;
 mod secret_store;
 mod storage;
+mod totp_qr;
 mod unlock_secrets;
+mod window_geometry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -67,7 +69,7 @@ pub use entry_edit::{
     TagsEdit,
 };
 pub use favicons::{DownloadedFavicon, Favicon, FaviconSource, HttpFavicons, PendingFavicon};
-pub use generator::{GeneratorMode, GeneratorSettings};
+pub use generator::{GeneratedPassword, GeneratorMode, GeneratorSettings};
 pub use locking::{LockedVault, UnsavedLock};
 pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
 pub use os_lock::watch_os_lock;
@@ -77,8 +79,11 @@ pub use quitting::UnsavedQuit;
 pub use secret_store::{OsSecretStore, SecretStore, SecretStoreError};
 pub use storage::{
     LocalStorage, Revision, StorageError, StorageProvider, StoredFile, VaultLocation, Watch,
+    WatchError,
 };
+pub use totp_qr::{QrModules, TotpQrError, read_totp_qr, totp_qr};
 pub use unlock_secrets::{NewKeyError, UnlockSecrets, write_new_key_file};
+pub use window_geometry::{MonitorArea, WindowGeometry, WindowPlacement, place_window};
 
 /// A Vault the Workspace has open, unlocked or locked. Vaults are numbered in the order they
 /// were opened, and keep their number while locked.
@@ -266,6 +271,79 @@ pub enum SyncStatus {
     Error,
 }
 
+/// Why a Vault's last save or sync didn't go through, as the user can act on it. Only its kind:
+/// never a Storage provider's message, so nothing a server sent back, no address and no token
+/// reaches the UI or a log through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveTrouble {
+    /// The Storage provider can't be reached, as without a network.
+    Unreachable,
+    /// No Dropbox account is connected.
+    NotConnected,
+    /// The Dropbox account no longer lets keefast in: the user connects it again.
+    AccessRevoked,
+    /// The Vault file is gone from where it was: moved, renamed or deleted elsewhere.
+    FileGone,
+    /// The Vault file kept changing while keefast saved it.
+    Conflict,
+    /// The Vault file was changed elsewhere with another master key, so it can't be Merged.
+    CantMerge,
+    /// The Dropbox account is out of space.
+    Full,
+    /// Dropbox answered with another error.
+    ServiceError,
+    /// The OS secret store, which keeps the Dropbox account connected, isn't available.
+    SecretStore,
+    /// Reading or writing on this machine failed: the Vault file, or the local cache.
+    Disk(io::ErrorKind),
+    /// The Vault can't be encrypted with its encryption settings.
+    Encryption,
+}
+
+impl SaveTrouble {
+    /// What went wrong, for an error that leaves the Vault unsaved or out of sync. `None` for
+    /// one that doesn't: a save already running, or a Vault no longer open.
+    pub fn of(error: &SaveVaultError) -> Option<Self> {
+        Some(match error {
+            SaveVaultError::VaultNotOpen | SaveVaultError::InProgress => return None,
+            SaveVaultError::Vault(_) => SaveTrouble::Encryption,
+            SaveVaultError::Merge(_) => SaveTrouble::CantMerge,
+            SaveVaultError::Storage(error) => SaveTrouble::of_storage(error),
+        })
+    }
+
+    fn of_storage(error: &StorageError) -> Self {
+        match error {
+            StorageError::NotFound(_) => SaveTrouble::FileGone,
+            StorageError::Conflict | StorageError::Exists(_) => SaveTrouble::Conflict,
+            StorageError::Io(error) => SaveTrouble::Disk(error.kind()),
+            StorageError::Unavailable(_) | StorageError::Offline(_) => SaveTrouble::Unreachable,
+            StorageError::Dropbox(error) => match error {
+                DropboxError::NotConnected | DropboxError::NotConfigured => {
+                    SaveTrouble::NotConnected
+                }
+                DropboxError::AccessRevoked => SaveTrouble::AccessRevoked,
+                DropboxError::Network(_) => SaveTrouble::Unreachable,
+                DropboxError::NotFound => SaveTrouble::FileGone,
+                DropboxError::Conflict => SaveTrouble::Conflict,
+                DropboxError::SecretStore(_) => SaveTrouble::SecretStore,
+                DropboxError::Api(summary) if summary.contains("insufficient_space") => {
+                    SaveTrouble::Full
+                }
+                DropboxError::Api(_)
+                | DropboxError::Cancelled
+                | DropboxError::Refused(_)
+                | DropboxError::Callback(_) => SaveTrouble::ServiceError,
+            },
+        }
+    }
+
+    /// Whether connecting the Dropbox account again is what fixes it.
+    pub fn needs_reconnect(self) -> bool {
+        matches!(self, SaveTrouble::NotConnected | SaveTrouble::AccessRevoked)
+    }
+}
+
 /// Why the last sync with an online Vault file didn't go through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyncProblem {
@@ -350,6 +428,11 @@ pub struct OpenVault {
     saving: bool,
     /// The edit count at which the last save failed, if it did.
     failed_save_at: Option<u64>,
+    /// Why the last save or sync didn't go through, until one does.
+    trouble: Option<SaveTrouble>,
+    /// Why the Vault file isn't watched for changes made elsewhere, when its Storage provider
+    /// watches Vault files but couldn't watch this one.
+    watch_error: Option<WatchError>,
     /// The revision of the Vault file the Vault last caught up with.
     revision: Option<Revision>,
     /// Whether the Vault file may have changed since it was last checked.
@@ -368,6 +451,11 @@ pub struct OpenVault {
     key_changed_at: Option<u64>,
     /// Whether a save was asked for while another was running.
     save_requested: bool,
+    /// Whether the Vault closes rather than locks once its lock goes through.
+    close_requested: bool,
+    /// The Key file of a new master key, remembered for the Vault file once a save has written
+    /// that key (see [`UnlockSecrets::key_file_to_remember`]).
+    new_key_file: Option<Option<PathBuf>>,
 }
 
 impl OpenVault {
@@ -407,9 +495,26 @@ impl OpenVault {
         self.lock_requested
     }
 
+    /// Whether the Vault is waiting to close, rather than lock, until its unsaved changes are
+    /// saved or discarded.
+    pub fn is_closing(&self) -> bool {
+        self.lock_requested && self.close_requested
+    }
+
     /// Whether the last save failed and the Vault hasn't been saved since.
     pub fn save_failed(&self) -> bool {
         self.failed_save_at.is_some()
+    }
+
+    /// Why the last save or sync didn't go through, until one does.
+    pub fn trouble(&self) -> Option<SaveTrouble> {
+        self.trouble
+    }
+
+    /// Why the Vault file isn't watched for changes made elsewhere, when it could be but
+    /// isn't: the user checks it with [`Workspace::check_vault_file`] meanwhile.
+    pub fn watch_error(&self) -> Option<WatchError> {
+        self.watch_error
     }
 
     /// Where the Vault stands with its Vault file at an online Storage provider. `None` for
@@ -468,6 +573,7 @@ impl PendingOpen {
             revision,
             fetched,
             os_locks: Some(self.os_locks),
+            key_file: self.secrets.key_file_to_remember(),
         })
     }
 
@@ -512,6 +618,8 @@ pub struct UnlockedVault {
     /// For a Vault unlocked with its key, how many OS locks and suspends there had been when
     /// the unlock began; `None` for a Vault just created.
     os_locks: Option<u64>,
+    /// The Key file to remember for the Vault file (see [`UnlockSecrets::key_file_to_remember`]).
+    key_file: Option<Option<PathBuf>>,
 }
 
 /// A save that has not run yet: a snapshot of the Vault, so the slow part (key derivation,
@@ -572,14 +680,14 @@ impl PendingSave {
                         Ok(stored) => Some(stored),
                         Err(StorageError::NotFound(_)) => None,
                         Err(error) if write && error.is_out_of_reach() => {
-                            return self.keep_offline();
+                            return self.keep_offline(&error);
                         }
                         Err(error) => return Err(error.into()),
                     }
                 }
                 Ok(_) if !write => return Ok(Synced::Behind(None)),
                 Ok(_) | Err(StorageError::NotFound(_)) => None,
-                Err(error) if write && error.is_out_of_reach() => return self.keep_offline(),
+                Err(error) if write && error.is_out_of_reach() => return self.keep_offline(&error),
                 Err(error) => return Err(error.into()),
             };
             match stored {
@@ -615,7 +723,7 @@ impl PendingSave {
                 }
                 // Changed meanwhile: Merge it in, and try again.
                 Err(StorageError::Conflict) => {}
-                Err(error) if error.is_out_of_reach() => return self.keep_offline(),
+                Err(error) if error.is_out_of_reach() => return self.keep_offline(&error),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -624,7 +732,7 @@ impl PendingSave {
 
     /// Saves the Vault to the local cache, as its Vault file can't be reached, to be
     /// uploaded once it can. Without a cache, the save fails.
-    fn keep_offline(&self) -> Result<Synced, SaveVaultError> {
+    fn keep_offline(&self, why: &StorageError) -> Result<Synced, SaveVaultError> {
         let offline = || StorageError::Offline("no local cache to keep the save in".into());
         let cache = self.cache.as_ref().ok_or_else(offline)?;
         let file = CachedFile {
@@ -635,7 +743,10 @@ impl PendingSave {
         cache
             .store(&self.location, &file)
             .map_err(StorageError::Io)?;
-        Ok(Synced::KeptOffline(self.revision.clone()))
+        Ok(Synced::KeptOffline(
+            self.revision.clone(),
+            SaveTrouble::of_storage(why),
+        ))
     }
 
     /// Caches the online Vault file as it now is, at the revision last read or written. Best
@@ -657,8 +768,8 @@ enum Synced {
     /// The Vault file holds everything the saved snapshot did, at this revision.
     Saved(Revision),
     /// The local cache holds everything the saved snapshot did, to upload once the Vault file
-    /// can be reached; the Vault file was last seen at this revision.
-    KeptOffline(Option<Revision>),
+    /// can be reached; the Vault file was last seen at this revision. Why it couldn't be.
+    KeptOffline(Option<Revision>, SaveTrouble),
     /// The Vault file doesn't hold everything the snapshot did: it is at this revision, if read.
     Behind(Option<Revision>),
     /// A check found the Vault file gone from its Storage provider.
@@ -716,11 +827,15 @@ pub struct Workspace {
     favicons: favicons::Favicons,
     /// Whether the user asked to quit, and what keefast waits for before it may.
     quit: quitting::Quit,
+    /// The passwords the generator recently gave the user, until a Vault locks.
+    generated: generator::GeneratedHistory,
 }
 
 impl Workspace {
     /// How many recent Vault files are remembered.
     pub const MAX_RECENT_VAULTS: usize = 10;
+    /// How many passwords the generator recently gave are listed.
+    pub const MAX_GENERATED: usize = generator::GeneratedHistory::MAX;
     /// How often online Vault files are checked for changes made elsewhere. Dropbox doesn't
     /// tell desktop apps of changes, so keefast asks.
     pub const SYNC_INTERVAL: Duration = Duration::from_secs(30);
@@ -757,6 +872,7 @@ impl Workspace {
             merges: Vec::new(),
             favicons: Default::default(),
             quit: Default::default(),
+            generated: Default::default(),
         }
     }
 
@@ -991,6 +1107,24 @@ impl Workspace {
         self.config.generator.recipe().generate()
     }
 
+    /// Remembers a password the app's generator gave the user (used in a field, or copied), for
+    /// the generator to list until a Vault locks. Never saved.
+    pub fn remember_generated(&mut self, password: SecretString) {
+        let at = self.now();
+        self.generated.remember(GeneratedPassword { password, at });
+    }
+
+    /// The passwords the generator recently gave the user, newest first, at most
+    /// [`Self::MAX_GENERATED`].
+    pub fn generated_passwords(&self) -> impl Iterator<Item = &GeneratedPassword> {
+        self.generated.passwords()
+    }
+
+    /// Forgets the passwords the generator gave the user, as locking does.
+    pub fn forget_generated(&mut self) {
+        self.generated.forget();
+    }
+
     /// Tells the Workspace where the user is, to return them there when a Vault they were in
     /// is unlocked again. The browser pairs with the Vault shown.
     pub fn show(&mut self, view: View) {
@@ -1063,11 +1197,64 @@ impl Workspace {
         })
     }
 
+    /// Forgets a recent Vault file, and the Key file that last unlocked it with it.
     pub fn forget_recent(&mut self, location: &VaultLocation) {
         self.config
             .recent_vaults
             .retain(|recent| recent != location);
+        self.config.key_files.remove(location);
         self.save_config();
+    }
+
+    /// The Key file that last unlocked the Vault file at `location`, if keefast remembers it.
+    /// Only where it is: keefast never keeps a Key file's contents (ADR 0004).
+    pub fn remembered_key_file(&self, location: &VaultLocation) -> Option<&Path> {
+        self.config.key_files.get(location).map(PathBuf::as_path)
+    }
+
+    /// Whether the Key file that last unlocked each recent Vault file is remembered.
+    pub fn remember_key_files(&self) -> bool {
+        self.config.remember_key_files
+    }
+
+    /// Turns remembering Key files on or off, and remembers the choice in the app config.
+    /// Turned off, every Key file remembered so far is forgotten at once.
+    pub fn set_remember_key_files(&mut self, remember: bool) {
+        self.config.remember_key_files = remember;
+        if !remember {
+            self.config.key_files.clear();
+        }
+        self.save_config();
+    }
+
+    /// Remembers the Key file that unlocked, or is now the key of, the Vault file at `location`
+    /// (`Some(None)`: none, so one remembered before is forgotten), if Key files are remembered.
+    fn remember_key_file(&mut self, location: &VaultLocation, key_file: Option<Option<PathBuf>>) {
+        let Some(key_file) = key_file.filter(|_| self.config.remember_key_files) else {
+            return;
+        };
+        let changed = match key_file {
+            Some(path) => {
+                self.config.key_files.insert(location.clone(), path.clone()) != Some(path)
+            }
+            None => self.config.key_files.remove(location).is_some(),
+        };
+        if changed {
+            self.save_config();
+        }
+    }
+
+    /// Where the window was and how big, as the user last left it.
+    pub fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.config.window
+    }
+
+    /// Remembers where the window is and how big, in the app config, if it moved.
+    pub fn set_window_geometry(&mut self, geometry: WindowGeometry) {
+        if self.config.window != Some(geometry) {
+            self.config.window = Some(geometry);
+            self.save_config();
+        }
     }
 
     fn remember_recent(&mut self, location: &VaultLocation) {
@@ -1244,6 +1431,7 @@ impl Workspace {
 
     fn add(&mut self, unlocked: UnlockedVault) -> VaultId {
         self.remember_recent(&unlocked.location);
+        self.remember_key_file(&unlocked.location, unlocked.key_file.clone());
         if let Some(open) = self.open_vault_at(&unlocked.location) {
             return open;
         }
@@ -1256,7 +1444,10 @@ impl Workspace {
                 (id, Some((View::from(EntryScope::Vault(id)), Vec::new())))
             }
         };
-        let watch = self.watch(id, &unlocked.location);
+        let (watch, watch_error) = match self.watch(id, &unlocked.location) {
+            Ok(watch) => (watch, None),
+            Err(error) => (None, Some(error)),
+        };
         let now = self.clock.now();
         let online = unlocked
             .location
@@ -1272,6 +1463,11 @@ impl Workspace {
             saved_edits: 0,
             saving: false,
             failed_save_at: None,
+            trouble: match unlocked.fetched {
+                Fetched::CachedOffline => Some(SaveTrouble::Unreachable),
+                _ => None,
+            },
+            watch_error,
             revision: unlocked.revision,
             file_changed: false,
             watch,
@@ -1280,6 +1476,8 @@ impl Workspace {
             online,
             key_changed_at: None,
             save_requested: false,
+            close_requested: false,
+            new_key_file: None,
         };
         let at = self.vaults.partition_point(|open| open.id < id);
         self.vaults.insert(at, open);
@@ -1306,15 +1504,36 @@ impl Workspace {
         self.on_file_change = Some(Arc::new(on_change));
         for index in 0..self.vaults.len() {
             let (id, location) = (self.vaults[index].id, self.vaults[index].location.clone());
-            self.vaults[index].watch = self.watch(id, &location);
+            let (watch, error) = match self.watch(id, &location) {
+                Ok(watch) => (watch, None),
+                Err(error) => (None, Some(error)),
+            };
+            self.vaults[index].watch = watch;
+            self.vaults[index].watch_error = error;
         }
     }
 
-    fn watch(&self, id: VaultId, location: &VaultLocation) -> Option<Watch> {
-        let on_change = Arc::clone(self.on_file_change.as_ref()?);
-        self.storage_for(location)
-            .ok()?
-            .watch(location, Arc::new(move || on_change(id)))
+    fn watch(&self, id: VaultId, location: &VaultLocation) -> Result<Option<Watch>, WatchError> {
+        let Some(on_change) = self.on_file_change.as_ref().map(Arc::clone) else {
+            return Ok(None);
+        };
+        let Ok(storage) = self.storage_for(location) else {
+            return Ok(None);
+        };
+        storage.watch(location, Arc::new(move || on_change(id)))
+    }
+
+    /// Checks the Vault's Vault file for changes made elsewhere now, Merging them in, as when
+    /// it was seen to change: for Vault files the OS can't watch, as on some network mounts.
+    /// `None` when a save of the Vault is running, which checks it anyway.
+    pub fn check_vault_file(&mut self, id: VaultId) -> Result<Option<PendingSave>, SaveVaultError> {
+        let open = self.vault(id).ok_or(SaveVaultError::VaultNotOpen)?;
+        let write = open.has_unsaved_changes() || open.save_failed();
+        match self.begin(id, write) {
+            Ok(pending) => Ok(Some(pending)),
+            Err(SaveVaultError::InProgress) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Notes that the Vault's Vault file may have changed elsewhere. The next autosave or
@@ -1605,6 +1824,19 @@ impl Workspace {
         })
     }
 
+    /// Deletes versions from an Entry's history for good, by their indexes, oldest first. The
+    /// Entry itself doesn't change.
+    pub fn delete_entry_versions(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        versions: &[usize],
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, _| {
+            vault.delete_entry_versions(entry, versions)
+        })
+    }
+
     /// The Entry's TOTP code now, with how long it lasts, or why its TOTP settings can't be
     /// read. `None` when the Entry has no TOTP, or isn't open.
     pub fn totp_code(&self, vault: VaultId, entry: EntryId) -> Option<Result<TotpCode, TotpError>> {
@@ -1784,6 +2016,7 @@ impl Workspace {
     pub fn finish_save(&mut self, finished: FinishedSave) -> Result<(), SaveVaultError> {
         // Read before the Merge, which may take the Group shown away.
         let shown_in = self.groups_shown_in(finished.id);
+        let mut new_key_file = None;
         let Some(open) = self
             .vaults
             .iter_mut()
@@ -1807,10 +2040,19 @@ impl Workspace {
             Ok(synced) => {
                 let (revision, caught_up, problem) = match synced {
                     Synced::Saved(revision) => (Some(revision), true, None),
-                    Synced::KeptOffline(revision) => (revision, true, Some(SyncProblem::Offline)),
+                    Synced::KeptOffline(revision, why) => {
+                        open.trouble = Some(why);
+                        (revision, true, Some(SyncProblem::Offline))
+                    }
                     Synced::Behind(revision) => (revision, false, None),
-                    Synced::Gone => (None, false, Some(SyncProblem::Failed)),
+                    Synced::Gone => {
+                        open.trouble = Some(SaveTrouble::FileGone);
+                        (None, false, Some(SyncProblem::Failed))
+                    }
                 };
+                if problem.is_none() {
+                    open.trouble = None;
+                }
                 if let Some(revision) = revision {
                     open.revision = Some(revision);
                 }
@@ -1824,11 +2066,19 @@ impl Workspace {
                     // machine still has to Merge what Dropbox holds, which has the old key.
                     if problem != Some(SyncProblem::Offline) {
                         open.key_change_saved(finished.edits);
+                        if open.key_changed_at.is_none()
+                            && let Some(key_file) = open.new_key_file.take()
+                        {
+                            new_key_file = Some((open.location.clone(), key_file));
+                        }
                     }
                 }
                 (Ok(()), problem)
             }
             Err(error) => {
+                if let Some(trouble) = SaveTrouble::of(&error) {
+                    open.trouble = Some(trouble);
+                }
                 let offline =
                     matches!(&error, SaveVaultError::Storage(error) if error.is_out_of_reach());
                 // A check of an online Vault file that fails, with nothing to save, is no failed
@@ -1851,6 +2101,9 @@ impl Workspace {
         if merged {
             // The Merge may have taken away the Group or Entry the user is in.
             self.keep_view_to_what_exists(&shown_in);
+        }
+        if let Some((location, key_file)) = new_key_file {
+            self.remember_key_file(&location, Some(key_file));
         }
         if lock {
             self.lock_now(&[finished.id]);
@@ -1912,9 +2165,12 @@ impl Workspace {
             match self.begin(id, false) {
                 Ok(sync) => syncs.push(sync),
                 // Not reachable at all, as without Dropbox: try again later, not at once.
-                Err(_) => {
-                    if let Some(sync) = self.vault_mut(id).and_then(|open| open.online.as_mut()) {
-                        sync.record(Some(SyncProblem::Failed), now);
+                Err(error) => {
+                    if let Some(open) = self.vault_mut(id) {
+                        open.trouble = SaveTrouble::of(&error).or(open.trouble);
+                        if let Some(sync) = open.online.as_mut() {
+                            sync.record(Some(SyncProblem::Failed), now);
+                        }
                     }
                 }
             }

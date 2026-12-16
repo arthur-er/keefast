@@ -260,6 +260,14 @@ export function createMockPluginStore(changed: () => void) {
       icon: plugin.icon,
       problem: plugin.enabled ? plugin.problem : null,
       refusedShortcuts: plugin.enabled ? refusedOf(plugin) : [],
+      // Its commands, with the keys no running bundled Plugin took first.
+      commands:
+        plugin.enabled && plugin.problem === null
+          ? (plugin.shortcuts ?? []).map(({ title, shortcut }) => ({
+              title,
+              shortcut: [...shortcutsOf((id) => !disabledBundled.has(id)).given.values()].includes(shortcut) ? null : shortcut,
+            }))
+          : [],
     };
   }
 
@@ -300,6 +308,14 @@ export function createMockPluginStore(changed: () => void) {
             const command = manifest.contributions.facets.find((facet) => facet.id === refused.facet)?.commands?.find((c) => c.id === refused.command);
             return `${command?.title ?? refused.command} has no shortcut: ${refused.reason}.`;
           }),
+        commands: enabled
+          ? manifest.contributions.facets.flatMap((facet) =>
+              (facet.commands ?? []).map((command) => ({
+                title: command.title,
+                shortcut: shortcutsOf((id) => !disabledBundled.has(id)).given.get(`${manifest.id}/${facet.id}/${command.id}`) ?? null,
+              })),
+            )
+          : [],
       };
     });
     const others = [...installed].sort((a, b) => a.name.localeCompare(b.name)).map(view);

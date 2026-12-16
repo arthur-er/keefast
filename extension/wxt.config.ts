@@ -1,5 +1,6 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "wxt";
+import { KEYBOARD_COMMANDS } from "./src/commands";
 
 // The Companion extension, for Chromium-family and Firefox-family browsers (ADR 0003).
 export default defineConfig({
@@ -58,6 +59,10 @@ export default defineConfig({
         suggested_key: { default: "Alt+Shift+K" },
         description: "Fill this page's sign-in form",
       },
+      // No key of their own: the user binds them at the browser's shortcuts page.
+      ...Object.fromEntries(
+        Object.entries(KEYBOARD_COMMANDS).map(([name, description]) => [name, { description }]),
+      ),
     },
     // The command palette is framed into pages; it answers only a palette keefast opened.
     web_accessible_resources: [{ resources: ["palette.html"], matches: ["<all_urls>"] }],

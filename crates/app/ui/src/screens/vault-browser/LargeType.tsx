@@ -14,7 +14,7 @@ import { segments } from "@/screens/password-generator/generator";
 
 /** The class the generator's preview colours a character by: digits, symbols, or letters. */
 function kindOf(char: string): "d" | "s" | undefined {
-  const [segment] = segments(char, { mode: "characters", passphrase: { words: 0, separator: "" } });
+  const [segment] = segments(char, { mode: "characters", passphrase: { words: 0, separator: "", capitalize: false, digit: false } });
   return segment?.kind === "digit" ? "d" : segment?.kind === "symbol" ? "s" : undefined;
 }
 
@@ -22,7 +22,7 @@ function kindOf(char: string): "d" | "s" | undefined {
 export function ColouredPassword({ password }: { password: string }) {
   return (
     <>
-      {segments(password, { mode: "characters", passphrase: { words: 0, separator: "" } }).map((segment, index) => (
+      {segments(password, { mode: "characters", passphrase: { words: 0, separator: "", capitalize: false, digit: false } }).map((segment, index) => (
         <span key={index} className={segment.kind === "digit" ? "d" : segment.kind === "symbol" ? "s" : undefined}>
           {segment.text}
         </span>

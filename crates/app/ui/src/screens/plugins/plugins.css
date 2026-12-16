@@ -21,6 +21,10 @@
   .pl-caps li svg.lucide { width: 12px; height: 12px; color: var(--fg-2); flex: none; }
   .pl-problem { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: var(--text-sm); color: var(--warn); }
   .pl-problem svg.lucide { width: 13px; height: 13px; margin-top: 2px; flex: none; }
+  .pl-commands { margin-top: 8px; display: grid; gap: 4px; font-size: var(--text-sm); color: var(--fg-1); }
+  .pl-commands li { display: flex; align-items: center; gap: 6px; }
+  .pl-commands svg.lucide { width: 13px; height: 13px; flex: none; color: var(--fg-2); }
+  .pl-commands .kbd, .pl-commands .hint { margin-left: auto; }
   .pl-shortcuts { margin-top: 8px; display: grid; gap: 4px; font-size: var(--text-sm); color: var(--fg-2); }
   .pl-shortcuts li { display: flex; align-items: flex-start; gap: 6px; }
   .pl-shortcuts svg.lucide { width: 13px; height: 13px; margin-top: 2px; flex: none; }

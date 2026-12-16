@@ -19,7 +19,9 @@ import { disconnectConfirmation, dropboxVaults } from "@/screens/dropbox/account
 import { useShell } from "@/shell/state";
 
 import { CLOSE_TO_TRAY_SEARCH, CloseToTrayRow } from "./CloseToTray";
+import { CustomWait } from "./CustomWait";
 import { GeneratorSettings } from "./GeneratorSettings";
+import { ResetShortcutsRow } from "./ResetShortcuts";
 import { lastUsed, usedText } from "./pairings";
 import { CrumbSep, Hl, SettingRow, SettingsLayout, type SettingsSection, useSearchQuery } from "./SettingsLayout";
 import { START_ON_BOOT_SEARCH, StartOnBootRow } from "./StartOnBoot";
@@ -112,6 +114,19 @@ export function GeneralSettings({ section }: { section?: string }) {
               </SettingRow>
             ),
           },
+          {
+            id: "rememberKeyFiles",
+            search: "Remember Key files Offer the Key file that last unlocked each Vault file again keyfile forget",
+            render: () => (
+              <SettingRow label="Remember Key files" desc="Offer the Key file that last unlocked each Vault file again. Only where it is is kept, never what it holds">
+                <Switch
+                  label="Remember Key files"
+                  checked={settings.rememberKeyFiles}
+                  onCheckedChange={(enabled) => change({ rememberKeyFiles: enabled }, () => api.setRememberKeyFiles(enabled))}
+                />
+              </SettingRow>
+            ),
+          },
         ]],
       },
       {
@@ -186,7 +201,10 @@ export function GeneralSettings({ section }: { section?: string }) {
         cards: [[{ id: "account", search: "Dropbox account connect disconnect sync cloud", render: () => <DropboxAccount /> }]],
       });
     }
-    list.push(
+    // Before a Vault is unlocked (General Settings shows in Open a Vault), Plugins and Agent hosts
+    // can't be reached yet.
+    const anyUnlocked = snapshot?.vaults.some((vault) => vault.state === "unlocked") ?? false;
+    if (anyUnlocked) list.push(
       {
         id: "plugins",
         name: "Plugins",
@@ -199,6 +217,8 @@ export function GeneralSettings({ section }: { section?: string }) {
         desc: "Answer the prompts of keefast Headless hosts that serve your Vaults to AI Agents.",
         cards: [[{ id: "agentHosts", search: "Agent hosts Approver Headless host prompts pair keefast-agent", render: () => <AgentHostsLink onManage={() => actions.openAgentHosts()} /> }]],
       },
+    );
+    list.push(
       {
         id: "network",
         name: "Network",
@@ -230,7 +250,12 @@ export function GeneralSettings({ section }: { section?: string }) {
         id: "shortcuts",
         name: "Keyboard shortcuts",
         desc: KEYS_DESC,
-        cards: [[{ id: "keys", search: KEYS.flatMap(([, rows]) => rows.map(([title]) => title)).join(" · "), render: () => <KeysBlock /> }]],
+        cards: [[{ id: "keys", search: KEYS.flatMap(([, rows]) => rows.map(([title]) => title)).join(" · "), render: () => (
+          <>
+            <KeysBlock />
+            <ResetShortcutsRow />
+          </>
+        ) }]],
       },
     );
     return list;
@@ -330,6 +355,16 @@ function Mini({ kind }: { kind: string }) {
 
 function WaitPicker({ label, offered, value, onChange }: { label: string; offered: readonly Wait[]; value: Wait; onChange: (wait: Wait) => void }) {
   const waits = waitsWith(offered, value);
+  const [custom, setCustom] = useState(false);
+  if (custom) {
+    // Minutes for the idle lock, whose waits are minutes long; seconds for the clipboard.
+    const unit = offered.some((wait) => wait !== null && wait >= 3600) ? 60 : 1;
+    const set = (seconds: number) => {
+      setCustom(false);
+      onChange(seconds);
+    };
+    return <CustomWait label={label} unit={unit} onSet={set} onCancel={() => setCustom(false)} />;
+  }
   return (
     <Menu>
       <MenuTrigger asChild>
@@ -345,6 +380,10 @@ function WaitPicker({ label, offered, value, onChange }: { label: string; offere
             <WaitItem key={String(wait)} wait={wait} chosen={wait === value} />
           ))}
         </MenuPrimitive.RadioGroup>
+        <MenuSeparator />
+        <MenuPrimitive.Item className="menu-item outline-none data-[highlighted]:bg-bg-active" onSelect={() => setCustom(true)}>
+          Custom…
+        </MenuPrimitive.Item>
       </MenuContent>
     </Menu>
   );
@@ -498,10 +537,10 @@ function DropboxAccount() {
   const refresh = () => client.invalidateQueries({ queryKey: keys.dropbox });
   const account = status.data?.account;
 
-  const connect = () => {
+  // Another account replaces the one connected only once Dropbox lets it in.
+  const connect = (another = false) => {
     setConnecting(true);
-    api
-      .dropboxConnect()
+    (another ? api.dropboxConnectAnother() : api.dropboxConnect())
       .then((connected) => toast(`Connected to Dropbox as ${connected.name}`, { icon: "check" }))
       .catch((error) => {
         if ((error as { kind?: string }).kind !== "cancelled") fail(error);
@@ -543,13 +582,16 @@ function DropboxAccount() {
   if (!status.data) return <SettingRow label="Dropbox account" desc="Checking…" />;
   return account ? (
     <SettingRow label="Dropbox account" desc={`Connected as ${account.name} · ${account.email}`}>
+      <Button size="sm" variant="ghost" onClick={() => connect(true)}>
+        Use another account…
+      </Button>
       <Button size="sm" onClick={disconnect}>
         Disconnect
       </Button>
     </SettingRow>
   ) : (
     <SettingRow label="Dropbox account" desc="Not connected. Connect it to open Vault files kept in Dropbox.">
-      <Button size="sm" onClick={connect}>
+      <Button size="sm" onClick={() => connect()}>
         Connect…
       </Button>
     </SettingRow>

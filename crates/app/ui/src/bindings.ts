@@ -84,6 +84,13 @@ export const commands = {
 	/**  Locks one Vault, like `lock_all`. */
 	lockVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("lock_vault", { vault })),
 	/**
+	 *  Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+	 *  rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+	 *  saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+	 *  (`pendingLock`, with `closing`).
+	 */
+	closeVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("close_vault", { vault })),
+	/**
 	 *  Answers whether to save a Vault's unsaved changes before it locks. If saving fails, the user
 	 *  is asked again.
 	 */
@@ -92,8 +99,19 @@ export const commands = {
 	saveAll: () => typedError<null, ApiError>(__TAURI_INVOKE("save_all")),
 	/**  Saves one Vault now, unless it is being saved already (it is saved again once that is done). */
 	saveVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("save_vault", { vault })),
-	/**  Checks every Dropbox Vault for changes made elsewhere now, and uploads saves made offline. */
-	syncNow: () => typedError<null, ApiError>(__TAURI_INVOKE("sync_now")),
+	/**
+	 *  Checks every Dropbox Vault for changes made elsewhere now, and uploads saves made offline.
+	 *  Returns how many it started syncing: none when each is syncing already. A failure is
+	 *  announced with a `SaveFailed` event.
+	 */
+	syncNow: () => typedError<number, ApiError>(__TAURI_INVOKE("sync_now")),
+	/**
+	 *  Checks the Vault's Vault file for changes made elsewhere now, Merging them in: for Vault
+	 *  files the OS doesn't tell keefast about, as on network drives. Returns false when a save of
+	 *  the Vault was already running, which checks it anyway. A failure is announced with a
+	 *  `SaveFailed` event.
+	 */
+	checkVaultFile: (vault: VaultId) => typedError<boolean, ApiError>(__TAURI_INVOKE("check_vault_file", { vault })),
 	/**  The Vault's Groups, from its top Group down. */
 	listGroups: (vault: VaultId) => typedError<GroupNode, ApiError>(__TAURI_INVOKE("list_groups", { vault })),
 	/**  Makes a new Group in `parent`, and returns it. */
@@ -201,6 +219,11 @@ export const commands = {
 	 */
 	forgetAccess: (vault: VaultId, entry: EntryId, host: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("forget_access", { vault, entry, host })),
 	/**
+	 *  Hides the Entry from browsers, or offers it to them again: a hidden Entry is never offered to
+	 *  a site nor picked in the in-page palette, and a login given to a page from it is taken back.
+	 */
+	setHiddenFromBrowser: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_hidden_from_browser", { vault, entry, hidden })),
+	/**
 	 *  Opens one of the Entry's web addresses in the user's browser. Only web addresses open: a URL
 	 *  without a scheme, such as `github.com`, opens as `https://`, and any other scheme (`ssh:`,
 	 *  `file:`…) is refused, so a Vault file can't make keefast run something. An address in the
@@ -243,6 +266,27 @@ export const commands = {
 	 */
 	restoreEntryVersion: (vault: VaultId, entry: EntryId, version: number) => typedError<null, ApiError>(__TAURI_INVOKE("restore_entry_version", { vault, entry, version })),
 	/**
+	 *  Copies a field of an earlier version of the Entry, without restoring it, as a saved field is
+	 *  copied: kept out of clipboard history when it is secret, and cleared after the wait.
+	 */
+	copyVersionField: (vault: VaultId, entry: EntryId, version: number, field: VersionField) => typedError<Copied, ApiError>(__TAURI_INVOKE("copy_version_field", { vault, entry, version, field })),
+	/**
+	 *  An attachment of an earlier version of the Entry, to preview: the start of a text, or an
+	 *  image.
+	 */
+	previewVersionAttachment: (vault: VaultId, entry: EntryId, version: number, index: number) => typedError<AttachmentContent, ApiError>(__TAURI_INVOKE("preview_version_attachment", { vault, entry, version, index })),
+	/**
+	 *  Asks the user where to save an attachment of an earlier version of the Entry, and saves it
+	 *  there. Returns where, unless the user cancelled.
+	 */
+	saveVersionAttachment: (vault: VaultId, entry: EntryId, version: number, index: number) => typedError<string | null, ApiError>(__TAURI_INVOKE("save_version_attachment", { vault, entry, version, index })),
+	/**
+	 *  Deletes versions from the Entry's history for good. The Entry itself stays as it is;
+	 *  attachments only they had go from the Vault file. Refused, deleting nothing, when the history
+	 *  no longer has those versions at those indexes.
+	 */
+	deleteEntryVersions: (vault: VaultId, entry: EntryId, versions: VersionRef[]) => typedError<null, ApiError>(__TAURI_INVOKE("delete_entry_versions", { vault, entry, versions })),
+	/**
 	 *  The Entry's TOTP code now, or `None` when it has no TOTP or its settings can't be read (the
 	 *  Entry's `totp` says why). Ask again when `remaining` runs out.
 	 */
@@ -271,6 +315,33 @@ export const commands = {
 	/**  Removes an Entry's TOTP, keeping the version it replaces in the Entry's history. */
 	removeTotp: (vault: VaultId, entry: EntryId) => typedError<null, ApiError>(__TAURI_INVOKE("remove_totp", { vault, entry })),
 	/**
+	 *  An Entry's TOTP as a QR code to scan onto a phone. It holds the TOTP secret, so the UI asks
+	 *  for it only when the user clicks to show it, and hides it again when the window loses focus
+	 *  or the Vault locks (ADR 0004, update "TOTP QR codes").
+	 */
+	showTotpQr: (vault: VaultId, entry: EntryId) => typedError<TotpQrView, ApiError>(__TAURI_INVOKE("show_totp_qr", { vault, entry })),
+	/**
+	 *  Copies an Entry's TOTP URI or secret key, as a password is copied: from this side, kept out of
+	 *  clipboard history, and cleared after the configured wait.
+	 */
+	copyTotpSecret: (vault: VaultId, entry: EntryId, part: TotpPart) => typedError<Copied, ApiError>(__TAURI_INVOKE("copy_totp_secret", { vault, entry, part })),
+	/**
+	 *  The `otpauth://` URI in a picture of a TOTP QR code, such as a screenshot pasted into TOTP
+	 *  setup, for the form to check as if it were pasted. `picture` is the picture's bytes in Base64.
+	 *  It is read here, in memory, and dropped once read; an error says why no TOTP was found.
+	 */
+	readTotpQrPicture: (picture: string) => typedError<string, ApiError>(__TAURI_INVOKE("read_totp_qr_picture", { picture })),
+	/**
+	 *  The `otpauth://` URI in a picture of a TOTP QR code dropped on TOTP setup: the first file of
+	 *  drop `drop`, read here and dropped once read.
+	 */
+	readDroppedTotpQr: (drop: number) => typedError<string, ApiError>(__TAURI_INVOKE("read_dropped_totp_qr", { drop })),
+	/**
+	 *  Asks the user for a picture of a TOTP QR code, such as a saved screenshot, and returns the
+	 *  `otpauth://` URI in it; `None` if they cancelled.
+	 */
+	pickTotpQrPicture: () => typedError<string | null, ApiError>(__TAURI_INVOKE("pick_totp_qr_picture")),
+	/**
 	 *  Asks the user for files and attaches them to the Entry, a name another attachment has getting
 	 *  a number. Keeps the version it replaces in the Entry's history.
 	 */
@@ -284,6 +355,20 @@ export const commands = {
 	 *  nothing. Returns where, unless the user cancelled.
 	 */
 	saveAttachment: (vault: VaultId, entry: EntryId, index: number) => typedError<string | null, ApiError>(__TAURI_INVOKE("save_attachment", { vault, entry, index })),
+	/**  Asks the user for files to attach to a New Entry once it is created, and stages them. */
+	stageAttachments: () => typedError<StagedFiles, ApiError>(__TAURI_INVOKE("stage_attachments")),
+	/**
+	 *  Stages the files of drop `drop`, dropped on an Entry's attachments: to attach to it with
+	 *  `attach_staged`, at once for a saved Entry, once it is created for a New Entry.
+	 */
+	stageDroppedFiles: (drop: number) => typedError<StagedFiles, ApiError>(__TAURI_INVOKE("stage_dropped_files", { drop })),
+	/**
+	 *  Attaches staged files to the Entry, a name another attachment has getting a number, keeping
+	 *  the version it replaces in the Entry's history.
+	 */
+	attachStaged: (vault: VaultId, entry: EntryId, ids: number[]) => typedError<AddedAttachments, ApiError>(__TAURI_INVOKE("attach_staged", { vault, entry, ids })),
+	/**  Forgets staged files: removed from a New Entry, or the New Entry discarded. */
+	discardStaged: (ids: number[]) => typedError<null, ApiError>(__TAURI_INVOKE("discard_staged", { ids })),
 	/**  The Vault's custom icons. */
 	listCustomIcons: (vault: VaultId) => typedError<CustomIconView[], ApiError>(__TAURI_INVOKE("list_custom_icons", { vault })),
 	/**
@@ -321,6 +406,15 @@ export const commands = {
 	passphrase: PassphraseSettings,
 } | null) => typedError<GeneratedPassword, ApiError>(__TAURI_INVOKE("generate_password", { settings })),
 	/**
+	 *  Remembers a password the generator gave the user, used in a field or copied, to list it until
+	 *  a Vault locks. It is kept in memory only, never saved or logged.
+	 */
+	rememberGenerated: (password: string) => typedError<null, ApiError>(__TAURI_INVOKE("remember_generated", { password })),
+	/**  The passwords the generator recently gave the user, newest first; none once a Vault locked. */
+	recentPasswords: () => typedError<RecentPassword[], ApiError>(__TAURI_INVOKE("recent_passwords")),
+	/**  Forgets the passwords the generator recently gave, when the user clears its list. */
+	forgetRecentPasswords: () => typedError<null, ApiError>(__TAURI_INVOKE("forget_recent_passwords")),
+	/**
 	 *  How strong a password the user is typing is. A saved Entry's password needn't come here:
 	 *  its detail has its strength.
 	 */
@@ -346,6 +440,11 @@ export const commands = {
 	 *  checks again whether the desktop has a Tray, which it may have gained since keefast started.
 	 */
 	setCloseToTray: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_close_to_tray", { enabled })),
+	/**
+	 *  Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+	 *  off, every Key file remembered so far is forgotten.
+	 */
+	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
 	/**
@@ -417,6 +516,12 @@ export const commands = {
 	icon: string | null,
 } | null, ApiError>(__TAURI_INVOKE("choose_plugin_package")),
 	/**
+	 *  Says what installing the Plugin package at `path`, dropped on the window, would do, as
+	 *  `choose_plugin_package` does for one chosen. Installs nothing: installing still takes the
+	 *  user's agreement to what it asks for (ADR 0009). Only a `.kfplugin` file is read.
+	 */
+	inspectPluginPackage: (path: string) => typedError<PluginOffer, ApiError>(__TAURI_INVOKE("inspect_plugin_package", { path })),
+	/**
 	 *  Installs the package `choose_plugin_package` showed, or updates the installed Plugin to it,
 	 *  if it is still the package with `digest`.
 	 */
@@ -445,6 +550,11 @@ export const commands = {
 	 *  Vault any more. Ask the user first.
 	 */
 	revokePairing: (vault: VaultId, name: string) => typedError<null, ApiError>(__TAURI_INVOKE("revoke_pairing", { vault, name })),
+	/**
+	 *  Renames the Vault's Pairing made as `name` to `to`, as the user knows it. Its browser keeps
+	 *  working: it still sends the name the Pairing was made with. Names are unique in a Vault.
+	 */
+	renamePairing: (vault: VaultId, name: string, to: string) => typedError<null, ApiError>(__TAURI_INVOKE("rename_pairing", { vault, name, to })),
 	getAgentSettings: (vault: VaultId) => typedError<AgentSettingsView, ApiError>(__TAURI_INVOKE("get_agent_settings", { vault })),
 	/**  Makes the Group the Vault's Agent group: Agents reach only Entries in its subgroups. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
@@ -559,6 +669,13 @@ export const commands = {
 	 *  the way out.
 	 */
 	quit: () => typedError<null, ApiError>(__TAURI_INVOKE("quit")),
+	/**
+	 *  Acts on the files of drop `drop`, dropped on no part of the window that takes files: a Vault
+	 *  file is offered to unlock, a Key file fills the unlock form showing, and a Plugin package is
+	 *  offered to install (`crate::dropped`). Nothing unlocks or installs by it. The drop is taken,
+	 *  as by any command that reads one.
+	 */
+	openDroppedFiles: (drop: number) => typedError<null, ApiError>(__TAURI_INVOKE("open_dropped_files", { drop })),
 	/**  Answers whether to save the unsaved changes before quitting. */
 	answerQuit: (answer: QuitAnswer) => typedError<null, ApiError>(__TAURI_INVOKE("answer_quit", { answer })),
 };
@@ -567,6 +684,9 @@ export const commands = {
 export const events = {
 	browserRequest: makeEvent<BrowserRequest>("browser-request"),
 	clipboardCleared: makeEvent<ClipboardCleared>("clipboard-cleared"),
+	filesDragged: makeEvent<FilesDragged>("files-dragged"),
+	filesDropped: makeEvent<FilesDropped>("files-dropped"),
+	filesOffered: makeEvent<FilesOffered>("files-offered"),
 	launched: makeEvent<Launched>("launched"),
 	mergeNotice: makeEvent<MergeNotice>("merge-notice"),
 	saveFailed: makeEvent<SaveFailed>("save-failed"),
@@ -748,6 +868,8 @@ export type AppSettings = {
 	trayAvailable: boolean,
 	/**  Whether keefast checks for updates on its own; `None` until the user is asked. */
 	checkForUpdates: boolean | null,
+	/**  Whether the Key file that last unlocked each recent Vault file is offered again. */
+	rememberKeyFiles: boolean,
 	/**  Why the app config couldn't be read or saved, if it couldn't. */
 	configError: string | null,
 };
@@ -819,6 +941,8 @@ export type CharacterSettings = {
 	digits: boolean,
 	symbols: boolean,
 	excludeLookalikes: boolean,
+	/**  More characters to leave out, such as symbols a site refuses. */
+	exclude: string,
 };
 
 /**  The cipher a Vault file is encrypted with. */
@@ -894,6 +1018,12 @@ export type CustomIconView = {
 	id: IconId,
 	/**  Where to draw it from. */
 	url: string,
+};
+
+/**  Where files are over the window, in CSS pixels from its top left corner. */
+export type DropPoint = {
+	x: number,
+	y: number,
 };
 
 /**  The connected Dropbox account, as the user knows it. */
@@ -996,6 +1126,8 @@ export type EntryDetail = {
 	/**  How many earlier versions the Entry's history keeps. */
 	historyCount: number,
 	rememberedAccess: RememberedAccessView[],
+	/**  Whether the Entry itself is hidden from browsers (KeePassXC's `BrowserHideEntry`). */
+	hiddenFromBrowser: boolean,
 	/**  The Groups from the top Group (the Vault) down to the Entry's. */
 	groupPath: string[],
 	/**  Whether deleting it deletes it for good rather than moving it to the Recycle Bin. */
@@ -1119,6 +1251,9 @@ export type EntryVersion = {
 	customFields: CustomFieldView[],
 	tags: string[],
 	color: Color | null,
+	icon: IconView,
+	/**  When it expired, in seconds since 1970, UTC; `None` if it never did. */
+	expires: number | null,
 	totp: TotpState,
 	attachments: string[],
 	/**
@@ -1221,6 +1356,33 @@ export type FacetView = {
 	 *  capability, which every v1 command needs.
 	 */
 	commands: FacetCommandView[],
+};
+
+/**  Files are being dragged over the window, at `at`; `None` once they leave it or are dropped. */
+export type FilesDragged = {
+	at: DropPoint | null,
+};
+
+/**
+ *  Files were dropped on the window at `at`. `names` are their file names, without the folders
+ *  they are in; `drop` is the number to read them by, once.
+ */
+export type FilesDropped = {
+	drop: number,
+	at: DropPoint,
+	names: string[],
+};
+
+/**
+ *  Files dropped on the window, on no part of it that takes files, that keefast doesn't act on by
+ *  itself: a Key file, to fill the Key file field of the unlock form showing, and a Plugin
+ *  package, to offer to install with the usual confirmation (ADR 0009). Nothing unlocks or
+ *  installs on a drop. A dropped Vault file is offered to unlock as a launch's is, with
+ *  `Launched`.
+ */
+export type FilesOffered = {
+	keyFile: string | null,
+	pluginPackage: string | null,
 };
 
 /**  A place in an Entry where a word of a search was found. */
@@ -1349,6 +1511,8 @@ export type LocationView = {
 	name: string,
 	/**  Where it is, in full, saying which Storage provider holds it when it isn't local. */
 	description: string,
+	/**  The Key file that last unlocked it, to offer again, when keefast remembers one. */
+	keyFile: string | null,
 };
 
 /**  The user's answer when a Vault to lock has unsaved changes. */
@@ -1401,7 +1565,12 @@ export type MergeNotice = {
 
 /**  What a new Vault is made with. */
 export type NewVaultInput = {
-	/**  Where the new Vault file goes; `~` is the home directory. */
+	/**  Whether the new Vault file goes on this machine or in the connected Dropbox. */
+	provider: Provider,
+	/**
+	 *  Where the new Vault file goes: a path on this machine, where `~` is the home directory,
+	 *  or a path in Dropbox.
+	 */
 	path: string,
 	/**  The name of the Vault's top Group; the Vault file's name when empty. */
 	name: string,
@@ -1461,7 +1630,10 @@ export type OwnedFieldView = {
 
 /**  A browser paired with a Vault. */
 export type PairingView = {
+	/**  The name it was made with, which its browser sends: what the Pairing commands take. */
 	name: string,
+	/**  The name the user knows it by: the one they renamed it to, else `name`. */
+	shownName: string,
 	/**  When it was paired, in seconds since 1970, if the Vault knows. */
 	created: number | null,
 	/**
@@ -1511,6 +1683,10 @@ export type PaneWidthsView = {
 export type PassphraseSettings = {
 	words: number,
 	separator: string,
+	/**  Each word starts with a capital letter. */
+	capitalize: boolean,
+	/**  One random digit after one of the words. */
+	digit: boolean,
 };
 
 export type PendingAccess = {
@@ -1600,6 +1776,8 @@ export type PendingLock = {
 	 *  asked for it, since whoever is at the keyboard may not be the user.
 	 */
 	canCancel: boolean,
+	/**  Whether the Vault closes rather than locks once the user has answered. */
+	closing: boolean,
 };
 
 export type PendingLogin = {
@@ -1645,6 +1823,17 @@ export type PluginCapability =
  *  the user picks there.
  */
 "browserFill";
+
+/**  A command a running Plugin adds to the command palette. */
+export type PluginCommandView = {
+	/**  As the command palette lists it: "Copy card number". */
+	title: string,
+	/**
+	 *  The keys that run it, such as "Ctrl Shift C": `None` when it declared none, or its keys
+	 *  were refused.
+	 */
+	shortcut: string | null,
+};
 
 /**  A kind of web form a Plugin's Owned fields fill. */
 export type PluginFormKind = "payment";
@@ -1729,6 +1918,11 @@ export type PluginView = {
 	 *  commands are still in the command palette, without keys.
 	 */
 	refusedShortcuts: string[],
+	/**
+	 *  The commands it adds to the command palette while it runs, each with the keys that run
+	 *  it, if it got them. Empty while it doesn't run.
+	 */
+	commands: PluginCommandView[],
 };
 
 /**  How an attachment can be shown. */
@@ -1760,6 +1954,13 @@ export type QuitAnswer =
 /**  Don't quit. */
 "cancel";
 
+/**  A password the generator recently gave the user, as its list shows it. */
+export type RecentPassword = {
+	password: string,
+	/**  Whole seconds since it was given. */
+	secondsAgo: number,
+};
+
 /**  An Access decision remembered on an Entry, for one host. */
 export type RememberedAccessView = {
 	host: string,
@@ -1769,12 +1970,14 @@ export type RememberedAccessView = {
 /**  A pending browser request, by number. Answer the one in the snapshot. */
 export type RequestId = number;
 
-/**  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. */
+/**
+ *  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
+ *  message is keefast's own: what the storage or a server said of the failure stays here.
+ */
 export type SaveFailed = {
 	vault: VaultId,
 	vaultName: string,
 	message: string,
-	detail: string | null,
 };
 
 export type SaveState = "saving" | "failed" | "unsaved" | "saved";
@@ -1815,6 +2018,20 @@ export type SmartListCounts = {
  */
 export type SortOrder = "title" | "username" | "url" | "created" | "modified";
 
+/**  A file staged to be attached, as the editor lists it. */
+export type StagedAttachment = {
+	id: number,
+	name: string,
+	/**  In bytes. */
+	size: number,
+};
+
+/**  What staging files did: the files staged, and why the others couldn't be read. */
+export type StagedFiles = {
+	staged: StagedAttachment[],
+	errors: string[],
+};
+
 export type StrengthScoreChoice = "weak" | "fair" | "good" | "strong";
 
 /**  How strong a password is, as the strength meter shows it. */
@@ -1847,6 +2064,22 @@ export type TotpCodeView = {
 	/**  Seconds until the next code, from 1 to the period. */
 	remaining: number,
 	period: number,
+};
+
+/**  What of an Entry's TOTP settings to copy. */
+export type TotpPart = 
+/**  The `otpauth://` URI, which another app imports settings and all. */
+"uri" | 
+/**  The secret key alone, in Base32; a Steam TOTP's is its URI, as it has no settings by hand. */
+"secret";
+
+/**
+ *  An Entry's TOTP as a QR code, to scan onto a phone: its dark modules as an SVG path, a unit a
+ *  module, `size` units square, without the quiet zone the UI draws around it.
+ */
+export type TotpQrView = {
+	size: number,
+	path: string,
 };
 
 /**
@@ -1945,6 +2178,13 @@ export type VaultSummary = {
 	 *  `None` for a local Vault file, a locked Vault, and until a sync goes through.
 	 */
 	lastSynced: number | null,
+	/**  Why the last save or sync didn't go through, until one does. */
+	trouble: VaultTrouble | null,
+	/**
+	 *  Why the Vault file isn't watched for changes made elsewhere, when it could be but isn't:
+	 *  the user checks it by hand meanwhile.
+	 */
+	unwatched: string | null,
 	/**  Entries in the Vault, outside the Recycle Bin too; 0 unless unlocked. */
 	entryCount: number,
 	rootGroup: GroupId | null,
@@ -1957,6 +2197,31 @@ export type VaultSummary = {
 	 *  in a colour picked from its name.
 	 */
 	tagColors: TagColor[],
+};
+
+/**
+ *  Why a Vault's last save or sync didn't go through, in words to show. Never the Storage
+ *  provider's own message: nothing a server sent back, no address and no token.
+ */
+export type VaultTrouble = {
+	reason: string,
+	/**  Whether connecting the Dropbox account again fixes it. */
+	reconnect: boolean,
+};
+
+/**  A field of a version of the Entry, to copy. */
+export type VersionField = { kind: "username" } | { kind: "password" } | { kind: "url" } | { kind: "notes" } | 
+/**  A custom field, by its index in that version. */
+{ kind: "customField"; index: number };
+
+/**
+ *  A version of an Entry's history as the user saw it when they chose it: its index, oldest
+ *  first, and when it was saved.
+ */
+export type VersionRef = {
+	index: number,
+	/**  In seconds since 1970, UTC, as `EntryVersion::modified` gave it. */
+	modified: number | null,
 };
 
 /**

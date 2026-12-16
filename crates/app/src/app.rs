@@ -11,20 +11,23 @@ use keefast_workspace::{
     Dropbox, DropboxConfig, FileConfigStore, FileVaultCache, HttpFavicons, LocalStorage,
     NativeMessagingHosts, OsSecretStore, Workspace,
 };
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::agent_hosts::{self, AgentHosts};
 use crate::args::Args;
 use crate::autostart::{self, HiddenLaunch};
+use crate::commands::attachments::StagedAttachments;
 use crate::commands::{self, dropbox::Connecting, settings::apply_window_theme};
 use crate::core::{AppCore, Launch};
+use crate::drops::{self, Drops, FilesDragged, FilesDropped};
 use crate::events::{
-    AppEvent, BrowserRequest, ClipboardCleared, Launched, MergeNotice, Notifier, SaveFailed,
-    WorkspaceChanged,
+    AppEvent, BrowserRequest, ClipboardCleared, FilesOffered, Launched, MergeNotice, Notifier,
+    SaveFailed, WorkspaceChanged,
 };
 use crate::in_app_agents;
 use crate::updates::UpdateState;
+use crate::window_state::{self, Raised, WindowTracker};
 use crate::{background, browser, icon_protocol, tray, updates};
 
 /// The label of keefast's one window, as `tauri.conf.json` names it.
@@ -50,10 +53,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vaults::forget_recent,
             commands::vaults::lock_all,
             commands::vaults::lock_vault,
+            commands::vaults::close_vault,
             commands::vaults::answer_lock,
             commands::vaults::save_all,
             commands::vaults::save_vault,
             commands::vaults::sync_now,
+            commands::vaults::check_vault_file,
             commands::groups::list_groups,
             commands::groups::create_group,
             commands::groups::rename_group,
@@ -81,6 +86,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::bulk::restore_entries,
             commands::bulk::edit_entries,
             commands::entries::forget_access,
+            commands::entries::set_hidden_from_browser,
             commands::entries::open_entry_url,
             commands::entries::set_tag_color,
             commands::facets::list_facets,
@@ -90,15 +96,28 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::reveal_version_password,
             commands::history::reveal_version_custom_field,
             commands::history::restore_entry_version,
+            commands::history::copy_version_field,
+            commands::history::preview_version_attachment,
+            commands::history::save_version_attachment,
+            commands::history::delete_entry_versions,
             commands::totp::get_totp_code,
             commands::totp::reveal_totp_setup,
             commands::totp::preview_totp,
             commands::totp::set_totp,
             commands::totp::remove_totp,
+            commands::totp::show_totp_qr,
+            commands::totp::copy_totp_secret,
+            commands::totp::read_totp_qr_picture,
+            commands::totp::read_dropped_totp_qr,
+            commands::totp::pick_totp_qr_picture,
             commands::attachments::add_attachments,
             commands::attachments::remove_attachment,
             commands::attachments::preview_attachment,
             commands::attachments::save_attachment,
+            commands::attachments::stage_attachments,
+            commands::attachments::stage_dropped_files,
+            commands::attachments::attach_staged,
+            commands::attachments::discard_staged,
             commands::icons::list_custom_icons,
             commands::icons::import_custom_icon,
             commands::clipboard::copy_field,
@@ -107,6 +126,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generator::generator_limits,
             commands::generator::set_generator_settings,
             commands::generator::generate_password,
+            commands::generator::remember_generated,
+            commands::generator::recent_passwords,
+            commands::generator::forget_recent_passwords,
             commands::generator::estimate_strength,
             commands::settings::get_settings,
             commands::settings::set_theme,
@@ -117,6 +139,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings::set_browser_integration,
             commands::settings::set_download_favicons,
             commands::settings::set_close_to_tray,
+            commands::settings::set_remember_key_files,
             commands::settings::set_pane_widths,
             commands::settings::set_entry_list_order,
             commands::settings::set_group_collapsed,
@@ -130,6 +153,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::updates::open_release_page,
             commands::plugins::list_plugins,
             commands::plugins::choose_plugin_package,
+            commands::plugins::inspect_plugin_package,
             commands::plugins::install_plugin,
             commands::plugins::set_plugin_enabled,
             commands::plugins::remove_plugin,
@@ -140,6 +164,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vault_settings::show_vault_file_in_folder,
             commands::vault_settings::set_default_access_policy,
             commands::vault_settings::revoke_pairing,
+            commands::vault_settings::rename_pairing,
             commands::agents::get_agent_settings,
             commands::agents::set_agent_group,
             commands::agents::create_agent_pairing,
@@ -171,6 +196,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::browser::save_login,
             commands::browser::cancel_login,
             commands::window::quit,
+            commands::window::open_dropped_files,
             commands::window::answer_quit,
         ])
         .events(collect_events![
@@ -180,7 +206,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             ClipboardCleared,
             SaveFailed,
             Launched,
+            FilesOffered,
             UpdateState,
+            FilesDragged,
+            FilesDropped,
         ])
 }
 
@@ -195,6 +224,7 @@ struct TauriNotifier(AppHandle);
 impl Notifier for TauriNotifier {
     fn emit(&self, event: AppEvent) {
         let app = &self.0;
+        let is_change = matches!(event, AppEvent::WorkspaceChanged(_));
         let emitted = match event {
             AppEvent::WorkspaceChanged(event) => event.emit(app),
             AppEvent::MergeNotice(event) => event.emit(app),
@@ -202,27 +232,64 @@ impl Notifier for TauriNotifier {
             AppEvent::ClipboardCleared(event) => event.emit(app),
             AppEvent::SaveFailed(event) => event.emit(app),
             AppEvent::Launched(event) => event.emit(app),
+            AppEvent::FilesOffered(event) => event.emit(app),
         };
         if let Err(error) = emitted {
             eprintln!("keefast: can't tell the window: {error}");
         }
+        // Every change of the Workspace or of the Agent hosts' prompts comes with this one.
+        if is_change {
+            tray::refresh_later(app);
+            forget_staged_once_locked(app);
+        }
     }
 
+    /// For a request the user didn't see coming, the OS is asked for their attention too.
     fn bring_to_front(&self) {
-        show_main_window(&self.0);
+        if let Some(window) = self.0.get_webview_window(MAIN_WINDOW) {
+            window_state::raise(&window, Raised::ForPrompt);
+        }
     }
 
     fn quit(&self) {
+        // Quitting has nothing left to wait for: the window's place is kept on the way out.
+        window_state::save(&self.0);
         self.0.exit(0);
     }
 }
 
-/// Shows keefast's window, hidden in the Tray or minimized, and focuses it.
+/// Forgets the files staged for a New Entry once no Vault is unlocked. The editor that staged
+/// them discards them as it closes, which a lock makes it do; this holds when it didn't.
+fn forget_staged_once_locked(app: &AppHandle) {
+    let handle = app.clone();
+    // Later, as the Tray's refresh is: this may be called with the Workspace in use.
+    let _ = app.run_on_main_thread(move || {
+        let (Some(core), Some(staged)) = (
+            handle.try_state::<Arc<AppCore>>(),
+            handle.try_state::<StagedAttachments>(),
+        ) else {
+            return;
+        };
+        if core.read(|workspace| workspace.vaults().next().is_none()) {
+            staged.clear();
+        }
+    });
+}
+
+/// Shows keefast's window, hidden in the Tray or minimized, and focuses it, as the user asked.
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        window_state::raise(&window, Raised::ByUser);
+    }
+}
+
+/// The window's events: closing it (`tray`), following its place (`window_state`), and files
+/// dragged over it and dropped on it (`drops`).
+fn on_window_event(window: &Window, event: &WindowEvent) {
+    tray::on_window_event(window, event);
+    window_state::on_window_event(window, event);
+    if window.label() == MAIN_WINDOW {
+        drops::on_window_event(window, event);
     }
 }
 
@@ -319,6 +386,10 @@ fn show_window(app: &AppHandle, hidden: bool, close_to_tray: bool) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
     };
+    // Where the user left it, before it shows.
+    if let Some(core) = app.try_state::<Arc<AppCore>>() {
+        window_state::restore(&window, &core);
+    }
     if !hidden {
         let _ = window.show();
         return;
@@ -352,8 +423,11 @@ pub fn run(args: Args) {
     let app = app.plugin(autostart::plugin());
     let app = app
         .manage(Connecting::default())
+        .manage(WindowTracker::default())
+        .manage(Drops::default())
+        .manage(StagedAttachments::default())
         .invoke_handler(builder.invoke_handler())
-        .on_window_event(tray::on_window_event)
+        .on_window_event(on_window_event)
         .register_uri_scheme_protocol(icon_protocol::SCHEME, |ctx, request| {
             match ctx.app_handle().try_state::<Arc<AppCore>>() {
                 Some(core) => icon_protocol::respond(&core, request.uri().path()),
@@ -403,10 +477,12 @@ pub fn run(args: Args) {
             api.prevent_exit();
             core.request_quit();
         }
-        // Nothing keefast copied outlives it.
+        // Nothing keefast copied outlives it, and the window's place is kept, also on a
+        // restart into an Update.
         if let RunEvent::Exit = event
             && let Some(core) = app.try_state::<Arc<AppCore>>()
         {
+            window_state::save(app);
             core.stop_clipboard_timer();
             core.clear_clipboard_now();
         }

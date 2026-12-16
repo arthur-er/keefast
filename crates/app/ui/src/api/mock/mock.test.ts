@@ -45,6 +45,35 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
   });
 
+  it("asks before closing a Vault with unsaved changes, then forgets it and offers its Vault file again", async () => {
+    const api = unwrap(createMockBackend().commands);
+    await api.setAutosave(false);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
+    await api.deleteEntry(personal.id, entry!.id);
+
+    await api.closeVault(personal.id);
+    expect((await api.getWorkspace()).pendingLock).toMatchObject({ vault: personal.id, closing: true });
+    await api.answerLock(personal.id, "discard");
+
+    const after = await api.getWorkspace();
+    expect(after.vaults.map((vault) => vault.id)).not.toContain(personal.id);
+    expect(after.recentVaults[0]?.path).toBe(personal.location.path);
+  });
+
+  it("offers the Key file that last unlocked a Vault file, and forgets it with the setting", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    const locked = (await api.getWorkspace()).vaults.find((vault) => vault.state === "locked")!;
+    await api.unlockVault(locked.location, { password: "anything", keyFile: "/media/usb/Work.keyx" });
+    await api.lockVault(locked.id);
+    expect((await api.getWorkspace()).vaults.find((vault) => vault.id === locked.id)?.location.keyFile).toBe("/media/usb/Work.keyx");
+
+    await api.setRememberKeyFiles(false);
+
+    expect((await api.getWorkspace()).vaults.find((vault) => vault.id === locked.id)?.location.keyFile).toBeNull();
+  });
+
   it("refuses a wrong master password the way the app does", async () => {
     const api = unwrap(createMockBackend().commands);
     const locked = (await api.getWorkspace()).vaults.find((vault) => vault.state === "locked")!;
@@ -458,5 +487,35 @@ describe("the Recycle Bin, Duplicate and changing several Entries at once (#205)
     expect((await api.getSettings()).collapsedGroups).toEqual([group]);
     await api.setGroupCollapsed(group, false);
     expect((await api.getSettings()).collapsedGroups).toEqual([]);
+  });
+});
+
+describe("files dropped on the window as a whole", () => {
+  const dropped = async (names: string[]) => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    const drops: number[] = [];
+    const offered: { keyFile: string | null; pluginPackage: string | null }[] = [];
+    await mock.events.filesDropped.listen((event) => drops.push(event.payload.drop));
+    await mock.events.filesOffered.listen((event) => offered.push(event.payload));
+    (mock as unknown as { dropFiles(names: string[], x: number, y: number): void }).dropFiles(names, 10, 10);
+    await api.openDroppedFiles(drops[0]!);
+    return { api, drop: drops[0]!, offered };
+  };
+
+  it("offers a Vault file to unlock with the Key file dropped with it, as a launch does", async () => {
+    const { api, offered } = await dropped(["Work.kdbx", "Work.keyx"]);
+
+    const launch = await api.getLaunch();
+    expect(launch.vaultFile).toEqual({ provider: "local", path: "/home/me/Downloads/Work.kdbx" });
+    expect(launch.keyFile).toBe("/home/me/Downloads/Work.keyx");
+    expect(offered).toEqual([]);
+  });
+
+  it("hands a Key file or a Plugin package to the window, and takes the drop", async () => {
+    const { api, drop, offered } = await dropped(["Work.keyx", "iban.kfplugin"]);
+
+    expect(offered).toEqual([{ keyFile: "/home/me/Downloads/Work.keyx", pluginPackage: "/home/me/Downloads/iban.kfplugin" }]);
+    await expect(api.stageDroppedFiles(drop)).rejects.toThrow("dropped already");
   });
 });

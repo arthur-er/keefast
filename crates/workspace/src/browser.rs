@@ -10,11 +10,14 @@
 //! `keefast-search-entries` and `keefast-pick-entry` serve the Companion extension's command
 //! palette (ADR 0007), `keefast-fill-form` fills a form other than a login, such as a payment
 //! form, from the Entry picked there (ADR 0010), and `keefast-copy-field` copies an Entry's field
-//! to the clipboard on keefast's side for the extension's context menu (ADR 0007).
+//! to the clipboard on keefast's side for the extension's context menu and popup (ADR 0007), as
+//! `keefast-copy-generated` copies a password keefast's generator made for the extension, which
+//! `keefast-generate-password` makes with the length or symbols the palette asks for.
 //! `lock-database` locks every Vault and `keefast-focus-app` brings keefast's window to the
 //! front, both when the user clicks for it in the extension (ADR 0003).
 
 mod copy_field;
+mod copy_generated;
 mod fill_form;
 mod focus_app;
 mod generate_password;
@@ -23,6 +26,7 @@ mod lock_database;
 mod search_entries;
 
 pub use copy_field::CopyRequest;
+pub use copy_generated::CopyGeneratedRequest;
 pub use fill_form::{FormFill, FormPick};
 pub use search_entries::PickRequest;
 
@@ -116,6 +120,8 @@ pub enum BrowserReply {
     FillForm(FormPick),
     /// Copy a field of an Entry the site may have to the clipboard, in keefast.
     CopyField(CopyRequest),
+    /// Copy a password keefast's generator made for the extension to the clipboard, in keefast.
+    CopyGenerated(CopyGeneratedRequest),
     /// Send this reply, then lock every Vault (`lock-database`).
     LockVaults(String),
     /// Send this reply, then bring keefast's window to the front (`keefast-focus-app`).
@@ -360,6 +366,9 @@ pub struct BrowserSession {
     /// The Entries the extension was last given for a site, each with how it was given. A site
     /// turning an Entry down takes it back, and a one-time Allow ends when its Vault locks.
     allowed: HashMap<(VaultId, EntryId), Allowed>,
+    /// The passwords keefast's generator last made on this connection, newest last, which
+    /// `keefast-copy-generated` may copy: keefast never copies text an extension made up.
+    generated: VecDeque<SecretString>,
 }
 
 struct SessionKeys {
@@ -403,10 +412,12 @@ impl BrowserSession {
             "set-login" => self.set_login(workspace, &request),
             "get-totp" => self.get_totp(workspace, &request),
             "generate-password" => self.generate_password(workspace, &request),
+            "keefast-generate-password" => self.generate_password_with(workspace, &request),
             "keefast-search-entries" => self.search_entries(workspace, &request),
             "keefast-pick-entry" => self.pick_entry(workspace, &request),
             "keefast-fill-form" => self.fill_form(workspace, &request),
             "keefast-copy-field" => self.copy_field(workspace, &request),
+            "keefast-copy-generated" => self.copy_generated(workspace, &request),
             "lock-database" => self.lock_database(workspace, &request),
             FOCUS_APP => self.focus_app(&request),
             _ => Err(ProtocolError::IncorrectAction),
@@ -1081,6 +1092,20 @@ impl Workspace {
                     ..BrowserHandled::default()
                 }
             }
+            BrowserReply::CopyGenerated(copy) => {
+                let session = self
+                    .browser
+                    .sessions
+                    .remove(&connection)
+                    .unwrap_or_default();
+                let (reply, copied) = self.give_copied_generated(&session, copy, clipboard);
+                self.browser.sessions.insert(connection, session);
+                BrowserHandled {
+                    reply: Some(reply),
+                    copied,
+                    ..BrowserHandled::default()
+                }
+            }
             BrowserReply::LockVaults(reply) => BrowserHandled {
                 reply: Some(reply),
                 lock_vaults: true,
@@ -1135,16 +1160,23 @@ impl Workspace {
             })
     }
 
-    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, as
-    /// the user named it when pairing.
+    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, by
+    /// the name the user knows it by.
     fn pairing_names(&self, keys: &[(String, String)]) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for (name, key) in keys {
-            let paired = self
-                .readable_vaults()
-                .any(|open| open.vault.is_paired_with(name, key));
-            if paired && !names.contains(name) {
-                names.push(name.clone());
+            // The name the user renamed it to, where they did: the first open Vault's.
+            let shown = self.readable_vaults().find_map(|open| {
+                open.vault
+                    .pairings()
+                    .into_iter()
+                    .find(|pairing| &pairing.name == name && &pairing.key == key)
+                    .map(|pairing| pairing.shown_name().to_owned())
+            });
+            if let Some(shown) = shown
+                && !names.contains(&shown)
+            {
+                names.push(shown);
             }
         }
         names
@@ -1429,6 +1461,34 @@ impl Workspace {
     ) -> Result<(), EditVaultError> {
         self.edit(vault, |vault, now| vault.forget_access(entry, host, now))?;
         self.take_back_given(|given, given_entry| (given, given_entry) == (vault, entry));
+        Ok(())
+    }
+
+    /// Gives the Vault's Pairing made as `name` the name `to`, as the user knows it. Its
+    /// extension keeps working, and its key and last use stay.
+    pub fn rename_pairing(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        to: &str,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| vault.rename_pairing(name, to, now))
+    }
+
+    /// Hides the Entry from browsers, or offers it to them again. A login given to a page from
+    /// it is taken back once it is hidden.
+    pub fn set_hidden_from_browser(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| {
+            vault.set_hidden_from_browser(entry, hidden, now)
+        })?;
+        if hidden {
+            self.take_back_given(|given, given_entry| (given, given_entry) == (vault, entry));
+        }
         Ok(())
     }
 

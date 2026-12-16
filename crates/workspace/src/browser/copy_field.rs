@@ -11,11 +11,20 @@
 //! picked for it in the command palette, whose Allow is remembered on the Entry. It never asks
 //! the user: an Entry still undecided for the site is refused, as are Entries of a Locked Vault
 //! or of a Vault the extension isn't paired with. The reply says only whether it copied.
+//!
+//! A request naming no site, sent when the user copies from an Entry the popup found by
+//! searching on a tab with no site to fill, such as a new tab page or a PDF, copies from any
+//! Entry `keefast-search-entries` could have found: in an open Vault the extension is paired
+//! with, unless the Vault's Default access policy is to deny, never hidden from browsers or in
+//! the Recycle Bin. It never asks the user, and leaves nothing behind: no Access decision is
+//! remembered and no URL added, since there is no site to remember them for. The value still
+//! goes only to keefast's clipboard, never to the extension, which could have it anyway by
+//! picking the Entry for a site (`keefast-pick-entry`).
 
 use keefast_core::{AccessDecision, EntryId};
 use serde_json::{Map, Value, json};
 
-use super::search_entries::searchable;
+use super::search_entries::{keys, searchable};
 use super::{
     BrowserReply, BrowserSession, ProtocolError, Request, SiteQuery, candidates, still_offered,
     text,
@@ -48,10 +57,13 @@ impl BrowserSession {
             "totp" => CopyField::TotpCode,
             _ => return Err(ProtocolError::IncorrectAction),
         };
-        let query = SiteQuery::from_message(&message)?;
-        let vault = self
-            .allowed_for_site(workspace, &query, entry)
-            .ok_or(ProtocolError::NoLoginsFound)?;
+        let vault = if text(&message, "url").is_empty() {
+            searchable_entry(workspace, &keys(&message), entry)
+        } else {
+            let query = SiteQuery::from_message(&message)?;
+            self.allowed_for_site(workspace, &query, entry)
+        }
+        .ok_or(ProtocolError::NoLoginsFound)?;
         Ok(BrowserReply::CopyField(CopyRequest {
             vault,
             entry,
@@ -102,6 +114,23 @@ impl BrowserSession {
         };
         offered().or_else(allowed_once).or_else(picked)
     }
+}
+
+/// The Vault of `entry`, if searching the Vaults paired by `keys` could find it, whatever its
+/// site: for a copy that names no site.
+fn searchable_entry(
+    workspace: &Workspace,
+    keys: &[(String, String)],
+    entry: EntryId,
+) -> Option<VaultId> {
+    searchable(workspace, keys)
+        .find(|open| {
+            open.vault
+                .entries_for_browsers()
+                .iter()
+                .any(|found| found.entry.id() == entry)
+        })
+        .map(|open| open.id)
 }
 
 impl Workspace {

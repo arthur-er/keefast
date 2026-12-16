@@ -64,9 +64,11 @@ fn sync_online_vaults(core: &Arc<AppCore>) {
 }
 
 /// Checks every Dropbox Vault now, without waiting for its turn.
-pub fn sync_now(core: &Arc<AppCore>) {
+pub fn sync_now(core: &Arc<AppCore>) -> u32 {
     let syncs = core.update(Workspace::sync_now);
+    let started = syncs.len() as u32;
     core.run_saves(syncs, Failures::Announce);
+    started
 }
 
 /// Locks every Vault after the configured inactivity.
