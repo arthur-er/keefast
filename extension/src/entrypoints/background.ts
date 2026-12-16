@@ -5,7 +5,7 @@
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { type ChosenFrame, Companion, type PaymentFrame, type Tabs } from "../companion";
-import type { Credentials } from "../forms";
+import { type Credentials, isPaymentShortcut } from "../forms";
 import { KeefastClient, KeefastError, HOST_NAME, type NativePort } from "../keefast";
 import type { CardValues } from "../payment";
 import type {
@@ -178,7 +178,7 @@ function closePalette(tab: number): Promise<void> {
 async function answer(request: Request): Promise<Answers[Request["type"]]> {
   switch (request.type) {
     case "status":
-      return client.status();
+      return client.pairingStatus();
     case "pair":
       await client.pair();
       return null;
@@ -204,8 +204,39 @@ async function showOnSite(tab: number): Promise<void> {
   await hiddenSites.setValue((await hiddenSites.getValue()).filter((site) => site !== origin));
   if (!(await browser.permissions.contains(ALL_SITES))) return;
   await browser.scripting
-    .executeScript({ target: { tabId: tab }, files: [FIELDS_SCRIPT.file] })
+    .executeScript({ target: { tabId: tab, allFrames: true }, files: [FIELDS_SCRIPT.file] })
     .catch(() => {});
+}
+
+/** Injects the Field icons script into every open http(s) tab and its frames. */
+async function injectFieldsInOpenTabs(): Promise<void> {
+  if (!(await browser.permissions.contains(ALL_SITES))) return;
+  const openTabs = await browser.tabs.query({});
+  await Promise.all(
+    openTabs.map(async (tab) => {
+      if (tab.id === undefined || !tab.url) return;
+      let protocol: string;
+      try {
+        protocol = new URL(tab.url).protocol;
+      } catch {
+        return;
+      }
+      if (protocol !== "https:" && protocol !== "http:") return;
+      await browser.scripting
+        .executeScript({ target: { tabId: tab.id, allFrames: true }, files: [FIELDS_SCRIPT.file] })
+        .catch(() => {});
+    }),
+  );
+}
+
+/** Removes Field icons from every open tab and its frames after `<all_urls>` is revoked. */
+async function hideFieldsInOpenTabs(): Promise<void> {
+  const openTabs = await browser.tabs.query({});
+  await Promise.all(
+    openTabs.map((tab) =>
+      tab.id !== undefined ? tell(tab.id, { type: "hide-fields" }) : Promise.resolve(),
+    ),
+  );
 }
 
 async function answerPalette(
@@ -440,8 +471,16 @@ export default defineBackground(() => {
 
   browser.runtime.onInstalled.addListener(() => void syncFieldsScript());
   browser.runtime.onStartup.addListener(() => void syncFieldsScript());
-  browser.permissions.onAdded.addListener(() => void syncFieldsScript());
-  browser.permissions.onRemoved.addListener(() => void syncFieldsScript());
+  browser.permissions.onAdded.addListener(() => {
+    void syncFieldsScript().then(() => injectFieldsInOpenTabs());
+  });
+  browser.permissions.onRemoved.addListener(() => {
+    void syncFieldsScript().then(async () => {
+      if (!(await browser.permissions.contains(ALL_SITES))) {
+        await hideFieldsInOpenTabs();
+      }
+    });
+  });
 
   browser.tabs.onRemoved.addListener((tab) => palettes.delete(tab));
 
@@ -449,7 +488,7 @@ export default defineBackground(() => {
     if (command !== "fill" || tab?.id === undefined) return;
     // A payment form gets the palette to pick a Card: a Card is never filled unpicked.
     const page = await tabs.inspect(tab.id);
-    const payment = page?.fields.payment === true && !page.fields.login && !page.fields.totp;
+    const payment = page !== undefined && isPaymentShortcut(page.fields);
     const outcome = payment
       ? "choose"
       : await companion.shortcut(tab.id).catch(() => "choose" as const);
