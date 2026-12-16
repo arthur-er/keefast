@@ -90,6 +90,16 @@ export interface CapturedLogin {
 /** Whether the extension can fill sign-in forms, and what stands in the way. */
 export type Status = "not-running" | "locked" | "unpaired" | "paired";
 
+/** The {@link Status}, and whether Pair would pair one more Vault. */
+export interface PairingStatus {
+  status: Status;
+  /**
+   * Whether the Vault keefast deals with the browser in, the one it shows, isn't paired with the
+   * extension: Pair pairs that Vault, and the Vaults already paired keep filling.
+   */
+  unpairedVault: boolean;
+}
+
 export type FailureReason = "not-running" | "locked" | "denied" | "failed";
 
 export class KeefastError extends Error {
@@ -149,10 +159,33 @@ export class KeefastClient {
       await this.checkUnlocked();
       return (await this.provenPairing()) ? "paired" : "unpaired";
     } catch (error) {
-      if (error instanceof KeefastError && error.reason !== "failed" && error.reason !== "denied") {
-        return error.reason;
+      return statusOf(error);
+    }
+  }
+
+  /**
+   * The {@link status}, and whether the Vault keefast shows is one the extension isn't paired
+   * with, though it may be paired with others: with several Vaults open, the user pairs each in
+   * turn. The extension learns only the Vault's hash, as `get-databasehash` gives anyone, and
+   * nothing from it until it is paired (ADR 0005).
+   */
+  async pairingStatus(): Promise<PairingStatus> {
+    try {
+      const shown = await this.checkUnlocked();
+      let paired = false;
+      for (const pairing of await this.store.load()) {
+        const vault = await this.pairedVault(pairing);
+        if (vault === undefined) continue;
+        // Without the hashes, keefast's Vault can't be told from the paired ones: Pair isn't
+        // offered again.
+        if (vault === shown || vault === "" || shown === undefined) {
+          return { status: "paired", unpairedVault: false };
+        }
+        paired = true;
       }
-      throw error;
+      return { status: paired ? "paired" : "unpaired", unpairedVault: true };
+    } catch (error) {
+      return { status: statusOf(error), unpairedVault: false };
     }
   }
 
@@ -171,8 +204,8 @@ export class KeefastClient {
       { waitsForUser: true },
     );
     const pairing = { id: String(reply.id), key: idKey };
-    const others = (await this.store.load()).filter((other) => other.id !== pairing.id);
-    await this.store.save([...others, pairing]);
+    // A Pairing's name is unique only within its Vault: another Vault's of the same name stays.
+    await this.store.save([...(await this.store.load()), pairing]);
     return pairing;
   }
 
@@ -391,12 +424,16 @@ export class KeefastClient {
     return password;
   }
 
-  /** Fails unless keefast is running with a Vault open. */
-  private async checkUnlocked(): Promise<void> {
+  /**
+   * Fails unless keefast is running with a Vault open. Gives the hash of the Vault keefast deals
+   * with the browser in, if keefast says it.
+   */
+  private async checkUnlocked(): Promise<string | undefined> {
     const pairings = await this.store.load();
-    await this.sendEncrypted("get-databasehash", {
+    const reply = await this.sendEncrypted("get-databasehash", {
       connectedKeys: pairings.map(({ id }) => id),
     });
+    return typeof reply.hash === "string" && reply.hash !== "" ? reply.hash : undefined;
   }
 
   /** The first stored Pairing keefast knows, proven on this connection. */
@@ -408,11 +445,22 @@ export class KeefastClient {
   }
 
   private async isPaired(pairing: Pairing): Promise<boolean> {
+    return (await this.pairedVault(pairing)) !== undefined;
+  }
+
+  /**
+   * The hash of the open Vault keefast knows `pairing` in, proven on this connection, or none
+   * when no open Vault knows it; empty when keefast doesn't say which Vault.
+   */
+  private async pairedVault(pairing: Pairing): Promise<string | undefined> {
     try {
-      await this.sendEncrypted("test-associate", { id: pairing.id, key: pairing.key });
-      return true;
+      const reply = await this.sendEncrypted("test-associate", {
+        id: pairing.id,
+        key: pairing.key,
+      });
+      return typeof reply.hash === "string" ? reply.hash : "";
     } catch (error) {
-      if (error instanceof KeefastError && error.reason === "failed") return false;
+      if (error instanceof KeefastError && error.reason === "failed") return undefined;
       throw error;
     }
   }
@@ -551,6 +599,14 @@ function parseMessage(bytes: Uint8Array): Message | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The status an error means, for the reasons that stand in the way; others are thrown again. */
+function statusOf(error: unknown): Exclude<Status, "paired" | "unpaired"> {
+  if (error instanceof KeefastError && error.reason !== "failed" && error.reason !== "denied") {
+    return error.reason;
+  }
+  throw error;
 }
 
 function protocolError(code: string): KeefastError {

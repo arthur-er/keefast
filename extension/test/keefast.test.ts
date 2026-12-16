@@ -54,6 +54,53 @@ describe("status", () => {
   });
 });
 
+describe("pairingStatus", () => {
+  const bob = { uuid: "0022", name: "Work", username: "bob", password: "w0rk" };
+
+  /** Opens a second Vault in keefast, with an Entry for example.com, and shows it. */
+  function showWorkVault() {
+    keefast.otherVaults = [
+      { hash: "work-hash", pairings: new Map(), entries: new Map([["example.com", [bob]]]) },
+    ];
+    keefast.shownVault = 1;
+  }
+
+  it("offers to pair the Vault keefast shows when only another Vault is paired", async () => {
+    keefast.entries.set("example.com", [alice]);
+    await client.pair();
+    showWorkVault();
+
+    expect(await client.status()).toBe("paired");
+    expect(await client.pairingStatus()).toEqual({ status: "paired", unpairedVault: true });
+    // The extension gets nothing from the Vault it isn't paired with (ADR 0005).
+    expect((await client.entries("https://example.com/")).map(({ uuid }) => uuid)).toEqual([
+      "0011",
+    ]);
+  });
+
+  it("doesn't offer to pair again once the Vault keefast shows is paired", async () => {
+    await client.pair();
+    expect(await client.pairingStatus()).toEqual({ status: "paired", unpairedVault: false });
+
+    showWorkVault();
+    await client.pair();
+    expect(await client.pairingStatus()).toEqual({ status: "paired", unpairedVault: false });
+
+    keefast.shownVault = 0;
+    expect(await client.pairingStatus()).toEqual({ status: "paired", unpairedVault: false });
+  });
+
+  it("is unpaired, with a Vault to pair, before the user has paired the extension", async () => {
+    expect(await client.pairingStatus()).toEqual({ status: "unpaired", unpairedVault: true });
+  });
+
+  it("is locked when keefast has no Vault open", async () => {
+    keefast.locked = true;
+
+    expect(await client.pairingStatus()).toEqual({ status: "locked", unpairedVault: false });
+  });
+});
+
 describe("pair", () => {
   it("pairs with the open Vault under the name the user gives, and remembers it", async () => {
     await client.pair();
@@ -76,6 +123,24 @@ describe("pair", () => {
 
     await expect(client.pair()).rejects.toMatchObject({ reason: "denied" });
     expect(store.pairings).toEqual([]);
+  });
+
+  it("keeps another Vault's Pairing of the same name", async () => {
+    keefast.entries.set("example.com", [alice]);
+    await client.pair();
+    const bob = { uuid: "0022", name: "Work", username: "bob", password: "w0rk" };
+    keefast.otherVaults = [
+      { hash: "work-hash", pairings: new Map(), entries: new Map([["example.com", [bob]]]) },
+    ];
+    keefast.shownVault = 1;
+
+    await client.pair();
+
+    expect(store.pairings.map(({ id }) => id)).toEqual(["Chromium", "Chromium"]);
+    expect((await client.entries("https://example.com/")).map(({ uuid }) => uuid)).toEqual([
+      "0011",
+      "0022",
+    ]);
   });
 
   it("keeps Pairings with other Vaults", async () => {

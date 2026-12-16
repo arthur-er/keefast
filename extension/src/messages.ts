@@ -2,7 +2,7 @@
 // tell and ask it; and what it tells pages.
 import type { SubmittedLogin } from "./capture";
 import type { EntrySummary, PageEntries } from "./companion";
-import type { CopyableField, FailureReason, FoundEntry, Status } from "./keefast";
+import type { CopyableField, FailureReason, FoundEntry, PairingStatus, Status } from "./keefast";
 import type { FillPart } from "./target-fill";
 
 /** What the popup asks. */
@@ -21,7 +21,7 @@ export type Request =
 export type Answer<T> = { ok: true; value: T } | { ok: false; reason: FailureReason };
 
 export interface Answers {
-  status: Status;
+  status: PairingStatus;
   pair: null;
   /** None when the extension can't fill the page. */
   entries: PageEntries | null;

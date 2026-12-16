@@ -12,7 +12,7 @@
 import nacl from "tweetnacl";
 import type { SubmittedLogin } from "./capture";
 import { encodeBase64 } from "./crypto";
-import { type Credentials, type PageFields, isTwoFactorStep } from "./forms";
+import { type Credentials, type PageFields, isPaymentShortcut, isTwoFactorStep } from "./forms";
 import {
   KeefastError,
   type CopyableField,
@@ -442,9 +442,7 @@ export class Companion {
     try {
       const listed = await this.listFor(tab);
       if (!listed) return "choose";
-      if (part === "login" && listed.fields.payment && !listed.fields.login && !listed.fields.totp) {
-        return "choose";
-      }
+      if (part === "login" && isPaymentShortcut(listed.fields)) return "choose";
       const entries =
         part === "totp"
           ? listed.entries.filter((entry) => entry.hasTotp)

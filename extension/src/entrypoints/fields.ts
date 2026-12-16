@@ -12,7 +12,7 @@ import { watchContextTarget } from "../target-fill";
 
 declare global {
   // In the extension's isolated world: the page's own scripts can't see it.
-  var keefastFields: FieldIcons | undefined;
+  var keefastFields: FieldIcons | "starting" | undefined;
 }
 
 function ask<M extends PageMessage>(message: M): Promise<PageAnswers[M["type"]]> {
@@ -22,8 +22,13 @@ function ask<M extends PageMessage>(message: M): Promise<PageAnswers[M["type"]]>
 export default defineUnlistedScript(async () => {
   if (globalThis.keefastFields) return;
   if (location.protocol !== "https:" && location.protocol !== "http:") return;
+  globalThis.keefastFields = "starting";
   // The user may have hidden keefast on the site.
-  if ((await ask({ type: "fields-start" }).catch(() => false)) !== true) return;
+  if ((await ask({ type: "fields-start" }).catch(() => false)) !== true) {
+    if (globalThis.keefastFields === "starting") globalThis.keefastFields = undefined;
+    return;
+  }
+  if (globalThis.keefastFields !== "starting") return;
   const inFrame = window !== window.top;
   const icons = new FieldIcons(
     document,
@@ -45,9 +50,13 @@ export default defineUnlistedScript(async () => {
   };
   if (inFrame) {
     // Hiding keefast on the site hides it in the site's frames too.
-    browser.runtime.onMessage.addListener((message: TabMessage) => {
-      if (message?.type === "hide-fields") hide();
-    });
+    const onMessage = (message: TabMessage) => {
+      if (message?.type === "hide-fields") {
+        browser.runtime.onMessage.removeListener(onMessage);
+        hide();
+      }
+    };
+    browser.runtime.onMessage.addListener(onMessage);
   } else {
     hostPalette(hide);
   }

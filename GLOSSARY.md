@@ -139,11 +139,11 @@ An AI agent, or a gateway relaying for several, that reaches a Vault's secrets t
 _Avoid_: Client, bot, integration, AI
 
 **Agent pairing**:
-The trust relationship between one Agent and one Vault: a name, the Agent group subgroups it may read, whether it may create Entries, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it.
+The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it.
 _Avoid_: Token, API key, connection, grant
 
 **Gateway pairing**:
-A pairing for another program's vault, such as agentes-chat's, that resolves values for its own agents and keeps them from its models. It reaches only a Headless host, through `/gateway/v1/` rather than MCP, and resolves any value in its subgroups without a prompt: the subgroups it was given are the approval. Made only by a person, never through OAuth. An Agent pairing and a Gateway pairing are the two kinds of pairing a Vault holds for Agents.
+A pairing for another program's vault, such as agentes-chat's, that resolves values for its own agents and keeps them from its models. It reaches only a Headless host, through `/gateway/v1/` rather than MCP, and every Group it was given carries a Standing approval, so it resolves their values without a prompt, except an Entry marked Always ask. Made only by a person, never through OAuth. An Agent pairing and a Gateway pairing are the two kinds of pairing a Vault holds for Agents.
 _Avoid_: Connector, integration, service account, source
 
 **Resolve**:
@@ -151,32 +151,48 @@ What a Gateway pairing does with a value: keefast returns one field of one Entry
 _Avoid_: Fetch, get secret, reveal
 
 **Agent group**:
-The Group in a Vault whose Entries Agents may see. Each Agent pairing writes to a subgroup of its own, `Agent group/<pairing name>`, and may be given others to read. Entries outside it don't exist as far as Agents can tell.
+The Group in a Vault that holds each pairing's own subgroup, `Agent group/<pairing name>`, where that pairing's Entries are written. It doesn't decide what Agents may see: the Pairing scope does.
 _Avoid_: Agent folder, shared secrets
 
 **Pairing scope**:
-What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the subgroups it reads, and in their subgroups, never in the Recycle Bin. It writes only to Entries directly in its own subgroup, which is known by the Group itself, not by its name or path, since two subgroups may share a name.
+What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
 _Avoid_: Permissions, ACL, access list
 
+**Hidden from Agents**:
+A mark on a Group or an Entry that keeps it, and everything in it, out of every pairing's reach, whatever its Pairing scope says. It is how a user who gives a pairing the whole Vault keeps some of it back.
+_Avoid_: Excluded, private, secret Group
+
 **Agent access decision**:
-The user's allow or deny answer to an Agent pairing using a specific Entry with a specific program or host, remembered on that Entry. Shells and interpreters are never remembered: they ask every time, as a reveal does.
+The user's allow or deny answer to an Agent pairing using a specific Entry with a specific program or host, remembered on that Entry. Shells and interpreters are never remembered: they ask every time, as a reveal does, unless a Standing approval covers them.
 _Avoid_: Permission, grant, scope
 
 **Allowed hosts**:
 The hosts an Entry's secrets may be sent to by `http_request`: host names, IP addresses, or `*.` and a domain for its subdomains. Empty until the user adds one, so a secret goes nowhere by default. A host named exactly is *allowed by name*, and only then may it be at a private, loopback or link-local address.
 _Avoid_: Allow-list, whitelist, domains
 
+**Standing approval**:
+A pairing's approval, given by the user ahead of time, to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking, until the user removes it or until a date they chose. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it.
+_Avoid_: Auto-allow, trusted subgroup, pre-authorization
+
+**Handle**:
+What an Agent gets for a value the user typed into a prompt for one use, in place of a value the Vault doesn't hold. It stands for that value in one `run`, once, within 10 minutes, for the same pairing at the same host. The value is never kept in the Vault.
+_Avoid_: Token, secret ref, placeholder
+
+**Always ask**:
+A mark on an Entry, set in its Agents section, that makes every use by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow. With no Approver online, such a use is denied.
+_Avoid_: Protected, sensitive, locked Entry
+
 **Agents may reveal**:
 A mark on an Entry, set in its Agents section, that lets `reveal_secret` hand one of its values to an Agent, and so to the model behind it, for a secret that must be written somewhere. Each reveal asks the user and is never remembered; an unmarked Entry is never revealed.
 _Avoid_: Exposable, readable, show secret
 
 **Default agent policy**:
-A per-Vault setting (ask, always allow or always deny) applied when an Entry has no Agent access decision for the request. Starts as ask.
+A per-Vault setting, ask or always deny, applied when nothing else answers a request: no Always ask, Agent access decision or Standing approval. Starts as ask. It never allows: unattended use comes only from a Standing approval.
 _Avoid_: Global permission, auto-allow
 
 **Secret reference**:
-How an Agent names a value to use: an Entry's UUID or its path under the Agent group, and a field, such as `GitHub/token#password`. A path that matches two Entries is refused.
-_Avoid_: Secret ID, handle, placeholder
+How an Agent names a value to use: an Entry's UUID or its path from the Vault's root group, and a field, such as `Dev/GitHub/token#password`. A path that matches two Entries is refused.
+_Avoid_: Secret ID, placeholder (a Handle is not a Secret reference)
 
 **Headless host**:
 `keefast-agent serve`: keefast with no window, keeping one Vault unlocked on a server and serving it to Agents over HTTP. Someone has to unlock it after it starts.
