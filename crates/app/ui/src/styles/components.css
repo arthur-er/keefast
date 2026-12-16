@@ -196,6 +196,7 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 /* Toast */
 .toast-host { position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .toast { position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; border-radius: var(--r-md); background: var(--bg-popover); box-shadow: var(--shadow-pop); font-size: var(--text-md); animation: kf-rise var(--dur) var(--ease); pointer-events: auto; }
+.toast .toast-action { margin-right: -6px; color: var(--accent); font-weight: 500; }
 .toast .toast-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); animation: kf-countdown linear forwards; }
 
 /* Toolbar */
