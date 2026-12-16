@@ -379,6 +379,7 @@ pub fn run(args: Args) {
         if let RunEvent::Exit = event
             && let Some(core) = app.try_state::<Arc<AppCore>>()
         {
+            core.stop_clipboard_timer();
             core.clear_clipboard_now();
         }
     });
