@@ -154,7 +154,7 @@ function VaultSwitcher({ current }: { current: VaultSummary }) {
         <MenuItem icon={<LayoutGrid />} onSelect={() => show({ kind: "allVaults" })}>
           All Entries across Vaults
         </MenuItem>
-        <MenuItem icon={<FolderOpen />} shortcut="Ctrl O" onSelect={() => actions.showOpenVault()}>
+        <MenuItem icon={<FolderOpen />} shortcut="openVault" onSelect={() => actions.showOpenVault()}>
           Open Vault file…
         </MenuItem>
         <MenuItem icon={<Plus />} onSelect={() => actions.showOpenVault("new")}>
@@ -164,7 +164,7 @@ function VaultSwitcher({ current }: { current: VaultSummary }) {
         <MenuItem icon={<Settings2 />} disabled={current.state !== "unlocked"} onSelect={() => actions.openVaultSettings(current.id)}>
           Vault Settings
         </MenuItem>
-        <MenuItem icon={<Lock />} shortcut="Ctrl L" onSelect={() => void api.lockAll().catch(showError)}>
+        <MenuItem icon={<Lock />} shortcut="lockAll" onSelect={() => void api.lockAll().catch(showError)}>
           Lock all Vaults
         </MenuItem>
       </MenuContent>
@@ -176,7 +176,7 @@ function OpenVaultNav({ vault }: { vault: VaultSummary }) {
   const groups = useGroups(vault.id).data;
   // Every open Vault's Entries: a tag or a colour lists them across Vaults, so its count does too
   // (before, a tag counted only this Vault's, and its list showed more).
-  const entries = useEntries({ scope: { kind: "allVaults" }, search: "", sort: "title" }).data;
+  const entries = useEntries({ scope: { kind: "allVaults" }, search: "", sort: "title", reversed: false }).data;
   const bin = groups ? findGroup(groups, (group) => group.isRecycleBin) : null;
   const allCount = groups ? groups.totalEntries - (bin?.totalEntries ?? 0) : null;
   const tagCounts = useMemo(() => countTags(entries ?? [], vault.id), [entries, vault.id]);
@@ -674,17 +674,17 @@ function SideFoot() {
         <Plus /> Open / New
       </button>
       <span className="spacer" />
-      <Tooltip content="Commands" shortcut="Ctrl K">
+      <Tooltip content="Commands" shortcut="palette">
         <button type="button" className="btn ghost sm icon" aria-label="Commands" onClick={actions.togglePalette}>
           <CircleHelp />
         </button>
       </Tooltip>
-      <Tooltip content="Settings" shortcut="Ctrl ,">
+      <Tooltip content="Settings" shortcut="settings">
         <button type="button" className="btn ghost sm icon" aria-label="Settings" onClick={() => actions.openSettings()}>
           <Settings />
         </button>
       </Tooltip>
-      <Tooltip content="Lock all Vaults" shortcut="Ctrl L">
+      <Tooltip content="Lock all Vaults" shortcut="lockAll">
         <button type="button" className="btn ghost sm icon" aria-label="Lock all Vaults" onClick={() => void api.lockAll().catch(showError)}>
           <Lock />
         </button>

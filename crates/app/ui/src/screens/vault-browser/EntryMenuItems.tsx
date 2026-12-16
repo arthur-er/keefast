@@ -11,7 +11,6 @@ import {
   ColorDot, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, MenuItem,
   MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger,
 } from "@/kit";
-import { SHORTCUTS } from "@/lib/shortcuts";
 import { COLOR_NAMES, COLORS } from "@/shell/Sidebar";
 import { useShell } from "@/shell/state";
 import { useView } from "@/shell/view";
@@ -79,10 +78,10 @@ export function EntryManageItems({
   const key = { vault: entry.vault, entry: entry.id };
   return (
     <>
-      <Item icon={<Pencil />} shortcut={SHORTCUTS.edit[0]} onSelect={onEdit}>
+      <Item icon={<Pencil />} shortcut="edit" onSelect={onEdit}>
         Edit
       </Item>
-      <Item icon={<History />} shortcut={SHORTCUTS.history[0]} onSelect={onHistory}>
+      <Item icon={<History />} shortcut="history" onSelect={onHistory}>
         Show History
       </Item>
       <Separator />
@@ -96,7 +95,7 @@ export function EntryManageItems({
       </Item>
       <Item
         icon={<CopyPlus />}
-        shortcut={SHORTCUTS.duplicateEntry[0]}
+        shortcut="duplicateEntry"
         disabled={entry.inRecycleBin}
         onSelect={() => duplicateEntry(entry.vault, entry.id, actions, scope, client)}
       >

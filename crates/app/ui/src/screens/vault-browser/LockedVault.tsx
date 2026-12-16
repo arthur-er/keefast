@@ -113,7 +113,7 @@ export function LockedVault({ vault }: { vault: VaultSummary }) {
           )}
         </Button>
         <span className="hint text-center">
-          {busy ? "Deriving the key. This can take a few seconds." : <><Kbd combo="Ctrl L" /> locks every Vault again</>}
+          {busy ? "Deriving the key. This can take a few seconds." : <><Kbd combo="lockAll" /> locks every Vault again</>}
         </span>
       </form>
     </div>
