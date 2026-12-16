@@ -1,5 +1,5 @@
-//! `keefast-native-host`: Chromium starts it for the browser extension, with the extension's
-//! origin as its argument, and talks to it over stdio.
+//! `keefast-native-host`: the browser starts it for the Companion extension, with the
+//! extension's origin (Chromium) or ID (Firefox) among its arguments, and talks to it over stdio.
 
 use std::io;
 use std::process::ExitCode;
