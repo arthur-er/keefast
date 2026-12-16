@@ -9,7 +9,9 @@ open.
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
    the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token. To keep
    a Group out of every pairing's reach whatever its scope says, right-click it in the sidebar
-   and tick **Hidden from Agents**; for one Entry, use the switch in its Agents section.
+   and tick **Hidden from Agents**; for one Entry, use the switch in its Agents section. Both
+   show once the Vault has an Agent group or a pairing, and an Entry's only once it is saved:
+   until it is marked, a new Entry in a pairing's scope is reachable like any other.
 2. Add keefast to the Agent as an MCP server that runs `keefast-agent mcp` with the token:
 
    ```sh

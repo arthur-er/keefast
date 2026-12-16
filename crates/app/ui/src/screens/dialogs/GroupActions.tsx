@@ -9,7 +9,7 @@ import { api, errorMessage } from "@/api";
 import type { GroupNode } from "@/bindings";
 import { useAgentSettings, useWorkspace } from "@/api/queries";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, toast } from "@/kit";
-import { groupHiddenFromAgents } from "@/screens/settings/hidden";
+import { groupHiddenFromAgents, showsGroupHiddenItem } from "@/screens/settings/hidden";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
 import { useShell } from "@/shell/state";
@@ -38,11 +38,12 @@ export function GroupContextMenu({ vault, group, children }: { vault: number; gr
   );
 }
 
-/** Marks the Group Hidden from Agents, or clears the mark. A Group below one marked is hidden
- * whatever its own mark says, so its item shows ticked and can't be changed there. */
-function HiddenFromAgentsItem({ vault, group }: { vault: number; group: string }) {
+/** Marks the Group Hidden from Agents, or clears the mark. Offered only where Agents are in use,
+ * or on a Group hidden already. A Group below one marked is hidden whatever its own mark says, so
+ * its item shows ticked and can't be changed there. */
+export function HiddenFromAgentsItem({ vault, group }: { vault: number; group: string }) {
   const settings = useAgentSettings(vault).data;
-  if (!settings) return null;
+  if (!settings || !showsGroupHiddenItem(settings, group)) return null;
   const hidden = groupHiddenFromAgents(settings, group);
   const set = (on: boolean) =>
     void api.setGroupHiddenFromAgents(vault, group, on).catch((error) => toast(errorMessage(error), { icon: "error" }));

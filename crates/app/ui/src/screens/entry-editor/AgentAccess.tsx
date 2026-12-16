@@ -13,15 +13,19 @@ import { Bot, Globe, Plus, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/api";
+import { useAgentSettings } from "@/api/queries";
 import type { AgentDecisionView, AgentUseKind, EntryDetail, EntryAgentAccess } from "@/bindings";
 import { Badge, Button, Input, Select, Switch, toast } from "@/kit";
+
+import { agentsInUse } from "@/screens/settings/hidden";
 
 import { HiddenFromAgentsRow, HiddenFromAgentsSection, isHiddenFromAgents, useEntryHiddenFromAgents } from "./HiddenFromAgents";
 
 export const entryAgentAccessKey = (entry: EntryDetail) => ["entryAgentAccess", entry.vault, entry.id] as const;
 
-/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown only for an Entry
- * some Agent pairing can use, or that has decisions left. */
+/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown for an Entry some
+ * Agent pairing can use, or that has decisions left; otherwise, where Agents are in use in its
+ * Vault, only its Hidden from Agents mark. */
 export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
   const access = useQuery({
     queryKey: entry ? entryAgentAccessKey(entry) : ["entryAgentAccess", "new"],
@@ -29,10 +33,14 @@ export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
     enabled: entry !== null,
   });
   const hidden = useEntryHiddenFromAgents(entry);
+  const settings = useAgentSettings(entry?.vault);
   if (!entry || !access.data) return null;
   if (isHiddenFromAgents(hidden.data)) return <HiddenFromAgentsSection entry={entry} />;
   const { pairings, decisions, allowedHosts, agentsMayReveal } = access.data;
-  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) return null;
+  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) {
+    // No pairing reaches it, but one may later: where Agents are in use, it can be marked now.
+    return settings.data && agentsInUse(settings.data) ? <HiddenFromAgentsSection entry={entry} /> : null;
+  }
   return <AgentAccessSection entry={entry} access={access.data} />;
 }
 

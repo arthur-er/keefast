@@ -27,3 +27,18 @@ export function groupHiddenFromAgents(
   if (settings.hiddenGroups.includes(group)) return "marked";
   return hiddenGroups(settings).has(group) ? "byGroup" : "no";
 }
+
+/** Whether Agents are in use in the Vault: it has an Agent group, an Agent pairing or a Gateway
+ * pairing. Only then does the app offer the Hidden from Agents mark. */
+export function agentsInUse(settings: Pick<AgentSettingsView, "agentGroup" | "pairings" | "gateways">): boolean {
+  return settings.agentGroup !== null || settings.pairings.length > 0 || settings.gateways.length > 0;
+}
+
+/** Whether a Group's right-click menu offers Hidden from Agents: where Agents are in use, and on
+ * a Group hidden already wherever, so the mark can be cleared. */
+export function showsGroupHiddenItem(
+  settings: Pick<AgentSettingsView, "agentGroup" | "pairings" | "gateways" | "groups" | "hiddenGroups">,
+  group: GroupId,
+): boolean {
+  return agentsInUse(settings) || groupHiddenFromAgents(settings, group) !== "no";
+}

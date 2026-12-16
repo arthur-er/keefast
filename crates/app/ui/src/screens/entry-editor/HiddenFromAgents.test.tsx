@@ -9,6 +9,10 @@ const vault = vi.hoisted(() => ({
   pairings: [] as { id: string; name: string; group: string; scope: string[]; canCreate: boolean }[],
   marked: false,
   byGroup: false,
+  // The Vault's Agent settings: whether Agents are in use in it at all.
+  agentGroup: null as string | null,
+  agentPairings: [] as { id: string; name: string; group: string; scope: string[]; canCreate: boolean }[],
+  gateways: [] as { id: string; name: string; group: string; scope: string[]; canCreate: boolean }[],
 }));
 
 vi.mock("@/api", () => ({
@@ -20,6 +24,14 @@ vi.mock("@/api", () => ({
       decisions: [],
       allowedHosts: [],
       agentsMayReveal: false,
+    })),
+    getAgentSettings: vi.fn(async () => ({
+      agentGroup: vault.agentGroup,
+      agentGroupName: vault.agentGroup,
+      groups: [],
+      pairings: vault.agentPairings,
+      gateways: vault.gateways,
+      hiddenGroups: [],
     })),
     getEntryHiddenFromAgents: vi.fn(async () => ({ marked: vault.marked, byGroup: vault.byGroup })),
     setEntryHiddenFromAgents: vi.fn(async (_vault: number, _entry: string, hidden: boolean) => {
@@ -35,17 +47,22 @@ const { api } = await import("@/api");
 const entry = { vault: 1, id: "e1", title: "Bank login" } as EntryDetail;
 
 function show() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <AgentAccess entry={entry} />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 beforeEach(() => {
   vault.pairings = [{ id: "p1", name: "claude", group: "claude", scope: ["root"], canCreate: false }];
   vault.marked = false;
   vault.byGroup = false;
+  vault.agentGroup = "agents";
+  vault.agentPairings = vault.pairings;
+  vault.gateways = [];
 });
 
 afterEach(() => {
@@ -91,10 +108,33 @@ describe("Hidden from Agents in the Entry editor's Agents section", () => {
     expect(screen.getByText(/Its Group is Hidden from Agents/)).toBeTruthy();
   });
 
-  it("shows nothing for an Entry no pairing reaches and nobody hid", async () => {
+  it("shows the mark on an Entry no pairing reaches, in a Vault where Agents are in use", async () => {
     vault.pairings = [];
-    show();
-    await waitFor(() => expect(api.getEntryHiddenFromAgents).toHaveBeenCalled());
+    for (const inUse of [
+      { agentGroup: "agents", agentPairings: [], gateways: [] },
+      { agentGroup: null, agentPairings: [{ id: "p1", name: "claude", group: "claude", scope: [], canCreate: false }], gateways: [] },
+      { agentGroup: null, agentPairings: [], gateways: [{ id: "g1", name: "agentes", group: "agentes", scope: [], canCreate: false }] },
+    ]) {
+      Object.assign(vault, inUse);
+      show();
+
+      const mark = await screen.findByRole("switch", { name: "Hidden from Agents" });
+
+      expect(mark.getAttribute("aria-checked")).toBe("false");
+      expect(screen.getByText("Agents")).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("shows nothing in a Vault with no Agent group and no pairing", async () => {
+    vault.pairings = [];
+    vault.agentGroup = null;
+    vault.agentPairings = [];
+    const client = show();
+    // Everything the section is decided from has come back.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(client.getQueryData(["agentSettings", 1])).toBeDefined();
     expect(screen.queryByText("Agents")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Hidden from Agents" })).toBeNull();
   });
 });

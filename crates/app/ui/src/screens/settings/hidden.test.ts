@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { groupHiddenFromAgents, hiddenGroups } from "./hidden";
+import { agentsInUse, groupHiddenFromAgents, hiddenGroups, showsGroupHiddenItem } from "./hidden";
 
 const groups = [
   { id: "root", name: "Vault", path: "", depth: 0 },
@@ -26,5 +26,25 @@ describe("Groups Hidden from Agents", () => {
 
   it("are none when nothing is marked", () => {
     expect(hiddenGroups({ groups, hiddenGroups: [] }).size).toBe(0);
+  });
+});
+
+describe("where the Hidden from Agents mark shows", () => {
+  const none = { agentGroup: null, pairings: [], gateways: [], groups, hiddenGroups: [] };
+  const pairing = { id: "p1", name: "claude", group: "claude", scope: [], canCreate: false };
+
+  it("is every Vault where Agents are in use: one with an Agent group, an Agent pairing or a Gateway pairing", () => {
+    expect(agentsInUse({ ...none, agentGroup: "agents" })).toBe(true);
+    expect(agentsInUse({ ...none, pairings: [pairing] })).toBe(true);
+    expect(agentsInUse({ ...none, gateways: [pairing] })).toBe(true);
+    expect(agentsInUse(none)).toBe(false);
+  });
+
+  it("puts a Group's menu item on every Group where Agents are in use, and on one hidden anywhere, so it can be cleared", () => {
+    expect(showsGroupHiddenItem({ ...none, agentGroup: "agents" }, "npm")).toBe(true);
+    expect(showsGroupHiddenItem(none, "npm")).toBe(false);
+    expect(showsGroupHiddenItem({ ...none, hiddenGroups: ["github"] }, "github")).toBe(true);
+    expect(showsGroupHiddenItem({ ...none, hiddenGroups: ["github"] }, "ci")).toBe(true);
+    expect(showsGroupHiddenItem({ ...none, hiddenGroups: ["github"] }, "npm")).toBe(false);
   });
 });
