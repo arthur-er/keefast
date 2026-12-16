@@ -25,7 +25,7 @@ use crate::events::{
 };
 use crate::in_app_agents;
 use crate::updates::UpdateState;
-use crate::window_state::{self, WindowTracker};
+use crate::window_state::{self, Raised, WindowTracker};
 use crate::{background, browser, icon_protocol, tray, updates};
 
 /// The label of keefast's one window, as `tauri.conf.json` names it.
@@ -198,8 +198,11 @@ impl Notifier for TauriNotifier {
         }
     }
 
+    /// For a request the user didn't see coming, the OS is asked for their attention too.
     fn bring_to_front(&self) {
-        show_main_window(&self.0);
+        if let Some(window) = self.0.get_webview_window(MAIN_WINDOW) {
+            window_state::raise(&window, Raised::ForPrompt);
+        }
     }
 
     fn quit(&self) {
@@ -209,12 +212,10 @@ impl Notifier for TauriNotifier {
     }
 }
 
-/// Shows keefast's window, hidden in the Tray or minimized, and focuses it.
+/// Shows keefast's window, hidden in the Tray or minimized, and focuses it, as the user asked.
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        window_state::raise(&window, Raised::ByUser);
     }
 }
 

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use keefast_workspace::{MonitorArea, WindowGeometry, Workspace, place_window};
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, Runtime, UserAttentionType, WebviewWindow,
     Window, WindowEvent,
 };
 
@@ -154,9 +154,123 @@ fn monitor_area(monitor: &tauri::Monitor) -> MonitorArea {
     }
 }
 
+/// What raising the window takes, so [`raise`] is tested without a window.
+pub trait Raise {
+    fn is_focused(&self) -> bool;
+    fn unminimize(&self);
+    fn show(&self);
+    fn set_focus(&self);
+    fn request_attention(&self);
+}
+
+impl<R: Runtime> Raise for WebviewWindow<R> {
+    fn is_focused(&self) -> bool {
+        WebviewWindow::is_focused(self).unwrap_or(false)
+    }
+
+    fn unminimize(&self) {
+        let _ = WebviewWindow::unminimize(self);
+    }
+
+    fn show(&self) {
+        let _ = WebviewWindow::show(self);
+    }
+
+    fn set_focus(&self) {
+        let _ = WebviewWindow::set_focus(self);
+    }
+
+    fn request_attention(&self) {
+        let _ = self.request_user_attention(Some(UserAttentionType::Informational));
+    }
+}
+
+/// Whether the window is raised for the user or for a prompt they didn't ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Raised {
+    /// The user asked for the window: the Tray, a second launch.
+    ByUser,
+    /// Something waits for the user's answer, asked while they were elsewhere: a browser's
+    /// request, an Agent's prompt, unsaved changes when quitting.
+    ForPrompt,
+}
+
+/// Shows the window, out of the Tray or the taskbar, and focuses it. For a prompt, it also asks
+/// the OS for the user's attention (a flashing taskbar button, an urgent window), as focus
+/// stealing prevention (Wayland, Windows) may keep it from coming to the front, which would leave
+/// the prompt waiting where nobody sees it. The request carries nothing but keefast's window.
+pub fn raise(window: &impl Raise, raised: Raised) {
+    let had_focus = window.is_focused();
+    window.unminimize();
+    window.show();
+    window.set_focus();
+    if raised == Raised::ForPrompt && !had_focus {
+        window.request_attention();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    #[derive(Default)]
+    struct FakeWindow {
+        focused: bool,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Raise for FakeWindow {
+        fn is_focused(&self) -> bool {
+            self.focused
+        }
+        fn unminimize(&self) {
+            self.calls.borrow_mut().push("unminimize");
+        }
+        fn show(&self) {
+            self.calls.borrow_mut().push("show");
+        }
+        fn set_focus(&self) {
+            self.calls.borrow_mut().push("focus");
+        }
+        fn request_attention(&self) {
+            self.calls.borrow_mut().push("attention");
+        }
+    }
+
+    #[test]
+    fn a_prompt_asks_the_os_for_the_users_attention_as_well_as_the_focus() {
+        let window = FakeWindow::default();
+
+        raise(&window, Raised::ForPrompt);
+
+        assert_eq!(
+            *window.calls.borrow(),
+            ["unminimize", "show", "focus", "attention"]
+        );
+    }
+
+    #[test]
+    fn showing_the_window_the_user_asked_for_asks_for_no_attention() {
+        let window = FakeWindow::default();
+
+        raise(&window, Raised::ByUser);
+
+        assert_eq!(*window.calls.borrow(), ["unminimize", "show", "focus"]);
+    }
+
+    #[test]
+    fn a_prompt_in_the_window_the_user_is_in_asks_for_no_attention() {
+        let window = FakeWindow {
+            focused: true,
+            ..FakeWindow::default()
+        };
+
+        raise(&window, Raised::ForPrompt);
+
+        assert!(!window.calls.borrow().contains(&"attention"));
+    }
 
     #[test]
     fn the_tracker_keeps_the_size_to_go_back_to_while_maximized() {
