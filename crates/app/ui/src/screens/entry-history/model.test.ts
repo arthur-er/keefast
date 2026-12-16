@@ -139,9 +139,12 @@ describe("copying and deleting", () => {
   });
 
   it("delete the versions older than the one picked, and none past the oldest", () => {
-    expect(olderVersions(versions, 0)).toEqual([3, 2, 1, 0]);
-    expect(olderVersions(versions, 2)).toEqual([1, 0]);
-    expect(olderVersions(versions, 4)).toEqual([]);
+    const indexes = (selected: number) => olderVersions(versions, selected).map((version) => version.index);
+    expect(indexes(0)).toEqual([3, 2, 1, 0]);
+    expect(indexes(2)).toEqual([1, 0]);
+    expect(indexes(4)).toEqual([]);
+    // Each goes with when it was saved, so the backend deletes the version shown and no other.
+    expect(olderVersions(versions, 3)).toEqual([{ index: 0, modified: versions[4]!.modified }]);
   });
 });
 

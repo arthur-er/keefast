@@ -233,7 +233,7 @@ fn totp_uri(workspace: &Workspace, vault: VaultId, entry: &EntryId) -> ApiResult
 pub async fn show_totp_qr(core: Core<'_>, vault: VaultId, entry: EntryId) -> ApiResult<TotpQrView> {
     core.read(|workspace| {
         let uri = totp_uri(workspace, vault, &entry)?;
-        Ok(totp_qr(uri.expose_secret()).into())
+        Ok(totp_qr(uri.expose_secret())?.into())
     })
 }
 
@@ -411,7 +411,7 @@ mod tests {
         let qr: TotpQrView = core
             .read(|workspace| {
                 let uri = totp_uri(workspace, vault, &entry)?;
-                ApiResult::Ok(totp_qr(uri.expose_secret()).into())
+                ApiResult::Ok(totp_qr(uri.expose_secret())?.into())
             })
             .unwrap();
 
@@ -428,7 +428,7 @@ mod tests {
             uri.expose_secret()
         );
         // Drawn and read back, it is the same URI.
-        let modules = totp_qr(uri.expose_secret());
+        let modules = totp_qr(uri.expose_secret()).unwrap();
         let png = png(&modules);
         assert_eq!(
             read_totp_qr(&png).unwrap().expose_secret(),
@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn a_pasted_picture_of_a_qr_code_gives_the_uri_in_it() {
         let uri = "otpauth://totp/Example:ada?secret=JBSWY3DPEHPK3PXP&issuer=Example";
-        let png = png(&totp_qr(uri));
+        let png = png(&totp_qr(uri).unwrap());
 
         let read = block_on(read_totp_qr_picture(BASE64.encode(&png))).unwrap();
 

@@ -37,14 +37,14 @@ fn encode(image: DynamicImage, format: ImageFormat) -> Vec<u8> {
 #[test]
 fn a_screenshot_of_a_sites_qr_code_gives_its_otpauth_uri() {
     for format in [ImageFormat::Png, ImageFormat::Jpeg] {
-        let read = read_totp_qr(&picture(&totp_qr(URI), 5, format)).unwrap();
+        let read = read_totp_qr(&picture(&totp_qr(URI).unwrap(), 5, format)).unwrap();
         assert_eq!(read.expose_secret(), URI, "{format:?}");
     }
 }
 
 #[test]
 fn a_qr_code_on_a_transparent_background_is_read_as_on_white() {
-    let modules = totp_qr(URI);
+    let modules = totp_qr(URI).unwrap();
     let scale = 4;
     let margin = 4 * scale;
     let side = modules.size * scale + 2 * margin;
@@ -72,7 +72,11 @@ fn a_picture_without_a_qr_code_says_so() {
 
 #[test]
 fn a_qr_code_that_isnt_a_totp_is_refused() {
-    let link = picture(&totp_qr("https://example.com/welcome"), 4, ImageFormat::Png);
+    let link = picture(
+        &totp_qr("https://example.com/welcome").unwrap(),
+        4,
+        ImageFormat::Png,
+    );
 
     assert_eq!(read_totp_qr(&link).unwrap_err(), TotpQrError::NotTotp);
 }
@@ -80,7 +84,7 @@ fn a_qr_code_that_isnt_a_totp_is_refused() {
 #[test]
 fn an_authenticators_export_of_several_accounts_is_refused_saying_why() {
     let export = picture(
-        &totp_qr("otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGA"),
+        &totp_qr("otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGA").unwrap(),
         4,
         ImageFormat::Png,
     );
@@ -115,7 +119,7 @@ fn a_picture_too_large_to_be_a_screenshot_is_refused_before_it_is_decoded() {
 
 #[test]
 fn the_qr_code_drawn_for_a_totp_is_square_and_holds_its_uri() {
-    let modules = totp_qr(URI);
+    let modules = totp_qr(URI).unwrap();
 
     assert_eq!(modules.dark.len(), (modules.size * modules.size) as usize);
     // The finder pattern's corner is dark, the module after its ring light.
@@ -137,4 +141,13 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[test]
+fn a_uri_too_long_for_a_qr_code_is_refused_not_drawn() {
+    // An Entry's title is in its TOTP URI, twice, as long as the user made it.
+    let title = "a".repeat(1500);
+    let uri = format!("otpauth://totp/{title}:ada?secret=JBSWY3DPEHPK3PXP&issuer={title}");
+
+    assert_eq!(totp_qr(&uri).unwrap_err(), TotpQrError::TooLongToDraw);
 }

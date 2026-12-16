@@ -6,7 +6,7 @@
 // `protectedChangedFrom…`), so comparing never reveals anything; the values are revealed only
 // when the user asks to see them.
 
-import type { Color, CopyTarget, CustomFieldView, EntryDetail, EntryVersion, IconView, TotpState, VersionField } from "@/bindings";
+import type { Color, CopyTarget, CustomFieldView, EntryDetail, EntryVersion, IconView, TotpState, VersionField, VersionRef } from "@/bindings";
 
 /** A version: `"current"` for the Entry as it is now, else its index in the history. */
 export type VersionKey = "current" | number;
@@ -273,8 +273,13 @@ export function baseOf(versions: readonly Version[], selected: number, against: 
 
 /** The history indexes of the versions older than the one at `selected`: what "Delete older
  * versions" deletes. */
-export function olderVersions(versions: readonly Version[], selected: number): number[] {
-  return versions.slice(selected + 1).flatMap((version) => (version.saved ? [version.saved.index] : []));
+export function olderVersions(versions: readonly Version[], selected: number): VersionRef[] {
+  return versions.slice(selected + 1).flatMap((version) => (version.saved ? [versionRef(version.saved.index, version)] : []));
+}
+
+/** A saved version as the user was shown it, for the backend to delete that one and no other. */
+export function versionRef(index: number, version: Version): VersionRef {
+  return { index, modified: version.modified };
 }
 
 /** Where to copy a row's value from, in the version shown: a field of the current Entry (copied

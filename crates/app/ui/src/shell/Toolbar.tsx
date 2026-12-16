@@ -19,7 +19,7 @@ import { COLOR_NAMES, dotClass, groupPath } from "./Sidebar";
 import { smartListName } from "./smartLists";
 import { useShell } from "./state";
 import { showView, useShowScope, useView } from "./view";
-import { toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
+import { syncDetails, toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
 
 export function Toolbar() {
   const { actions } = useShell();
@@ -125,9 +125,7 @@ function StatusButton() {
   const status = toolbarStatus(vaults, shown);
   const open = vaults.filter((vault) => vault.state !== "locked");
   const anyDropbox = open.some((vault) => vault.location.provider === "dropbox");
-  // The Vault shown tells its Sync status; with none shown (All Entries, a tag, a colour), each
-  // open Dropbox Vault does.
-  const synced = shown?.state === "unlocked" && shown.syncStatus ? [shown] : shown ? [] : open.filter((vault) => vault.state === "unlocked" && vault.syncStatus);
+  const synced = syncDetails(vaults, shown);
   const syncing = open.some((vault) => vault.syncStatus === "syncing");
   const checkable = shown?.state === "unlocked" ? shown : null;
   useAppCommand({

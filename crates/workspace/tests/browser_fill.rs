@@ -1205,6 +1205,19 @@ fn a_renamed_pairing_keeps_finding_logins_under_its_new_name() {
 }
 
 #[test]
+fn an_access_request_names_a_renamed_pairing_as_the_user_renamed_it() {
+    let (mut browser, vault) = Browser::paired(storage());
+    browser
+        .workspace
+        .rename_pairing(vault, "Home", "Living room")
+        .unwrap();
+
+    let pending = browser.ask(&browser.get_logins(EXAMPLE));
+
+    assert_eq!(pending.pairings, ["Living room"]);
+}
+
+#[test]
 fn an_entry_hidden_from_browsers_is_no_longer_offered_and_can_be_offered_again() {
     let (mut browser, vault) = Browser::paired(storage());
     browser.set_policy(vault, DefaultAccessPolicy::AlwaysAllow);

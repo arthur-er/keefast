@@ -332,7 +332,7 @@ function EditorForm({
         if (stagedFiles.length > 0) {
           const ids = stagedFiles.map((file) => file.id);
           setStagedFiles([]);
-          await api.attachStaged(target!.vault, id, ids).catch((error) => toast(errorMessage(error), { icon: "error" }));
+          await api.attachStaged(target!.vault, id, ids).catch((error) => toast(`The Entry was created without its attachments. ${errorMessage(error)}`, { icon: "error", duration: 8000 }));
         }
         // The list has it before it's selected: a list without it would select its first Entry.
         await client.refetchQueries({ queryKey: ["entries"], type: "active" });

@@ -24,7 +24,7 @@ import { MergeNotice } from "@/shell/Toolbar";
 import { sameScope, useView } from "@/shell/view";
 
 import {
-  allVersions, baseOf, bucket, changedCount, compare, copySource, longTime, olderVersions, relativeTime, type Row, type SecretRef,
+  allVersions, baseOf, bucket, changedCount, compare, copySource, longTime, olderVersions, relativeTime, type Row, type SecretRef, versionRef,
   shortTime, summarize, type Value, type Version,
 } from "./model";
 import { takeRequestedVersion } from "./open";
@@ -194,7 +194,7 @@ function Versions({ entry, history }: { entry: EntryDetail; history: EntryVersio
   // Deleting a version is for good, once the Vault is saved: confirmed, Cancel first.
   const older = olderVersions(versions, selected);
   const deleteVersions = (which: "this" | "older") => {
-    const indexes = which === "this" ? (version.saved ? [version.saved.index] : []) : older;
+    const indexes = which === "this" ? (version.saved ? [versionRef(version.saved.index, version)] : []) : older;
     if (indexes.length === 0) return;
     const many = `${indexes.length} older version${indexes.length === 1 ? "" : "s"}`;
     actions.confirm({

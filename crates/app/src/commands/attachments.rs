@@ -157,6 +157,15 @@ impl StagedAttachments {
             .collect()
     }
 
+    /// Forgets every staged file.
+    pub fn clear(&self) {
+        self.staged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .files
+            .clear();
+    }
+
     /// Takes the staged files `ids`, in that order; those already taken or discarded are skipped.
     fn take(&self, ids: &[u32]) -> Vec<Attachment> {
         let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
@@ -441,6 +450,19 @@ mod tests {
         .unwrap();
 
         assert_eq!(names(&core, vault, &entry), ["keep.txt"]);
+    }
+
+    #[test]
+    fn staged_files_forgotten_are_no_longer_there_to_attach() {
+        let staging = StagedAttachments::default();
+        let staged = staging.stage(vec![Attachment::new(
+            "recovery-codes.txt".to_owned(),
+            b"codes".to_vec(),
+        )]);
+
+        staging.clear();
+
+        assert!(staging.take(&[staged[0].id]).is_empty());
     }
 
     #[test]

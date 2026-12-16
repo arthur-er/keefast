@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { VaultSummary } from "@/bindings";
 
-import { storageLine, toolbarStatus, vaultStatus } from "./vaultStatus";
+import { storageLine, syncDetails, toolbarStatus, vaultStatus } from "./vaultStatus";
 
 function vault(changes: Partial<VaultSummary> = {}): VaultSummary {
   return {
@@ -44,3 +44,25 @@ describe("toolbarStatus", () => {
     expect(toolbarStatus([vault()], vault({ state: "locked" })).text).toBe("All changes saved");
   });
 });
+
+describe("the Sync status the Toolbar tells in full", () => {
+  const local = vault();
+  const work = vault({ id: 1, name: "Work", syncStatus: "synced" });
+  const shared = vault({ id: 2, name: "Shared", syncStatus: "offline", trouble: { reason: "Dropbox no longer lets keefast in.", reconnect: true } });
+
+  it("is the Vault shown's, or every Dropbox Vault's with none shown", () => {
+    expect(syncDetails([local, work], work)).toEqual([work]);
+    expect(syncDetails([local, work], local)).toEqual([]);
+    expect(syncDetails([local, work, shared], undefined)).toEqual([work, shared]);
+  });
+
+  it("has a Dropbox Vault that failed whichever Vault is shown, to say why and offer Reconnect", () => {
+    expect(syncDetails([local, work, shared], local)).toEqual([shared]);
+    expect(syncDetails([local, work, shared], work)).toEqual([work, shared]);
+  });
+
+  it("leaves a locked Vault out", () => {
+    expect(syncDetails([{ ...shared, state: "locked" }], undefined)).toEqual([]);
+  });
+});
+

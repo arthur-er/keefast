@@ -238,6 +238,7 @@ impl Notifier for TauriNotifier {
         // Every change of the Workspace or of the Agent hosts' prompts comes with this one.
         if is_change {
             tray::refresh_later(app);
+            forget_staged_once_locked(app);
         }
     }
 
@@ -253,6 +254,24 @@ impl Notifier for TauriNotifier {
         window_state::save(&self.0);
         self.0.exit(0);
     }
+}
+
+/// Forgets the files staged for a New Entry once no Vault is unlocked. The editor that staged
+/// them discards them as it closes, which a lock makes it do; this holds when it didn't.
+fn forget_staged_once_locked(app: &AppHandle) {
+    let handle = app.clone();
+    // Later, as the Tray's refresh is: this may be called with the Workspace in use.
+    let _ = app.run_on_main_thread(move || {
+        let (Some(core), Some(staged)) = (
+            handle.try_state::<Arc<AppCore>>(),
+            handle.try_state::<StagedAttachments>(),
+        ) else {
+            return;
+        };
+        if core.read(|workspace| workspace.vaults().next().is_none()) {
+            staged.clear();
+        }
+    });
 }
 
 /// Shows keefast's window, hidden in the Tray or minimized, and focuses it, as the user asked.

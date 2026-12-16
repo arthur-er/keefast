@@ -30,6 +30,10 @@ pub enum TotpQrError {
     Migration,
     #[error("That QR code isn't a TOTP code: it doesn't hold an otpauth:// URI.")]
     NotTotp,
+    #[error(
+        "This TOTP's URI is too long for a QR code. Shorten the Entry's title or username, or copy the URI instead."
+    )]
+    TooLongToDraw,
 }
 
 /// The `otpauth://` URI held by the first TOTP QR code in a picture (PNG, JPEG, GIF, BMP or
@@ -90,17 +94,19 @@ impl QrModules {
     }
 }
 
-/// `uri` drawn as a QR code, at medium error correction as authenticator apps' own codes are.
-pub fn totp_qr(uri: &str) -> QrModules {
-    // An otpauth:// URI is far below a QR code's capacity, even at the highest correction.
-    let code = QrCode::encode_text(uri, QrCodeEcc::Medium).expect("a TOTP URI fits a QR code");
+/// `uri` drawn as a QR code, at medium error correction as authenticator apps' own codes are. A
+/// URI past a QR code's capacity is refused: the Entry's title and username are in it, as long as
+/// the user made them.
+pub fn totp_qr(uri: &str) -> Result<QrModules, TotpQrError> {
+    let code =
+        QrCode::encode_text(uri, QrCodeEcc::Medium).map_err(|_| TotpQrError::TooLongToDraw)?;
     let size = code.size();
     let dark = (0..size)
         .flat_map(|y| (0..size).map(move |x| (x, y)))
         .map(|(x, y)| code.get_module(x, y))
         .collect();
-    QrModules {
+    Ok(QrModules {
         size: size as u32,
         dark,
-    }
+    })
 }

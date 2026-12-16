@@ -1160,16 +1160,23 @@ impl Workspace {
             })
     }
 
-    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, as
-    /// the user named it when pairing.
+    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, by
+    /// the name the user knows it by.
     fn pairing_names(&self, keys: &[(String, String)]) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for (name, key) in keys {
-            let paired = self
-                .readable_vaults()
-                .any(|open| open.vault.is_paired_with(name, key));
-            if paired && !names.contains(name) {
-                names.push(name.clone());
+            // The name the user renamed it to, where they did: the first open Vault's.
+            let shown = self.readable_vaults().find_map(|open| {
+                open.vault
+                    .pairings()
+                    .into_iter()
+                    .find(|pairing| &pairing.name == name && &pairing.key == key)
+                    .map(|pairing| pairing.shown_name().to_owned())
+            });
+            if let Some(shown) = shown
+                && !names.contains(&shown)
+            {
+                names.push(shown);
             }
         }
         names

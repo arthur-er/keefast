@@ -16,7 +16,7 @@ use super::clipboard::{Copied, copy};
 use super::entries::{CustomFieldView, custom_field_views, find};
 use crate::core::AppCore;
 use crate::dto::{Color, EntryId, IconView, VaultId, icon_view, seconds, title_of};
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, ErrorKind};
 
 /// Whether a version has TOTP set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -292,20 +292,59 @@ pub async fn save_version_attachment(
     save_as(&app, attachment).await
 }
 
-/// Deletes versions from the Entry's history for good, by their indexes, oldest first. The
-/// Entry itself stays as it is; attachments only they had go from the Vault file.
+/// A version of an Entry's history as the user saw it when they chose it: its index, oldest
+/// first, and when it was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRef {
+    pub index: u32,
+    /// In seconds since 1970, UTC, as `EntryVersion::modified` gave it.
+    pub modified: Option<f64>,
+}
+
+/// Deletes versions from the Entry's history for good. The Entry itself stays as it is;
+/// attachments only they had go from the Vault file. Refused, deleting nothing, when the history
+/// no longer has those versions at those indexes.
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_entry_versions(
     core: Core<'_>,
     vault: VaultId,
     entry: EntryId,
-    versions: Vec<u32>,
+    versions: Vec<VersionRef>,
 ) -> ApiResult<()> {
-    let (vault, entry) = core
-        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
-    let versions: Vec<usize> = versions.into_iter().map(|v| v as usize).collect();
-    core.edit(|workspace| workspace.delete_entry_versions(vault, entry, &versions))
+    delete_versions(&core, vault, &entry, &versions)
+}
+
+fn delete_versions(
+    core: &Arc<AppCore>,
+    vault: VaultId,
+    entry: &EntryId,
+    versions: &[VersionRef],
+) -> ApiResult<()> {
+    core.edit(|workspace| {
+        // The history can move while the user is asked to confirm: a Merge adds the versions
+        // another copy of the Vault file has, each where its time puts it. Deleting is for good,
+        // so only the versions the user was shown are deleted.
+        let (open, found) = find(workspace, vault, entry)?;
+        let history = found.history();
+        let as_shown = versions.iter().all(|version| {
+            history
+                .get(version.index as usize)
+                .is_some_and(|saved| saved.last_modified().map(seconds) == version.modified)
+        });
+        if !as_shown {
+            return Err(ApiError::new(
+                ErrorKind::Conflict,
+                "The Entry's history changed since you chose. Look at it again.",
+            ));
+        }
+        let (vault, entry) = (open.id(), entry.resolve()?);
+        let indexes: Vec<usize> = versions.iter().map(|v| v.index as usize).collect();
+        workspace
+            .delete_entry_versions(vault, entry, &indexes)
+            .map_err(ApiError::from)
+    })
 }
 
 /// Makes an earlier version of the Entry current again. The version it replaces goes to the
@@ -508,6 +547,49 @@ mod tests {
         assert_eq!(history_passwords(&core, vault, &entry), ["pw-2"]);
         let unsaved = core.read(|workspace| workspace.vault(v).unwrap().has_unsaved_changes());
         assert!(unsaved);
+    }
+
+    /// The versions of the Entry's history, as the UI is given them to choose from.
+    fn shown_versions(core: &Arc<AppCore>, vault: VaultId, entry: &EntryId) -> Vec<VersionRef> {
+        core.read(|workspace| {
+            let (_, found) = find(workspace, vault, entry).unwrap();
+            (0u32..)
+                .zip(found.history())
+                .map(|(index, saved)| VersionRef {
+                    index,
+                    modified: saved.last_modified().map(seconds),
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn the_versions_the_user_chose_are_deleted() {
+        let Copying { core, .. } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+        let shown = shown_versions(&core, vault, &entry);
+
+        delete_versions(&core, vault, &entry, &shown[..1]).unwrap();
+
+        assert_eq!(history_passwords(&core, vault, &entry), ["pw-2"]);
+    }
+
+    #[test]
+    fn a_history_that_moved_since_the_user_chose_loses_no_version() {
+        let Copying { core, .. } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+        // The version at this index is no longer the one the user was shown.
+        let moved = VersionRef {
+            index: 0,
+            modified: Some(1.0),
+        };
+
+        let error = delete_versions(&core, vault, &entry, &[moved]).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert_eq!(history_passwords(&core, vault, &entry), ["pw-1", "pw-2"]);
     }
 
     #[test]

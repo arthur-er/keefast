@@ -49,14 +49,14 @@ pub enum BrowserRequestKind {
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardCleared {}
 
-/// A save or sync of a Vault failed; the Vault stays unsaved, and its status says so.
+/// A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
+/// message is keefast's own: what the storage or a server said of the failure stays here.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveFailed {
     pub vault: VaultId,
     pub vault_name: String,
     pub message: String,
-    pub detail: Option<String>,
 }
 
 /// keefast was launched again with a Vault file to open, which `get_launch` now answers with.

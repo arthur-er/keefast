@@ -60,6 +60,7 @@ import type {
   WorkspaceSnapshot,
   UpdateState,
   VersionField,
+  VersionRef,
 } from "@/bindings";
 
 import type { Backend, Commands, EventPayloads, Events } from "../backend";
@@ -1636,9 +1637,13 @@ export function createMockBackend(): Backend & {
       if (name === undefined) throw notFound();
       return `~/Downloads/${name}`;
     }),
-    deleteEntryVersions: command((id, entryId, indexes: number[]) => {
+    deleteEntryVersions: command((id, entryId, versions: VersionRef[]) => {
       const [v, e] = entryOf(id, entryId);
-      if (indexes.some((index) => !e.history[index])) throw new MockError("invalid", "That version is no longer in the Entry's history.");
+      // Only the versions the user was shown: the history may have moved since.
+      if (versions.some((version) => e.history[version.index]?.modified !== version.modified)) {
+        throw new MockError("conflict", "The Entry's history changed since you chose. Look at it again.");
+      }
+      const indexes = versions.map((version) => version.index);
       e.history = e.history.filter((_, index) => !indexes.includes(index));
       edited(v);
       return null;
@@ -2624,7 +2629,6 @@ export function createMockBackend(): Backend & {
           vault: first.id,
           vaultName: first.name,
           message: "The Vault could not be saved.",
-          detail: "could not access the Vault file: Permission denied (os error 13)",
         });
         break;
       case "unlocked-none":

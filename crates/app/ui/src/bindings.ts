@@ -275,10 +275,11 @@ export const commands = {
 	 */
 	saveVersionAttachment: (vault: VaultId, entry: EntryId, version: number, index: number) => typedError<string | null, ApiError>(__TAURI_INVOKE("save_version_attachment", { vault, entry, version, index })),
 	/**
-	 *  Deletes versions from the Entry's history for good, by their indexes, oldest first. The
-	 *  Entry itself stays as it is; attachments only they had go from the Vault file.
+	 *  Deletes versions from the Entry's history for good. The Entry itself stays as it is;
+	 *  attachments only they had go from the Vault file. Refused, deleting nothing, when the history
+	 *  no longer has those versions at those indexes.
 	 */
-	deleteEntryVersions: (vault: VaultId, entry: EntryId, versions: number[]) => typedError<null, ApiError>(__TAURI_INVOKE("delete_entry_versions", { vault, entry, versions })),
+	deleteEntryVersions: (vault: VaultId, entry: EntryId, versions: VersionRef[]) => typedError<null, ApiError>(__TAURI_INVOKE("delete_entry_versions", { vault, entry, versions })),
 	/**
 	 *  The Entry's TOTP code now, or `None` when it has no TOTP or its settings can't be read (the
 	 *  Entry's `totp` says why). Ask again when `remaining` runs out.
@@ -1921,12 +1922,14 @@ export type RememberedAccessView = {
 /**  A pending browser request, by number. Answer the one in the snapshot. */
 export type RequestId = number;
 
-/**  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. */
+/**
+ *  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
+ *  message is keefast's own: what the storage or a server said of the failure stays here.
+ */
 export type SaveFailed = {
 	vault: VaultId,
 	vaultName: string,
 	message: string,
-	detail: string | null,
 };
 
 export type SaveState = "saving" | "failed" | "unsaved" | "saved";
@@ -2151,6 +2154,16 @@ export type VaultTrouble = {
 export type VersionField = { kind: "username" } | { kind: "password" } | { kind: "url" } | { kind: "notes" } | 
 /**  A custom field, by its index in that version. */
 { kind: "customField"; index: number };
+
+/**
+ *  A version of an Entry's history as the user saw it when they chose it: its index, oldest
+ *  first, and when it was saved.
+ */
+export type VersionRef = {
+	index: number,
+	/**  In seconds since 1970, UTC, as `EntryVersion::modified` gave it. */
+	modified: number | null,
+};
 
 /**
  *  Where the user is: what the Entry list shows and the Entry selected, kept by the Workspace so
