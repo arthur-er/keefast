@@ -98,6 +98,12 @@
   .vb-status-row .name { font-weight: 500; }
   .vb-status-row .file { font-size: var(--text-xs); color: var(--fg-2); font-family: var(--font-mono); }
   .vb-status-row .tile { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; background: var(--bg-active); color: var(--fg-1); flex: none; }
+  /* The countdown to the clipboard clearing: quiet beside the save status, with Clear now. */
+  .vb-clip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding-left: 8px; font-size: var(--text-sm); color: var(--fg-2); white-space: nowrap; }
+  .vb-clip .mono { color: var(--fg-1); font-variant-numeric: tabular-nums; }
+  .vb-clip-clear { all: unset; display: inline-flex; align-items: center; height: 22px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--text-xs); font-weight: 500; color: var(--fg-1); cursor: default; }
+  .vb-clip-clear:hover { background: var(--bg-hover); color: var(--fg-0); }
+  .vb-clip-clear:focus-visible { box-shadow: var(--ring); }
 
   /* Merge notice */
   .vb-merge { flex: none; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); background: var(--bg-1); font-size: var(--text-sm); color: var(--fg-1); animation: kf-fade var(--dur) var(--ease); }

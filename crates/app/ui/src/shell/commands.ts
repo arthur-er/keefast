@@ -21,6 +21,7 @@ const SHARED_SHORTCUTS = ["palette", "close", "edit", "save", "history"] as cons
 export type AppCommandId =
   | Exclude<ShortcutName, (typeof SHARED_SHORTCUTS)[number]>
   | "changeVaultKey"
+  | "clearClipboard"
   | "closeHistory"
   | "compareVersion"
   | "deleteGroup"
