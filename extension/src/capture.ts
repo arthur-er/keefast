@@ -317,13 +317,20 @@ declare global {
   var keefastCapture: boolean | undefined;
 }
 
-/** {@link watchSubmissions}, once per page however many of the extension's scripts ask. */
+/**
+ * {@link watchSubmissions}, once per page however many of the extension's scripts ask. Returns
+ * what stops it, when this call started it.
+ */
 export function watchSubmissionsOnce(
   view: Window,
   send: (submission: Submission) => void,
   byUser: (event: Event) => boolean,
-): void {
-  if (globalThis.keefastCapture) return;
+): () => void {
+  if (globalThis.keefastCapture) return () => {};
   globalThis.keefastCapture = true;
-  watchSubmissions(view, send, byUser);
+  const stop = watchSubmissions(view, send, byUser);
+  return () => {
+    stop();
+    globalThis.keefastCapture = undefined;
+  };
 }

@@ -110,13 +110,16 @@ export type FieldClickAnswer =
   | { kind: "unavailable"; status: Exclude<Status, "paired"> | "failed" };
 
 /**
- * What the scripts in a page tell and ask the service worker. Those in a page's frames only show
- * keefast in payment fields: they ask whether to (`fields-start`), say a payment field's icon
- * was clicked, and connect.
+ * What the scripts in a page tell and ask the service worker. Those in a page's frames show
+ * keefast in sign-in, 2FA and payment fields, not new password fields: they ask whether to
+ * (`fields-start`), say a field's icon was clicked, tell what the user submits there, and
+ * connect.
  */
 export type PageMessage =
-  /** A login the user submitted in a page the user filled. */
+  /** A login the user submitted, in a page the user filled or with the Field icons on. */
   | { type: "submitted"; login: SubmittedLogin; submitUrl?: string }
+  /** The username a sign-in's first step submitted alone, for its password step. */
+  | { type: "username-step"; username: string }
   /** Whether to show keefast in the page's sign-in fields: the user may have hidden it. */
   | { type: "fields-start" }
   /** The user clicked keefast's icon in a field; `choose` opens the Command palette directly. */
@@ -124,9 +127,18 @@ export type PageMessage =
   /** The user asked, from a field's icon, to connect the browser to keefast. */
   | { type: "connect" };
 
+/** Whether to show keefast in a page's fields, and how. */
+export interface FieldsStart {
+  /** False when the user hid keefast on the site. */
+  show: boolean;
+  /** Shows a field's icon only while the user is in the field. */
+  onlyOnFocus: boolean;
+}
+
 export interface PageAnswers {
   submitted: null;
-  "fields-start": boolean;
+  "username-step": null;
+  "fields-start": FieldsStart;
   "field-click": FieldClickAnswer;
   connect: Answer<null>;
 }

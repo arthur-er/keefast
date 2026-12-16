@@ -25,6 +25,14 @@ export const autoSetMainOnPick = storage.defineItem<boolean>("local:autoSetMainO
 });
 
 /**
+ * Whether a Field icon shows only while the user is in its field, rather than in every field
+ * keefast fills: for pages where it would cover the site's own icons.
+ */
+export const fieldIconsOnFocus = storage.defineItem<boolean>("local:fieldIconsOnFocus", {
+  fallback: false,
+});
+
+/**
  * The permission keefast's icons in sign-in fields need: their script runs in every page as it
  * loads, so it is asked for only when the user turns them on.
  */
