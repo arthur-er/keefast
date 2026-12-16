@@ -1009,8 +1009,10 @@ fn approvals_of(
     pairing: &keefast_agent::AgentPairingId,
 ) -> Vec<StandingApproval> {
     let settings = workspace.agent_settings(vault).unwrap();
-    let mut approvals: Vec<StandingApproval> =
-        settings.standing_approvals(pairing).cloned().collect();
+    let mut approvals: Vec<StandingApproval> = settings
+        .standing_approvals(pairing)
+        .filter_map(|item| item.approval().cloned())
+        .collect();
     approvals.sort_by_key(|approval| approval.group.to_hex());
     approvals
 }
@@ -1186,6 +1188,84 @@ fn a_pairing_made_again_after_a_revoke_takes_on_none_of_the_revoked_ones_standin
     assert_eq!(again.pairing.group(), claude);
     assert!(approvals_of(&reopened, vault, again.pairing.id()).is_empty());
     assert!(approvals_of(&reopened, vault, first.pairing.id()).is_empty());
+}
+
+/// The value of the item `pairing`'s Standing approval on `group` is kept in.
+fn standing_item(
+    workspace: &Workspace,
+    vault: VaultId,
+    pairing: &keefast_agent::AgentPairingId,
+    group: GroupId,
+) -> Option<String> {
+    let key = format!(
+        "keefast_AGENT_STANDING_{}_{}",
+        pairing.as_str(),
+        group.to_hex()
+    );
+    workspace
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .custom_data()
+        .find(|(item, _)| *item == key)
+        .map(|(_, value)| value)
+}
+
+#[test]
+fn a_standing_approval_is_written_with_its_end_and_its_shells_box_spelled_out() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, ops) = vault_with_whole_vault_pairing(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+
+    workspace
+        .set_standing_approval(vault, &pairing, approval(dev, None, false))
+        .unwrap();
+    workspace
+        .set_standing_approval(vault, &pairing, approval(ops, Some(1_900_086_400), true))
+        .unwrap();
+
+    assert_eq!(
+        standing_item(&workspace, vault, &pairing, dev).as_deref(),
+        Some(r#"{"ends_at":null,"shells":false}"#)
+    );
+    assert_eq!(
+        standing_item(&workspace, vault, &pairing, ops).as_deref(),
+        Some(r#"{"ends_at":1900086400,"shells":true}"#)
+    );
+}
+
+#[test]
+fn a_change_rewrites_a_standing_approval_whole_dropping_what_this_version_cant_read() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let key = format!(
+        "keefast_AGENT_STANDING_{}_{}",
+        pairing.as_str(),
+        dev.to_hex()
+    );
+    workspace
+        .set_vault_custom_data(
+            vault,
+            &[(
+                key,
+                r#"{"ends_at":null,"shells":false,"programs":["gh"]}"#.to_owned(),
+            )],
+        )
+        .unwrap();
+
+    workspace
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+
+    assert_eq!(
+        standing_item(&workspace, vault, &pairing, dev).as_deref(),
+        Some(r#"{"ends_at":null,"shells":true}"#)
+    );
+    assert_eq!(
+        approvals_of(&workspace, vault, &pairing),
+        [approval(dev, None, true)]
+    );
 }
 
 #[test]

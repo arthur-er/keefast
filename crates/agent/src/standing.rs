@@ -9,24 +9,33 @@
 //! Vault both survive, and one removed on one copy while another is edited on the other keeps
 //! both changes. A removed approval is left empty, since a Merge never removes an item.
 //!
+//! An item this version can't read in full, as one edited by hand or one a later keefast wrote
+//! with more to it, is kept as [`StandingApprovalItem::Unreadable`]: it allows nothing, and as
+//! the nearest it stops the search upward, so it is never read as wider than it was written.
+//! A change made through this version rewrites the item whole.
+//!
 //! The rule [`decide`] adds to [`crate::decision`]'s chain asks only the nearest Group, at or
 //! above the Entry and within what the pairing reaches, that carries an approval for the
-//! pairing. If that approval has ended, or doesn't cover the shell or interpreter used, nothing
-//! further up answers either: an approval on a subgroup narrows one on its parent.
+//! pairing. If that approval has ended, doesn't cover the shell or interpreter used, or can't
+//! be read, nothing further up answers either: an approval on a subgroup narrows one on its
+//! parent.
 
 use keefast_core::{EntryId, Group, GroupId, Timestamp, Vault};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::audit::DecidingRule;
 use crate::decision::{Decision, Use, Verdict};
 use crate::scope::PairingScope;
 use crate::{AgentPairing, AgentPairingId, AgentSettingsError, AgentSettingsExt, PairingKind};
 
-/// Each Standing approval, under this prefix plus `<pairing id>_<Group UUID>`, as JSON (see
-/// [`StoredApproval`]); empty once removed.
+/// Each Standing approval, under this prefix plus `<pairing id>_<Group UUID in lowercase hex>`,
+/// as JSON (see [`terms`]); empty once removed.
 pub(crate) const STANDING_PREFIX: &str = "keefast_AGENT_STANDING_";
+
+/// The latest end a Standing approval can be given, in seconds since 1970-01-01 UTC:
+/// 9999-12-31 23:59:59 UTC, the last second of a date a Vault keeps.
+pub const LATEST_END: i64 = 253_402_300_799;
 
 /// A Standing approval on one Group, for one pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,38 +56,86 @@ impl StandingApproval {
     }
 }
 
-/// A Standing approval as JSON in the Vault. Keys a later keefast adds are kept when this one
-/// rewrites it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredApproval {
-    /// The end, in seconds since 1970-01-01 UTC: an instant, the same on every host whatever its
-    /// time zone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ends_at: Option<i64>,
-    #[serde(default)]
-    shells: bool,
-    #[serde(flatten)]
-    unknown: Map<String, Value>,
+/// What a pairing's item for one Group holds, as this version of keefast reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandingApprovalItem {
+    /// A Standing approval this version reads in full.
+    Approval(StandingApproval),
+    /// One on this Group that this version can't read in full: it allows nothing, and the user
+    /// can remove it.
+    Unreadable(GroupId),
+}
+
+impl StandingApprovalItem {
+    /// The Group it is on.
+    pub fn group(&self) -> GroupId {
+        match self {
+            Self::Approval(approval) => approval.group,
+            Self::Unreadable(group) => *group,
+        }
+    }
+
+    /// The Standing approval, if this version reads it.
+    pub fn approval(&self) -> Option<&StandingApproval> {
+        match self {
+            Self::Approval(approval) => Some(approval),
+            Self::Unreadable(_) => None,
+        }
+    }
 }
 
 fn key(pairing: &AgentPairingId, group: GroupId) -> String {
     format!("{STANDING_PREFIX}{}_{}", pairing.as_str(), group.to_hex())
 }
 
-/// The Standing approval stored under `key` with `value`, and its pairing, unless it was
-/// removed or can't be read, as one edited by hand.
-pub(crate) fn read(key: &str, value: &str) -> Option<(AgentPairingId, StandingApproval)> {
+/// The item stored under `key` with `value`, and its pairing, unless it was removed. Only the
+/// key this version writes counts: another spelling of the Group's UUID would be a second item
+/// for the same Group, which removing the approval wouldn't empty.
+pub(crate) fn read(key: &str, value: &str) -> Option<(AgentPairingId, StandingApprovalItem)> {
     let (pairing, group) = key.strip_prefix(STANDING_PREFIX)?.rsplit_once('_')?;
+    let pairing = AgentPairingId::from_stored(pairing);
     let group = GroupId::from_hex(group)?;
-    let stored: StoredApproval = serde_json::from_str(value).ok()?;
-    Some((
-        AgentPairingId::from_stored(pairing),
-        StandingApproval {
+    if value.is_empty() || key != self::key(&pairing, group) {
+        return None;
+    }
+    let item = match terms(value) {
+        Some((ends_at, shells)) => StandingApprovalItem::Approval(StandingApproval {
             group,
-            ends_at: stored.ends_at.map(Timestamp::from_unix_seconds),
-            shells: stored.shells,
-        },
-    ))
+            ends_at,
+            shells,
+        }),
+        None => StandingApprovalItem::Unreadable(group),
+    };
+    Some((pairing, item))
+}
+
+/// The end and the shells box of a stored Standing approval, if this version reads it in full.
+/// It is written as exactly `{"ends_at":<end>,"shells":<true or false>}`, where the end is
+/// whole seconds since 1970-01-01 UTC, an instant the same on every host whatever its time
+/// zone, from 0 to [`LATEST_END`], or `null` for no end date. Anything else, a missing or
+/// unknown key included, can't be read.
+fn terms(value: &str) -> Option<(Option<Timestamp>, bool)> {
+    let Value::Object(object) = serde_json::from_str::<Value>(value).ok()? else {
+        return None;
+    };
+    if object.len() != 2 {
+        return None;
+    }
+    let ends_at = match object.get("ends_at")? {
+        Value::Null => None,
+        end => Some(end.as_i64().filter(|end| (0..=LATEST_END).contains(end))?),
+    };
+    let shells = object.get("shells")?.as_bool()?;
+    Some((ends_at.map(Timestamp::from_unix_seconds), shells))
+}
+
+/// `approval` as [`terms`] reads it.
+fn written(approval: &StandingApproval) -> String {
+    serde_json::json!({
+        "ends_at": approval.ends_at.map(Timestamp::unix_seconds),
+        "shells": approval.shells,
+    })
+    .to_string()
 }
 
 /// The Group ids from the root Group down to `group`, both included, if the Vault has it.
@@ -167,7 +224,8 @@ pub(crate) fn decide(
     let nearest = reached
         .iter()
         .rev()
-        .find_map(|group| settings.standing_approval(pairing.id(), *group))?;
+        .find_map(|group| settings.standing_approval(pairing.id(), *group))?
+        .approval()?;
     let covers = !nearest.has_ended(now) && (nearest.shells || !used.is_shell_or_interpreter());
     covers.then_some(Decision {
         verdict: Verdict::Allow,
@@ -179,7 +237,8 @@ pub(crate) fn decide(
 /// Vault unlocked. Each change leaves the Vault with unsaved changes, unless it changes nothing.
 pub trait StandingApprovalsExt {
     /// Gives the Agent pairing `pairing` the Standing approval `approval`, or changes the one it
-    /// has on that Group. The Group must be one the pairing reaches.
+    /// has on that Group, rewriting it whole. The Group must be one the pairing reaches, and
+    /// the end no later than [`LATEST_END`].
     fn set_standing_approval(
         &mut self,
         vault: VaultId,
@@ -221,17 +280,19 @@ impl StandingApprovalsExt for Workspace {
         ) {
             return Err(AgentSettingsError::NotInPairingScope);
         }
-        if settings.standing_approval(pairing.id(), approval.group) == Some(&approval) {
+        if approval
+            .ends_at
+            .is_some_and(|end| !(0..=LATEST_END).contains(&end.unix_seconds()))
+        {
+            return Err(AgentSettingsError::EndOutOfRange);
+        }
+        let key = key(pairing.id(), approval.group);
+        let value = written(&approval);
+        let item = StandingApprovalItem::Approval(approval);
+        if settings.standing_approval(pairing.id(), item.group()) == Some(&item) {
             return Ok(());
         }
-        let stored = StoredApproval {
-            ends_at: approval.ends_at.map(Timestamp::unix_seconds),
-            shells: approval.shells,
-            unknown: Map::new(),
-        };
-        let json = serde_json::to_string(&stored).expect("a Standing approval is plain JSON");
-        let key = key(pairing.id(), approval.group);
-        Ok(self.set_vault_custom_data(vault, &[(key, json)])?)
+        Ok(self.set_vault_custom_data(vault, &[(key, value)])?)
     }
 
     fn remove_standing_approval(
@@ -257,12 +318,12 @@ impl StandingApprovalsExt for Workspace {
 
 /// The items that leave every Standing approval of `pairing` empty, as revoking it does.
 pub(crate) fn removed_items(
-    approvals: &[(AgentPairingId, StandingApproval)],
+    items: &[(AgentPairingId, StandingApprovalItem)],
     pairing: &AgentPairingId,
 ) -> Vec<(String, String)> {
-    approvals
+    items
         .iter()
         .filter(|(of, _)| of == pairing)
-        .map(|(_, approval)| (key(pairing, approval.group), String::new()))
+        .map(|(_, item)| (key(pairing, item.group()), String::new()))
         .collect()
 }

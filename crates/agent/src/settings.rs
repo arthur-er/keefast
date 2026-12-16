@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::hosts::normalize_allowed_host;
 use crate::programs::is_shell_or_interpreter;
-use crate::standing::{self, StandingApproval};
+use crate::standing::{self, StandingApprovalItem};
 
 /// The Agent group, as its UUID in hex.
 const AGENT_GROUP_KEY: &str = "keefast_AGENT_GROUP";
@@ -156,6 +156,9 @@ pub enum AgentSettingsError {
     /// A Standing approval goes only on a Group the Agent pairing reaches.
     #[error("a Standing approval goes on a Group of the pairing's Pairing scope")]
     NotInPairingScope,
+    /// A Standing approval's end is before 1970 or after 9999.
+    #[error("a Standing approval ends between 1970 and the end of 9999")]
+    EndOutOfRange,
     #[error(
         "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
          never remembered"
@@ -478,7 +481,7 @@ pub struct AgentSettings {
     decisions: Vec<AgentAccessDecision>,
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
-    standing_approvals: Vec<(AgentPairingId, StandingApproval)>,
+    standing_approvals: Vec<(AgentPairingId, StandingApprovalItem)>,
 }
 
 impl AgentSettings {
@@ -554,26 +557,27 @@ impl AgentSettings {
         }
     }
 
-    /// The Standing approval `pairing` has on `group` itself, if any, ended or not.
+    /// The Standing approval `pairing` has on `group` itself, if any, whether it has ended or
+    /// this version can't read it.
     pub fn standing_approval(
         &self,
         pairing: &AgentPairingId,
         group: GroupId,
-    ) -> Option<&StandingApproval> {
+    ) -> Option<&StandingApprovalItem> {
         self.standing_approvals(pairing)
-            .find(|approval| approval.group == group)
+            .find(|item| item.group() == group)
     }
 
-    /// `pairing`'s Standing approvals, ended ones included, whether or not their Groups are
-    /// still in its reach.
+    /// `pairing`'s Standing approvals, ended and unreadable ones included, whether or not their
+    /// Groups are still in its reach.
     pub fn standing_approvals(
         &self,
         pairing: &AgentPairingId,
-    ) -> impl Iterator<Item = &StandingApproval> {
+    ) -> impl Iterator<Item = &StandingApprovalItem> {
         self.standing_approvals
             .iter()
             .filter(move |(of, _)| of == pairing)
-            .map(|(_, approval)| approval)
+            .map(|(_, item)| item)
     }
 
     /// The decision remembered for `pairing` using `entry` with `agent_use`, if there is one.

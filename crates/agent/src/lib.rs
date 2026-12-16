@@ -79,4 +79,6 @@ pub use settings::{
     AgentSettings, AgentSettingsError, AgentSettingsExt, AgentUse, CreatedAgentPairing,
     DefaultAgentPolicy, NewAgentPairing, PairingKind, TOKEN_PREFIX,
 };
-pub use standing::{StandingApproval, StandingApprovalsExt, reaches_group};
+pub use standing::{
+    LATEST_END, StandingApproval, StandingApprovalItem, StandingApprovalsExt, reaches_group,
+};

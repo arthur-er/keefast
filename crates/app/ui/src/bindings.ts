@@ -1699,10 +1699,16 @@ export type StandingApprovalView = {
 	 */
 	path: string | null,
 	/**
-	 *  Whether the pairing still reaches the Group. Out of its Pairing scope, moved or in the
+	 *  Whether the pairing still reaches the Group. Moved out of its Pairing scope or into the
 	 *  Recycle Bin, it allows nothing until the Group is back in reach.
 	 */
 	inScope: boolean,
+	/**
+	 *  Whether this version of keefast reads it in full. One it can't, as one a later keefast
+	 *  wrote, allows nothing, and its Group's Entries ask whatever a Group above allows; it
+	 *  shows no end and no shells box, and can only be removed.
+	 */
+	readable: boolean,
 	/**  When it stops allowing, in seconds since 1970 UTC; `None` until it is removed. */
 	endsAt: number | null,
 	/**  Whether it has stopped allowing, by the Vault's clock now. */

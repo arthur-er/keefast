@@ -10,7 +10,7 @@
 
 use keefast_agent::{
     AgentPairingId, AgentSettings, AgentSettingsExt, PairingKind, StandingApproval,
-    StandingApprovalsExt, reaches_group,
+    StandingApprovalItem, StandingApprovalsExt, reaches_group,
 };
 use keefast_core::{Timestamp, Vault};
 use serde::Serialize;
@@ -29,9 +29,13 @@ pub struct StandingApprovalView {
     /// That Group's path from the root Group: empty for the root Group, the Whole Vault, and
     /// `None` once the Vault no longer has it.
     pub path: Option<String>,
-    /// Whether the pairing still reaches the Group. Out of its Pairing scope, moved or in the
+    /// Whether the pairing still reaches the Group. Moved out of its Pairing scope or into the
     /// Recycle Bin, it allows nothing until the Group is back in reach.
     pub in_scope: bool,
+    /// Whether this version of keefast reads it in full. One it can't, as one a later keefast
+    /// wrote, allows nothing, and its Group's Entries ask whatever a Group above allows; it
+    /// shows no end and no shells box, and can only be removed.
+    pub readable: bool,
     /// When it stops allowing, in seconds since 1970 UTC; `None` until it is removed.
     pub ends_at: Option<u32>,
     /// Whether it has stopped allowing, by the Vault's clock now.
@@ -68,22 +72,27 @@ fn views(vault: &Vault, pairing: &AgentPairingId, now: Timestamp) -> Vec<Standin
         walk(vault.root(), &mut out);
         out
     };
-    let mut approvals: Vec<&StandingApproval> = settings.standing_approvals(pairing).collect();
-    approvals.sort_by_key(|approval| {
+    let mut items: Vec<&StandingApprovalItem> = settings.standing_approvals(pairing).collect();
+    items.sort_by_key(|item| {
         order
             .iter()
-            .position(|group| *group == approval.group)
+            .position(|group| *group == item.group())
             .unwrap_or(usize::MAX)
     });
-    approvals
+    items
         .into_iter()
-        .map(|approval| StandingApprovalView {
-            group: approval.group.into(),
-            path: keefast_agent::group_path(vault, approval.group),
-            in_scope: reaches_group(vault, paired, settings.agent_group(), approval.group),
-            ends_at: approval.ends_at.map(whole_seconds),
-            ended: approval.has_ended(now),
-            shells: approval.shells,
+        .map(|item| {
+            let group = item.group();
+            let approval = item.approval();
+            StandingApprovalView {
+                group: group.into(),
+                path: keefast_agent::group_path(vault, group),
+                in_scope: reaches_group(vault, paired, settings.agent_group(), group),
+                readable: approval.is_some(),
+                ends_at: approval.and_then(|approval| approval.ends_at.map(whole_seconds)),
+                ended: approval.is_some_and(|approval| approval.has_ended(now)),
+                shells: approval.is_some_and(|approval| approval.shells),
+            }
         })
         .collect()
 }
@@ -249,5 +258,56 @@ mod tests {
             ]
         );
         assert!(Timestamp::from_unix_seconds(end.into()) == now);
+    }
+
+    #[test]
+    fn an_approval_this_version_cant_read_is_shown_as_such_with_no_end_or_shells_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let mut workspace = Workspace::new(Arc::new(LocalStorage));
+        let vault = workspace
+            .open_vault(
+                &VaultLocation::Local(path),
+                &UnlockSecrets::password("fixture-password"),
+            )
+            .unwrap();
+        let root = workspace.vault(vault).unwrap().vault().root().id();
+        let agents = workspace.create_group(vault, root, "Agents").unwrap();
+        let dev = workspace.create_group(vault, root, "Dev").unwrap();
+        workspace.set_agent_group(vault, agents).unwrap();
+        let claude = workspace
+            .create_agent_pairing(vault, "claude", vec![root], false)
+            .unwrap();
+        let id = claude.pairing.id();
+        let key = format!("keefast_AGENT_STANDING_{}_{}", id.as_str(), dev.to_hex());
+        workspace
+            .set_vault_custom_data(
+                vault,
+                &[(
+                    key,
+                    r#"{"ends_at":null,"shells":true,"programs":["gh"]}"#.to_owned(),
+                )],
+            )
+            .unwrap();
+
+        let shown = views(workspace.vault(vault).unwrap().vault(), id, workspace.now());
+
+        assert_eq!(shown.len(), 1);
+        let view = &shown[0];
+        assert_eq!(view.path.as_deref(), Some("Dev"));
+        assert!(!view.readable);
+        assert!(view.in_scope);
+        assert_eq!(
+            (view.ends_at, view.ended, view.shells),
+            (None, false, false)
+        );
     }
 }

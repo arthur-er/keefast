@@ -16,7 +16,7 @@ use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsError,
     AgentSettingsExt, AgentUse, Approval, AuditOutcome, DecidingRule, StandingApproval,
-    StandingApprovalsExt, UseSecrets,
+    StandingApprovalItem, StandingApprovalsExt, UseSecrets,
 };
 use keefast_core::{EntryFields, EntryId, GroupId, Timestamp};
 use keefast_workspace::{VaultId, Workspace};
@@ -125,6 +125,15 @@ impl Fixture {
         let pairing = self.pairing();
         self.workspace()
             .remove_standing_approval(self.vault, &pairing, group)
+            .unwrap();
+    }
+
+    /// Writes `value` into the Vault under the item `claude`'s Standing approval on `group`
+    /// is kept in, as a hand edit or a later keefast would, keyed with `hex` for the Group.
+    fn write_item(&self, hex: &str, value: &str) {
+        let key = format!("keefast_AGENT_STANDING_{}_{hex}", self.pairing().as_str());
+        self.workspace()
+            .set_vault_custom_data(self.vault, &[(key, value.to_owned())])
             .unwrap();
     }
 
@@ -579,6 +588,87 @@ fn an_ended_nearer_approval_leaves_its_group_to_ask_whatever_a_farther_one_allow
 
     assert!(not_allowed(fixture.run("gh", &[DEPLOY_KEY]).unwrap_err()));
     assert!(fixture.run("gh", &[GITHUB]).is_ok());
+}
+
+/// Values this version can't read in full: of the wrong type, not an object, missing a key,
+/// with a key it doesn't know, or out of range.
+const UNREADABLE: &[&str] = &[
+    r#"{"ends_at":"2027-01-01","shells":false}"#,
+    r#"{"ends_at":null,"shells":"yes"}"#,
+    r#"{"ends_at":1.5,"shells":true}"#,
+    r#"{"ends_at":-1,"shells":true}"#,
+    r#"{"ends_at":9223372036854775807,"shells":true}"#,
+    r#"{"ends_at":18446744073709551615,"shells":true}"#,
+    "[]",
+    "{}",
+    "true",
+    "not JSON",
+    r#"{"ends_at":null}"#,
+    r#"{"shells":true}"#,
+    r#"{"version":2,"until":1900003600}"#,
+    r#"{"ends_at":null,"shells":false,"programs":["gh"]}"#,
+];
+
+#[test]
+fn an_approval_this_version_cant_read_allows_nothing_and_stops_the_search_upward() {
+    for value in UNREADABLE {
+        let fixture = Fixture::new();
+        fixture.approve(fixture.root, None, true);
+        fixture.write_item(&fixture.ci.to_hex(), value);
+
+        let shell_in_ci = fixture.run("bash", &[DEPLOY_KEY]);
+        let program_in_ci = fixture.run("gh", &[DEPLOY_KEY]);
+        let shell_in_dev = fixture.run("bash", &[GITHUB]);
+
+        assert!(not_allowed(shell_in_ci.unwrap_err()), "{value}");
+        assert!(not_allowed(program_in_ci.unwrap_err()), "{value}");
+        assert!(shell_in_dev.is_ok(), "{value}");
+        let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+        assert_eq!(
+            settings.standing_approval(&fixture.pairing(), fixture.ci),
+            Some(&StandingApprovalItem::Unreadable(fixture.ci)),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn an_approval_this_version_cant_read_is_removed_like_any_other() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, false);
+    fixture.write_item(&fixture.ci.to_hex(), r#"{"version":2}"#);
+    assert!(not_allowed(fixture.run("gh", &[DEPLOY_KEY]).unwrap_err()));
+
+    fixture.remove(fixture.ci);
+
+    assert!(fixture.run("gh", &[DEPLOY_KEY]).is_ok());
+}
+
+#[test]
+fn an_item_keyed_otherwise_than_keefast_writes_it_is_no_standing_approval() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.ci, None, false);
+    let hex = fixture.ci.to_hex();
+    let hyphenated = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    for key in [hex.to_uppercase(), hyphenated, format!(" {hex}")] {
+        fixture.write_item(&key, r#"{"ends_at":null,"shells":true}"#);
+    }
+
+    let shell = fixture.run("bash", &[DEPLOY_KEY]);
+    fixture.remove(fixture.ci);
+    let removed = fixture.run("gh", &[DEPLOY_KEY]);
+
+    assert!(not_allowed(shell.unwrap_err()));
+    assert!(not_allowed(removed.unwrap_err()));
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.standing_approvals(&fixture.pairing()).count(), 0);
 }
 
 #[test]

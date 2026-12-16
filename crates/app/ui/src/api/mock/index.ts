@@ -1581,9 +1581,10 @@ export function createMockBackend(): Backend & {
           group: approval.group,
           path: groups.find((g) => g.id === approval.group)?.path ?? null,
           inScope: reached.has(approval.group),
-          endsAt: approval.endsAt,
-          ended: approval.endsAt !== null && approval.endsAt <= now,
-          shells: approval.shells,
+          readable: !approval.unreadable,
+          endsAt: approval.unreadable ? null : approval.endsAt,
+          ended: !approval.unreadable && approval.endsAt !== null && approval.endsAt <= now,
+          shells: !approval.unreadable && approval.shells,
         }));
     }),
     setStandingApproval: command((id, pairingId, groupId, endsAt, shells) => {

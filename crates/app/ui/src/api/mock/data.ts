@@ -130,7 +130,8 @@ export interface MockAgentPairing {
   gateway?: boolean;
   /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since
    * 1970 UTC, or null for never) and its "also shells and interpreters" box. */
-  standingApprovals?: { group: string; endsAt: number | null; shells: boolean }[];
+  /** `unreadable`: one a later keefast wrote, which this version can't read. */
+  standingApprovals?: { group: string; endsAt: number | null; shells: boolean; unreadable?: boolean }[];
 }
 
 /** A day ("2026-10-07", at noon UTC) or a local time ("2026-10-07T14:32:00"), in seconds. */
