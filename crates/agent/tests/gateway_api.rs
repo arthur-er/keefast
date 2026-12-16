@@ -204,7 +204,10 @@ async fn whoami_names_the_vault_the_pairing_its_subgroups_and_whether_it_writes(
         "{body}"
     );
     assert_eq!(body["pairing"], "agentes");
-    assert_eq!(body["subgroups"], json!(["agentes", "shared"]));
+    assert_eq!(
+        body["subgroups"],
+        json!(["Agents/agentes", "Agents/shared"])
+    );
     assert_eq!(body["canWrite"], false);
 }
 

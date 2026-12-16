@@ -92,8 +92,8 @@ fn every_kind_of_request_is_in_the_log_with_its_decision_and_no_value_is() {
     for _ in 0..2 {
         handle(AgentRequest::UseSecrets(UseSecrets {
             references: vec![
-                "claude/GitHub#password".to_owned(),
-                "claude/GitHub#API key".to_owned(),
+                "Agents/claude/GitHub#password".to_owned(),
+                "Agents/claude/GitHub#API key".to_owned(),
             ],
             command: vec!["gh".to_owned(), "auth".to_owned()],
         }))
@@ -101,7 +101,7 @@ fn every_kind_of_request_is_in_the_log_with_its_decision_and_no_value_is() {
     }
     approver.answer(Approval::Deny { remember: true });
     handle(AgentRequest::UseSecrets(UseSecrets {
-        references: vec!["claude/GitHub#password".to_owned()],
+        references: vec!["Agents/claude/GitHub#password".to_owned()],
         command: vec!["curl".to_owned()],
     }))
     .unwrap_err();
@@ -111,7 +111,7 @@ fn every_kind_of_request_is_in_the_log_with_its_decision_and_no_value_is() {
         url: "https://api.github.com/user".to_owned(),
         headers: BTreeMap::from([(
             "Authorization".to_owned(),
-            "Bearer {{secret:claude/GitHub#password}}".to_owned(),
+            "Bearer {{secret:Agents/claude/GitHub#password}}".to_owned(),
         )]),
         ..HttpRequest::default()
     }))
@@ -128,14 +128,20 @@ fn every_kind_of_request_is_in_the_log_with_its_decision_and_no_value_is() {
     .into_written()
     .unwrap();
     handle(AgentRequest::Store(StoreSecret::new(
-        "claude/Database#Stripe key".to_owned(),
+        "Agents/claude/Database#Stripe key".to_owned(),
         Zeroizing::new(STORED.to_owned()),
     )))
     .unwrap();
     approver.answer(Approval::Allow { remember: false });
-    handle(AgentRequest::Reveal("claude/Wallet#password".to_owned())).unwrap();
+    handle(AgentRequest::Reveal(
+        "Agents/claude/Wallet#password".to_owned(),
+    ))
+    .unwrap();
     approver.answer(Approval::Deny { remember: false });
-    handle(AgentRequest::Reveal("claude/Wallet#password".to_owned())).unwrap_err();
+    handle(AgentRequest::Reveal(
+        "Agents/claude/Wallet#password".to_owned(),
+    ))
+    .unwrap_err();
 
     let records = log.read(100).unwrap();
     let summary: Vec<(&str, AuditOutcome, Option<&str>)> = records

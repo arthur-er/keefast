@@ -6,9 +6,10 @@
 //! endpoints `keefast-agent run` calls, translates its transport into [`AgentRequest`]s and
 //! [`AgentReply`]s and back, so what a pairing may see and do is decided here, once.
 //!
-//! An Agent sees only Entries in the Vault's Agent group, and of those only the ones in its
-//! pairing's own subgroup and the subgroups it may read, with their subgroups: its
-//! [`PairingScope`], which a Gateway pairing's session shares. It never sees an Entry's notes:
+//! An Agent sees only the Entries in its pairing's own subgroup of the Agent group and in the
+//! Groups it was given, anywhere in the Vault and up to the whole Vault, with their subgroups,
+//! never the Recycle Bin's: its [`PairingScope`] (ADR 0016), which a Gateway pairing's session
+//! shares. It never sees an Entry's notes:
 //! they are where prompt injection would hide, and they often hold secrets themselves. Each
 //! request reads the pairing afresh from the Vault, so revoking one takes effect at once.
 //!
@@ -80,7 +81,7 @@ pub enum AgentRequest {
 /// What `keefast-agent run` asks for: the values `references` name, to run `command` with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UseSecrets {
-    /// Secret references, such as `GitHub/token#password`.
+    /// Secret references, such as `Dev/GitHub/token#password`.
     pub references: Vec<String>,
     /// The program and its arguments, whole, as the Agent will run them.
     pub command: Vec<String>,
@@ -298,8 +299,8 @@ pub struct SecretListing {
 pub struct SecretReference {
     /// The Entry's UUID in hex: never ambiguous, and stable across renames.
     pub uuid: String,
-    /// Its subgroups below the Agent group and its title, joined by `/`: readable, but it may
-    /// match more than one Entry.
+    /// Its Groups below the Vault's root Group and its title, joined by `/`: readable, but it
+    /// may match more than one Entry.
     pub path: String,
 }
 

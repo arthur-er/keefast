@@ -1,5 +1,6 @@
-//! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012): its Agent group,
-//! its Default agent policy, its Agent pairings and its Agent access decisions.
+//! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
+//! group, its Default agent policy, its Agent pairings with their Pairing scopes, and its Agent
+//! access decisions.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -31,6 +32,14 @@ const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
 const PAIRING_PREFIX: &str = "keefast_AGENT_PAIRING_";
 /// Each revoked Agent pairing, under this prefix plus its id, with its name as the value.
 const REVOKED_PREFIX: &str = "keefast_AGENT_REVOKED_PAIRING_";
+/// Each pairing's Pairing scope (ADR 0016), under this prefix plus its id: the Groups it was
+/// given besides its own subgroup, as a JSON array of their UUIDs in hex, the root Group's for
+/// the whole Vault; an empty array once emptied. An item of its own rather than a key in the
+/// pairing's JSON, so that a scope changed on one copy of the Vault and the pairing's other
+/// settings changed on another both survive a Merge. It replaces the list of the Agent group's
+/// subgroups pairings were stored with (`readable` in their JSON), which is read in its place
+/// only while the pairing has no such item.
+const SCOPE_PREFIX: &str = "keefast_AGENT_SCOPE_";
 /// Each Agent access decision, under this prefix plus `<Entry UUID>_<pairing id>_<use>`, where
 /// the use is `program:<name>` or `host:<name>`; the value is `allow`, `deny`, or empty once
 /// forgotten. One item per decision rather than one per Entry, so that decisions remembered on
@@ -240,8 +249,9 @@ pub struct NewAgentPairing {
     pub name: String,
     /// The pairing's own subgroup of the Agent group, which it reads and writes to.
     pub group: GroupId,
-    /// Other subgroups of the Agent group it may read, such as a shared one.
-    pub readable: Vec<GroupId>,
+    /// The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
+    /// root Group for the whole Vault.
+    pub scope: Vec<GroupId>,
     /// Whether it may create Entries in its own subgroup.
     pub can_create: bool,
     pub credential: AgentCredential,
@@ -295,6 +305,9 @@ fn new_token() -> Zeroizing<String> {
 pub struct AgentPairing {
     id: AgentPairingId,
     stored: StoredPairing,
+    /// The Groups of its Pairing scope besides its own subgroup, from its scope item, or from
+    /// the subgroups it was stored reading while it has none.
+    scope: Vec<GroupId>,
 }
 
 impl AgentPairing {
@@ -311,9 +324,11 @@ impl AgentPairing {
         self.stored.group
     }
 
-    /// The other subgroups of the Agent group it may read.
-    pub fn readable(&self) -> &[GroupId] {
-        &self.stored.readable
+    /// The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault, with
+    /// their subgroups: the root Group for the whole Vault. Groups since deleted may be among
+    /// them; [`PairingScope`](crate::PairingScope) reaches only the ones still there.
+    pub fn scope(&self) -> &[GroupId] {
+        &self.scope
     }
 
     pub fn can_create(&self) -> bool {
@@ -341,7 +356,9 @@ struct StoredPairing {
     name: String,
     #[serde(with = "group_hex")]
     group: GroupId,
-    #[serde(default, with = "groups_hex")]
+    /// The subgroups of the Agent group it read, as pairings were stored before Pairing scopes
+    /// had an item of their own; new pairings leave it out.
+    #[serde(default, with = "groups_hex", skip_serializing_if = "Vec::is_empty")]
     readable: Vec<GroupId>,
     #[serde(default)]
     create: bool,
@@ -365,7 +382,7 @@ impl StoredPairing {
         Self {
             name: pairing.name,
             group: pairing.group,
-            readable: pairing.readable,
+            readable: Vec::new(),
             create: pairing.can_create,
             token_sha256,
             oauth_client,
@@ -409,6 +426,32 @@ mod groups_hex {
     }
 }
 
+/// The Groups a scope item holds: none when it was left empty, and only the UUIDs that can be
+/// read when it was edited by hand.
+fn scope_from_value(value: &str) -> Vec<GroupId> {
+    serde_json::from_str::<Vec<String>>(value)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|hex| GroupId::from_hex(hex))
+        .collect()
+}
+
+fn scope_value(scope: &[GroupId]) -> String {
+    let hexes: Vec<String> = scope.iter().map(|group| group.to_hex()).collect();
+    serde_json::to_string(&hexes).expect("Group UUIDs are plain JSON")
+}
+
+/// `scope` in order, without repeats.
+fn tidy_scope(scope: Vec<GroupId>) -> Vec<GroupId> {
+    let mut kept = Vec::with_capacity(scope.len());
+    for group in scope {
+        if !kept.contains(&group) {
+            kept.push(group);
+        }
+    }
+    kept
+}
+
 /// A Vault's Agent settings, as read from it at one moment.
 #[derive(Debug, Clone)]
 pub struct AgentSettings {
@@ -435,10 +478,17 @@ impl AgentSettings {
                     return None;
                 }
                 // A pairing that can't be read, as one edited by hand, is left out.
-                let stored = serde_json::from_str(value).ok()?;
+                let stored: StoredPairing = serde_json::from_str(value).ok()?;
+                // One stored before scopes had an item of their own reaches the subgroups it
+                // read, which are Groups like any other.
+                let scope = match items.get(&format!("{SCOPE_PREFIX}{id}")) {
+                    Some(scope) => scope_from_value(scope),
+                    None => stored.readable.clone(),
+                };
                 Some(AgentPairing {
                     id: AgentPairingId(id.to_owned()),
                     stored,
+                    scope,
                 })
             })
             .collect();
@@ -537,8 +587,9 @@ impl AgentSettings {
         })
     }
 
-    /// The Group whose Entries Agents may see; `None` when none was chosen, or the one chosen
-    /// is gone or in the Recycle Bin, and then Agents see nothing.
+    /// The Group that holds each pairing's own subgroup (ADR 0016): it doesn't decide what a
+    /// pairing reaches, its Pairing scope does. `None` when none was chosen, or the one chosen
+    /// is gone or in the Recycle Bin, and then no pairing can be made.
     pub fn agent_group(&self) -> Option<GroupId> {
         self.agent_group
     }
@@ -573,14 +624,15 @@ pub trait AgentSettingsExt {
 
     /// Creates a pairing of `kind` called `name` with a new bearer token, and its own subgroup
     /// of the Agent group by the same name, unless one is there already, such as one a revoked
-    /// pairing left. It reads `readable` too, and, if `can_create`, creates Entries there (an
-    /// Agent) or creates and changes logins there (a Gateway).
+    /// pairing left. Its Pairing scope is that subgroup and the Groups `scope`, anywhere in the
+    /// Vault. If `can_create`, it creates Entries in its own subgroup (an Agent) or creates and
+    /// changes logins there (a Gateway).
     fn create_pairing(
         &mut self,
         vault: VaultId,
         kind: PairingKind,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
     ) -> Result<CreatedAgentPairing, AgentSettingsError>;
 
@@ -589,10 +641,10 @@ pub trait AgentSettingsExt {
         &mut self,
         vault: VaultId,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
     ) -> Result<CreatedAgentPairing, AgentSettingsError> {
-        self.create_pairing(vault, PairingKind::Agent, name, readable, can_create)
+        self.create_pairing(vault, PairingKind::Agent, name, scope, can_create)
     }
 
     /// Creates a Gateway pairing, as [`Self::create_pairing`] does.
@@ -600,10 +652,10 @@ pub trait AgentSettingsExt {
         &mut self,
         vault: VaultId,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_write: bool,
     ) -> Result<CreatedAgentPairing, AgentSettingsError> {
-        self.create_pairing(vault, PairingKind::Gateway, name, readable, can_write)
+        self.create_pairing(vault, PairingKind::Gateway, name, scope, can_write)
     }
 
     /// Creates an Agent pairing called `name` for the OAuth client `client`, whose tokens the
@@ -613,17 +665,19 @@ pub trait AgentSettingsExt {
         &mut self,
         vault: VaultId,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
         client: &str,
     ) -> Result<AgentPairing, AgentSettingsError>;
 
-    /// Sets which other subgroups an Agent pairing reads, and whether it creates Entries.
+    /// Sets the Groups of a pairing's Pairing scope besides its own subgroup, and whether it
+    /// creates Entries. Only what changed is written, so a Merge keeps the scope and the create
+    /// right each from the copy that changed it last.
     fn set_agent_pairing_access(
         &mut self,
         vault: VaultId,
         pairing: &AgentPairingId,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
     ) -> Result<(), AgentSettingsError>;
 
@@ -703,10 +757,17 @@ impl AgentSettingsExt for Workspace {
             return Err(AgentSettingsError::PairingNameEmpty);
         }
         let id = AgentPairingId::random();
+        let scope = tidy_scope(pairing.scope.clone());
         let stored = StoredPairing::new(pairing);
         let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
-        self.set_vault_custom_data(vault, &[item(format!("{PAIRING_PREFIX}{}", id.0), json)])?;
-        Ok(AgentPairing { id, stored })
+        self.set_vault_custom_data(
+            vault,
+            &[
+                item(format!("{PAIRING_PREFIX}{}", id.0), json),
+                item(format!("{SCOPE_PREFIX}{}", id.0), scope_value(&scope)),
+            ],
+        )?;
+        Ok(AgentPairing { id, stored, scope })
     }
 
     fn create_pairing(
@@ -714,7 +775,7 @@ impl AgentSettingsExt for Workspace {
         vault: VaultId,
         kind: PairingKind,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
     ) -> Result<CreatedAgentPairing, AgentSettingsError> {
         let token = new_token();
@@ -723,7 +784,7 @@ impl AgentSettingsExt for Workspace {
             vault,
             InSubgroup {
                 name,
-                readable,
+                scope,
                 can_create,
                 credential: AgentCredential::token(&token),
                 kind,
@@ -736,7 +797,7 @@ impl AgentSettingsExt for Workspace {
         &mut self,
         vault: VaultId,
         name: &str,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
         client: &str,
     ) -> Result<AgentPairing, AgentSettingsError> {
@@ -745,7 +806,7 @@ impl AgentSettingsExt for Workspace {
             vault,
             InSubgroup {
                 name,
-                readable,
+                scope,
                 can_create,
                 credential: AgentCredential::OAuthClient(client.to_owned()),
                 // OAuth only ever makes Agent pairings (ADR 0015).
@@ -758,7 +819,7 @@ impl AgentSettingsExt for Workspace {
         &mut self,
         vault: VaultId,
         pairing: &AgentPairingId,
-        readable: Vec<GroupId>,
+        scope: Vec<GroupId>,
         can_create: bool,
     ) -> Result<(), AgentSettingsError> {
         let settings = self
@@ -767,12 +828,24 @@ impl AgentSettingsExt for Workspace {
         let pairing = settings
             .pairing(pairing)
             .ok_or(AgentSettingsError::PairingNotFound)?;
-        let mut stored = pairing.stored.clone();
-        stored.readable = readable;
-        stored.create = can_create;
-        let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
-        let key = format!("{PAIRING_PREFIX}{}", pairing.id.0);
-        Ok(self.set_vault_custom_data(vault, &[item(key, json)])?)
+        let scope = tidy_scope(scope);
+        let mut items = Vec::new();
+        if scope != pairing.scope {
+            items.push(item(
+                format!("{SCOPE_PREFIX}{}", pairing.id.0),
+                scope_value(&scope),
+            ));
+        }
+        if can_create != pairing.stored.create {
+            let mut stored = pairing.stored.clone();
+            stored.create = can_create;
+            let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
+            items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
+        }
+        if !items.is_empty() {
+            self.set_vault_custom_data(vault, &items)?;
+        }
+        Ok(())
     }
 
     fn revoke_agent_pairing(
@@ -872,7 +945,7 @@ impl AgentSettingsExt for Workspace {
 /// A pairing to add in its own subgroup: a [`NewAgentPairing`] whose subgroup is named after it.
 struct InSubgroup<'a> {
     name: &'a str,
-    readable: Vec<GroupId>,
+    scope: Vec<GroupId>,
     can_create: bool,
     credential: AgentCredential,
     kind: PairingKind,
@@ -887,7 +960,7 @@ fn pair_in_subgroup(
 ) -> Result<AgentPairing, AgentSettingsError> {
     let InSubgroup {
         name,
-        readable,
+        scope,
         can_create,
         credential,
         kind,
@@ -926,7 +999,7 @@ fn pair_in_subgroup(
         NewAgentPairing {
             name: name.to_owned(),
             group,
-            readable,
+            scope,
             can_create,
             credential,
             kind,

@@ -83,7 +83,10 @@ fn a_reveal_of_a_marked_entry_asks_saying_the_value_reaches_the_model_and_return
     let fixture = Fixture::new();
     fixture.approver.answer(Approval::Allow { remember: false });
 
-    assert_eq!(fixture.reveal("claude/Wallet#password").unwrap(), SEED);
+    assert_eq!(
+        fixture.reveal("Agents/claude/Wallet#password").unwrap(),
+        SEED
+    );
 
     let prompts = fixture.approver.prompts();
     assert_eq!(prompts.len(), 1);
@@ -92,7 +95,7 @@ fn a_reveal_of_a_marked_entry_asks_saying_the_value_reaches_the_model_and_return
     assert!(!prompt.can_remember);
     assert_eq!(prompt.pairing, "claude");
     assert_eq!(prompt.entry_title, "Wallet");
-    assert_eq!(prompt.reference, "claude/Wallet#password");
+    assert_eq!(prompt.reference, "Agents/claude/Wallet#password");
     assert_eq!(prompt.host, None);
 }
 
@@ -107,9 +110,9 @@ fn a_reveal_of_an_unmarked_entry_is_refused_without_asking() {
     fixture.approver.answer(Approval::Allow { remember: false });
 
     assert_eq!(
-        fixture.reveal("claude/Wallet#password"),
+        fixture.reveal("Agents/claude/Wallet#password"),
         Err(AgentError::NotRevealable(
-            "claude/Wallet#password".to_owned()
+            "Agents/claude/Wallet#password".to_owned()
         ))
     );
     assert!(fixture.approver.prompts().is_empty());
@@ -141,8 +144,8 @@ fn no_remembered_decision_or_allowing_policy_skips_the_prompt() {
     fixture.approver.answer(Approval::Allow { remember: true });
     fixture.approver.answer(Approval::Allow { remember: true });
 
-    fixture.reveal("claude/Wallet#password").unwrap();
-    fixture.reveal("claude/Wallet#password").unwrap();
+    fixture.reveal("Agents/claude/Wallet#password").unwrap();
+    fixture.reveal("Agents/claude/Wallet#password").unwrap();
 
     assert_eq!(fixture.approver.prompts().len(), 2);
     let settings = fixture
@@ -168,9 +171,9 @@ fn with_no_approver_online_a_reveal_is_denied() {
     let fixture = Fixture::new();
 
     assert_eq!(
-        fixture.reveal("claude/Wallet#password"),
+        fixture.reveal("Agents/claude/Wallet#password"),
         Err(AgentError::NoApproverToReveal(
-            "claude/Wallet#password".to_owned()
+            "Agents/claude/Wallet#password".to_owned()
         ))
     );
 }
@@ -181,7 +184,7 @@ fn a_deny_at_the_prompt_refuses_the_reveal() {
     fixture.approver.answer(Approval::Deny { remember: true });
 
     assert!(matches!(
-        fixture.reveal("claude/Wallet#password"),
+        fixture.reveal("Agents/claude/Wallet#password"),
         Err(AgentError::Denied { .. })
     ));
     let settings = fixture
@@ -199,7 +202,7 @@ fn a_denying_default_agent_policy_refuses_a_reveal_without_asking() {
     fixture.approver.answer(Approval::Allow { remember: false });
 
     assert!(matches!(
-        fixture.reveal("claude/Wallet#password"),
+        fixture.reveal("Agents/claude/Wallet#password"),
         Err(AgentError::Denied { .. })
     ));
     assert!(fixture.approver.prompts().is_empty());
@@ -210,7 +213,7 @@ fn a_reveal_is_audited_as_a_reveal_without_the_value() {
     let fixture = Fixture::new();
     fixture.approver.answer(Approval::Allow { remember: false });
 
-    fixture.reveal("claude/Wallet#password").unwrap();
+    fixture.reveal("Agents/claude/Wallet#password").unwrap();
 
     let records = fixture.audit.records();
     assert_eq!(records.len(), 1);
@@ -228,9 +231,9 @@ fn a_reference_the_pairing_cant_read_is_unknown_and_never_asks() {
     let fixture = Fixture::new();
 
     assert_eq!(
-        fixture.reveal("someone/Else#password"),
+        fixture.reveal("Agents/someone/Else#password"),
         Err(AgentError::UnknownReference(
-            "someone/Else#password".to_owned()
+            "Agents/someone/Else#password".to_owned()
         ))
     );
     assert!(fixture.approver.prompts().is_empty());

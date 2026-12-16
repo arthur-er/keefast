@@ -1,6 +1,6 @@
 //! `GatewaySession`, the one entry point for a Gateway pairing's requests (spec "Testing
-//! Decisions"): what `whoami` and the list answer, that a Gateway sees only its subgroups'
-//! Entries and never a note or a value, that a locked Vault answers `locked`, that tokens of one
+//! Decisions"): what `whoami` and the list answer, that a Gateway sees only the Entries in its
+//! Pairing scope, Groups anywhere up to the whole Vault, and never a note or a value, that a locked Vault answers `locked`, that tokens of one
 //! kind are refused by the other kind's session, and what the audit log records.
 
 mod support;
@@ -127,7 +127,10 @@ fn whoami_names_the_vault_the_pairing_its_subgroups_and_whether_it_writes() {
         "{json}"
     );
     assert_eq!(json["pairing"], "agentes");
-    assert_eq!(json["subgroups"], serde_json::json!(["agentes", "shared"]));
+    assert_eq!(
+        json["subgroups"],
+        serde_json::json!(["Agents/agentes", "Agents/shared"])
+    );
     assert_eq!(json["canWrite"], true);
 }
 
@@ -903,4 +906,77 @@ fn writes_are_audited_with_their_entry_outcome_and_claim_and_never_a_value() {
     assert!(json.contains("\"action\":\"create_login\""), "{json}");
     assert!(json.contains("\"action\":\"update_login\""), "{json}");
     assert!(!json.contains("secret-value"), "{json}");
+}
+
+/// Gives the Gateway pairing the Groups `scope` besides its own subgroup, in place of `shared`.
+fn give(fixture: &Fixture, scope: Vec<GroupId>) {
+    let id = fixture.session.pairing().clone();
+    fixture
+        .workspace()
+        .set_agent_pairing_access(fixture.vault, &id, scope, true)
+        .unwrap();
+}
+
+#[test]
+fn a_gateway_given_a_group_outside_the_agent_group_lists_and_resolves_its_logins() {
+    let fixture = Fixture::new();
+    let personal = fixture
+        .workspace()
+        .create_group(fixture.vault, fixture.root, "Personal")
+        .unwrap();
+    let mail = fixture
+        .workspace()
+        .create_group(fixture.vault, personal, "Mail")
+        .unwrap();
+    let login = fixture.add_login(mail, "mail");
+    fixture.add_login(fixture.root, "bank");
+    give(&fixture, vec![personal]);
+
+    let whoami = fixture.session.whoami(&*fixture.shared).unwrap();
+    assert_eq!(whoami.subgroups, ["Agents/agentes", "Personal"]);
+    assert_eq!(fixture.titles(), ["mail"]);
+    let password = fixture
+        .session
+        .resolve(&*fixture.shared, &reference(login), &asking_for("password"))
+        .unwrap();
+    assert_eq!(password.expose_secret(), "mail-secret-value");
+}
+
+#[test]
+fn a_gateway_given_the_whole_vault_reaches_every_login_but_the_recycle_bins() {
+    let fixture = Fixture::new();
+    let bank = fixture.add_login(fixture.root, "bank");
+    let theirs = fixture.add_login(fixture.codex_group, "codex login");
+    let deleted = fixture.add_login(fixture.root, "deleted login");
+    fixture
+        .workspace()
+        .delete_entry(fixture.vault, deleted)
+        .unwrap();
+    give(&fixture, vec![fixture.root]);
+
+    let whoami = fixture.session.whoami(&*fixture.shared).unwrap();
+    assert_eq!(whoami.subgroups, ["Agents/agentes", "/"]);
+    let titles = fixture.titles();
+    assert!(titles.contains(&"bank".to_owned()), "{titles:?}");
+    assert!(titles.contains(&"codex login".to_owned()), "{titles:?}");
+    assert!(!titles.contains(&"deleted login".to_owned()), "{titles:?}");
+    for found in [bank, theirs] {
+        assert!(
+            fixture
+                .session
+                .resolve(&*fixture.shared, &reference(found), &asking_for("password"))
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        fixture
+            .session
+            .resolve(
+                &*fixture.shared,
+                &reference(deleted),
+                &asking_for("password")
+            )
+            .unwrap_err(),
+        GatewayError::NotFound
+    );
 }

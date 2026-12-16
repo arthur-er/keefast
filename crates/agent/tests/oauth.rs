@@ -564,7 +564,7 @@ async fn an_mcp_client_pairs_by_oauth_once_an_approver_types_the_code_and_lists_
         pairing.credential(),
         AgentCredential::OAuthClient(_)
     ));
-    assert_eq!(pairing.readable().len(), 1);
+    assert_eq!(pairing.scope().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,8 +1,8 @@
 //! `GatewaySession`: one Gateway pairing's requests, handled against a Workspace, as
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
-//! A Gateway sees what an Agent pairing would (the Entries in its own subgroup and the
-//! subgroups it reads, never their notes), through the same [`PairingScope`], and lists
+//! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
+//! notes), through the same [`PairingScope`], and lists
 //! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
 //! revoked one stops at once, and a pairing of the other kind is refused as unknown. Every call
 //! but `whoami` goes to the audit log, never with a value.
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::items::{GatewayItem, gateway_item};
 use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor};
-use crate::scope::{PairingScope, ScopeError};
+use crate::scope::{PairingScope, ScopeError, WHOLE_VAULT, group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
 /// The longest Vault name `whoami` answers with, in characters.
@@ -39,7 +39,7 @@ pub enum GatewayError {
     Locked,
     #[error(
         "keefast has no such item for this pairing: its Entry is gone, or no longer in the \
-         pairing's subgroups"
+         pairing's scope"
     )]
     NotFound,
     /// A body that isn't what the route takes. The message says what it takes, never what was
@@ -90,7 +90,9 @@ pub struct Whoami {
     /// The Vault's name, or its file's when it has none.
     pub vault: String,
     pub pairing: String,
-    /// The subgroups of the Agent group it reads, by name: its own first.
+    /// The Groups of its Pairing scope, by their paths from the root Group, `/` for the root
+    /// Group itself, the whole Vault: its own subgroup first. Called `subgroups` since it named
+    /// the Agent group's subgroups before a scope could be any Groups (ADR 0016).
     pub subgroups: Vec<String>,
     /// Whether it may create and change logins in its own subgroup.
     pub can_write: bool,
@@ -180,13 +182,16 @@ impl GatewaySession {
         self.read(vault, |workspace, id, scope| {
             let open = workspace.readable_vault(id).ok_or(GatewayError::Locked)?;
             let pairing = scope.pairing();
-            let groups = std::iter::once(pairing.group()).chain(pairing.readable().iter().copied());
+            let groups = std::iter::once(pairing.group()).chain(pairing.scope().iter().copied());
             Ok(Whoami {
                 vault: vault_name(&open.vault().name(), open.location()),
                 pairing: pairing.name().to_owned(),
                 subgroups: groups
-                    .filter_map(|group| open.vault().group(group))
-                    .map(|group| group.name().to_owned())
+                    .filter_map(|group| group_path(open.vault(), group))
+                    .map(|path| match path.as_str() {
+                        "" => WHOLE_VAULT.to_owned(),
+                        _ => path,
+                    })
                     .collect(),
                 can_write: pairing.can_create(),
             })

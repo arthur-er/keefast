@@ -102,7 +102,7 @@ fn bearer(method: &str, url: &str) -> HttpRequest {
         url: url.to_owned(),
         headers: BTreeMap::from([(
             "Authorization".to_owned(),
-            "Bearer {{secret:claude/GitHub#password}}".to_owned(),
+            "Bearer {{secret:Agents/claude/GitHub#password}}".to_owned(),
         )]),
         ..HttpRequest::default()
     }
@@ -176,11 +176,12 @@ fn placeholders_fill_the_query_body_and_basic_auth_and_a_value_in_a_url_is_encod
     fixture
         .send(HttpRequest {
             method: "POST".to_owned(),
-            url: "https://api.github.com/search?user={{secret:claude/GitHub#username}}".to_owned(),
-            body: Some("{\"token\":\"{{secret:claude/GitHub#password}}\"}".to_owned()),
+            url: "https://api.github.com/search?user={{secret:Agents/claude/GitHub#username}}"
+                .to_owned(),
+            body: Some("{\"token\":\"{{secret:Agents/claude/GitHub#password}}\"}".to_owned()),
             basic_auth: Some(BasicAuth {
-                username: "{{secret:claude/GitHub#username}}".to_owned(),
-                password: "{{secret:claude/GitHub#password}}".to_owned(),
+                username: "{{secret:Agents/claude/GitHub#username}}".to_owned(),
+                password: "{{secret:Agents/claude/GitHub#password}}".to_owned(),
             }),
             ..HttpRequest::default()
         })
@@ -219,7 +220,7 @@ fn a_host_the_entry_doesnt_allow_is_refused_without_sending_or_asking() {
     ] {
         let refused = fixture.send(bearer("GET", url));
         assert!(
-            matches!(&refused, Err(AgentError::HostNotAllowed { reference, .. }) if reference == "claude/GitHub#password"),
+            matches!(&refused, Err(AgentError::HostNotAllowed { reference, .. }) if reference == "Agents/claude/GitHub#password"),
             "{url}: {refused:?}"
         );
     }
@@ -453,7 +454,7 @@ fn requests_keefast_wont_send_are_refused_with_what_to_change() {
             "secret in the host",
             bearer(
                 "GET",
-                "https://{{secret:claude/GitHub#username}}.github.com/",
+                "https://{{secret:Agents/claude/GitHub#username}}.github.com/",
             ),
         ),
         ("not a URL", bearer("GET", "api.github.com/user")),
@@ -463,7 +464,7 @@ fn requests_keefast_wont_send_are_refused_with_what_to_change() {
             "unclosed",
             bearer(
                 "GET",
-                "https://api.github.com/{{secret:claude/GitHub#password",
+                "https://api.github.com/{{secret:Agents/claude/GitHub#password",
             ),
         ),
         ("Host header", with_header("Host")),
@@ -491,7 +492,7 @@ fn an_unknown_reference_is_refused_as_in_run() {
     let mut request = bearer("GET", "https://api.github.com/");
     request.headers.insert(
         "X-Other".to_owned(),
-        "{{secret:claude/Nope#password}}".to_owned(),
+        "{{secret:Agents/claude/Nope#password}}".to_owned(),
     );
 
     let refused = fixture.send(request);
@@ -515,7 +516,7 @@ fn decisions_are_kept_per_host_and_a_prompt_shows_the_request_without_the_secret
     fixture
         .send(bearer(
             "GET",
-            "https://api.github.com/user?q={{secret:claude/GitHub#username}}",
+            "https://api.github.com/user?q={{secret:Agents/claude/GitHub#username}}",
         ))
         .unwrap();
     fixture
@@ -531,7 +532,7 @@ fn decisions_are_kept_per_host_and_a_prompt_shows_the_request_without_the_secret
         prompt.command,
         [
             "GET",
-            "https://api.github.com/user?q={{secret:claude/GitHub#username}}"
+            "https://api.github.com/user?q={{secret:Agents/claude/GitHub#username}}"
         ]
     );
     assert!(prompt.can_remember);
