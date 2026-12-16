@@ -5,7 +5,7 @@
 // fails the way the real one does for the cases screens show (a wrong master key, a name taken).
 //
 // Driving it from the console or agent-browser, for states a screen must show:
-//   __keefastMock.simulate("pairing" | "access" | "access-form" | "login" | "lockUnsaved" | "merge" | "saveFailed"
+//   __keefastMock.simulate("pairing" | "access" | "access-form" | "login" | "lockUnsaved" | "quitUnsaved" | "merge" | "saveFailed"
 //     | "unlocked-none" | "closed" | "dropbox-disconnected" | "sync-offline" | "sync-error"
 //     | "browserError" | "browserNone" | "browserServed" | "configError" | "noTray" | "launched"
 //     | "updates-asked" | "update-available" | "update-manual" | "update-failed"
@@ -254,7 +254,7 @@ const BROWSER_STATUS: Record<MockState["browserHosts"], AppSettings["browser"]> 
     error: true,
     browsers: [],
   },
-  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi).", error: false, browsers: [] },
+  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp, Zen).", error: false, browsers: [] },
   served: { enabled: true, message: "Another keefast is already serving the browser.", error: true, browsers: [] },
 };
 
@@ -265,6 +265,9 @@ interface MockState {
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
   pendingLock: { vault: number; canCancel: boolean } | null;
+  /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
+   * quit, so once nothing is unsaved the mock just stops waiting. */
+  quitAsked: boolean;
   pendingPairing: { id: number; vault: number } | null;
   pendingAccess: { id: number; site: string; formSite: string | null; entries: [number, string][]; asked: number } | null;
   pendingLogin: {
@@ -324,6 +327,7 @@ function initialState(): MockState {
       checkForUpdates: null,
     },
     pendingLock: null,
+    quitAsked: false,
     pendingPairing: null,
     pendingAccess: null,
     pendingLogin: null,
@@ -378,6 +382,7 @@ export type MockScene =
   | "access-form"
   | "login"
   | "lockUnsaved"
+  | "quitUnsaved"
   | "merge"
   | "saveFailed"
   | "unlocked-none"
@@ -493,6 +498,7 @@ export function createMockBackend(): Backend & {
         state.pendingLock = null;
         v.locked = true;
       }
+      if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving))) state.quitAsked = false;
       changed();
     }, 400);
   }
@@ -617,11 +623,11 @@ export function createMockBackend(): Backend & {
       v.entries.filter((e) => !inBin(v, e.group)).map((e) => [v, e] as [MockVault, MockEntry]);
     switch (scope.kind) {
       case "allVaults":
-        return readable().flatMap((v) => v.entries.map((e) => [v, e] as [MockVault, MockEntry]));
+        return readable().flatMap(outsideBin);
       case "vault":
         return readable()
           .filter((v) => v.id === scope.vault)
-          .flatMap((v) => v.entries.map((e) => [v, e] as [MockVault, MockEntry]));
+          .flatMap(outsideBin);
       case "group":
         return readable()
           .filter((v) => v.id === scope.vault)
@@ -798,6 +804,10 @@ export function createMockBackend(): Backend & {
         vaultName: vault(state.pendingLock.vault, false).name,
         canCancel: state.pendingLock.canCancel,
       },
+      pendingQuit: (() => {
+        const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved && !v.saving);
+        return state.quitAsked && unsaved.length > 0 ? { vaults: unsaved.map((v) => ({ vault: v.id, vaultName: v.name })) } : null;
+      })(),
       pendingPairing: state.pendingPairing && {
         id: state.pendingPairing.id,
         vault: state.pendingPairing.vault,
@@ -1437,8 +1447,26 @@ export function createMockBackend(): Backend & {
       changed();
       return null;
     }),
-    // A browser tab can't quit: the mock only answers.
-    quit: command(() => null),
+    // A browser tab can't quit: the mock asks about unsaved changes, as the app does, and
+    // otherwise only answers.
+    quit: command(() => {
+      const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved);
+      if (unsaved.length === 0) return null;
+      state.quitAsked = true;
+      if (state.settings.autosave) unsaved.forEach(save);
+      changed();
+      return null;
+    }),
+    answerQuit: command((answer) => {
+      if (!state.quitAsked) return null;
+      if (answer === "save") {
+        for (const v of state.vaults) if (!v.locked && v.unsaved) save(v);
+      } else {
+        state.quitAsked = false;
+      }
+      changed();
+      return null;
+    }),
     setCheckForUpdates: command((enabled: boolean) => {
       state.settings.checkForUpdates = enabled;
       changed();
@@ -2089,6 +2117,11 @@ export function createMockBackend(): Backend & {
         if (!first) return;
         first.unsaved = true;
         state.pendingLock = { vault: first.id, canCancel: true };
+        break;
+      case "quitUnsaved":
+        if (!first) return;
+        first.unsaved = true;
+        state.quitAsked = true;
         break;
       case "merge": {
         if (!first) return;

@@ -670,8 +670,9 @@ async function syncContextMenus(): Promise<void> {
 }
 
 export default defineBackground(() => {
-  // Pages' scripts never read the extension's storage: Pairings live there.
-  void browser.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  // Pages' scripts never read the extension's storage: Pairings live there. Firefox has no
+  // `setAccessLevel`, and there the extension's own scripts in pages can read it too.
+  void browser.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
 
   browser.runtime.onMessage.addListener(onMessage);
 

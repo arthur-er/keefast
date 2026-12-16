@@ -40,6 +40,7 @@ function snapshot(clipboardClearsIn: number | null, revision = 1): WorkspaceSnap
     vaultToUnlock: null,
     recentVaults: [],
     tags: [],
+    pendingQuit: null,
     pendingLock: null,
     pendingPairing: null,
     pendingAccess: null,
