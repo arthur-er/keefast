@@ -569,6 +569,7 @@ fn allowing_gh_doesnt_allow_curl() {
         AgentError::NotAllowed {
             reference: "Agents/claude/GitHub#password".to_owned(),
             program: "curl".to_owned(),
+            shell: false,
         }
     );
 }

@@ -42,7 +42,7 @@ use crate::http::{
     Hop, HttpRequest, HttpResponse, HttpTransport, MAX_REDIRECTS, MAX_REQUEST_BODY,
     NetworkTransport, Template, basic_auth, body_text, expand, is_redirect, percent_encode,
 };
-use crate::programs::program_name;
+use crate::programs::{is_shell_or_interpreter, program_name};
 use crate::run::Redactor;
 use crate::scope::{PairingScope, ReferenceError, ScopeError};
 pub use writes::{CreateEntry, StoreSecret, WrittenEntry};
@@ -183,13 +183,14 @@ pub enum AgentError {
     NoField(String),
     #[error("no program to run was given")]
     NoProgram,
-    #[error(
-        "the user hasn't allowed this Agent pairing to use {reference} with {program}, and there \
-         is no Approver to ask them now: ask them to open keefast on their desktop, paired with \
-         this host as an Approver, to allow it in keefast's Entry editor, under Agents, or to \
-         give this pairing a Standing approval on its Group, to work unattended, then try again"
-    )]
-    NotAllowed { reference: String, program: String },
+    #[error("{}", not_allowed(reference, program, *shell))]
+    NotAllowed {
+        reference: String,
+        program: String,
+        /// Whether `program` is a shell or an interpreter, whose answer is never remembered.
+        #[serde(default)]
+        shell: bool,
+    },
     #[error(
         "the user didn't answer within 60 seconds whether this Agent pairing may use {reference} \
          with {program}, so it was denied: ask them to watch for keefast's prompt, then try again"
@@ -262,6 +263,28 @@ pub enum AgentError {
          both to the same version"
     )]
     Mismatch(String),
+}
+
+/// What [`AgentError::NotAllowed`] tells the Agent: where the user can allow the use ahead of
+/// time, which for a shell or an interpreter is only a Standing approval with its shells box.
+fn not_allowed(reference: &str, program: &str, shell: bool) -> String {
+    if shell {
+        format!(
+            "{program} is a shell or an interpreter, which can run anything, so the user is asked \
+             each time it uses {reference}, and there is no Approver to ask them now: only a \
+             Standing approval on its Group with \"also shells and interpreters\" ticked lets it \
+             run unasked. Ask them to open keefast on their desktop, paired with this host as an \
+             Approver, or to give this pairing such a Standing approval, then try again"
+        )
+    } else {
+        format!(
+            "the user hasn't allowed this Agent pairing to use {reference} with {program}, and \
+             there is no Approver to ask them now: ask them to open keefast on their desktop, \
+             paired with this host as an Approver, to allow it in keefast's Entry editor, under \
+             Agents, or to give this pairing a Standing approval on its Group, to work \
+             unattended, then try again"
+        )
+    }
 }
 
 impl From<ScopeError> for AgentError {
@@ -804,6 +827,9 @@ impl AgentSession {
                         _ => AgentError::NotAllowed {
                             reference,
                             program: name.clone(),
+                            // Its answer is never remembered, so only the shells box allows it.
+                            shell: matches!(used_for, UseFor::Program(program)
+                                if is_shell_or_interpreter(program)),
                         },
                     }),
                 ),

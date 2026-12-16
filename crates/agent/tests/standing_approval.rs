@@ -401,6 +401,27 @@ fn shells_and_interpreters_ask_unless_the_approvals_shells_box_is_ticked() {
 }
 
 #[test]
+fn a_shell_with_no_approver_to_ask_is_told_only_a_standing_approval_with_its_shells_box_ticked_runs_it_unasked()
+ {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+
+    let refused = fixture.run("bash", &[GITHUB]).unwrap_err();
+    let program = fixture.run("gh", &[BANK]).unwrap_err();
+
+    assert!(
+        matches!(refused, AgentError::NotAllowed { shell: true, .. }),
+        "{refused:?}"
+    );
+    let told = refused.to_string();
+    assert!(told.contains("bash"), "{told}");
+    assert!(told.contains("\"also shells and interpreters\""), "{told}");
+    assert!(!told.contains("Entry editor"), "{told}");
+    // Any other program is still pointed to the Entry editor too.
+    assert!(not_allowed(program));
+}
+
+#[test]
 fn a_run_naming_secrets_from_several_groups_proceeds_unasked_only_if_each_is_allowed() {
     let fixture = Fixture::new();
     fixture.approve(fixture.dev, None, false);
