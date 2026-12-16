@@ -36,3 +36,7 @@ So keefast gains a second kind of pairing, the **Gateway pairing**, for another 
 - **ADR 0005's Agent pairings** gain a kind, `agent` or `gateway`, and Gateway pairings are stored beside Agent pairings. See its update of 2026-11-17.
 - **A gateway needs its Headless host unlocked to work at all.** For agentes-chat the docs recommend a Vault kept for Agents, unlocked unattended from a Key file and run by the NixOS module (#154), and say plainly what that gives up (ADR 0004).
 - **agentes-chat's side** is a Vault source module in agentes-chat, outside keefast. It needs one change to agentes-chat's engine: telling a write refused for one item (`not_writable`) from a credential that may only read (`read_only`), which agentes-chat records for the whole connection.
+
+## Update 2026-12-16: scope and unattended use
+
+A Gateway pairing takes any scope, as an Agent pairing does, and each Group it is given carries a Standing approval. Resolving an Entry marked Always ask now waits for an Approver, and is denied with none online. Writes beyond its own subgroup follow "may write in its scope". See ADR 0016.
