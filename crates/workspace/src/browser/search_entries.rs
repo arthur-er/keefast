@@ -10,6 +10,10 @@
 //! With a `form`, such as `payment`, the search finds only Entries with data that fills that
 //! kind of form, such as a Card (`keefast-fill-form`, ADR 0010), and an empty query lists them
 //! all, up to the palette's few: a Vault holds few of them, and the palette lists them by name.
+//!
+//! The popup searches too, also on a tab with no site, such as a new tab page or a PDF: a search
+//! naming no `url` leaves out no Entry for being denied a site, since there is none, and reaches
+//! the same Vaults. Each result names its Vault, as the user sees it in keefast.
 
 use keefast_core::{
     AccessDecision, BrowserEntry, DefaultAccessPolicy, EntryId, EntrySearch, EntrySort, Site,
@@ -56,13 +60,19 @@ impl BrowserSession {
         request: &Map<String, Value>,
     ) -> Result<BrowserReply, ProtocolError> {
         let (request, message) = self.decrypt(request)?;
-        let site = Site::parse(text(&message, "url")).ok_or(ProtocolError::NoUrlProvided)?;
-        let hosts = hosts(&site, text(&message, "submitUrl"));
+        let url = text(&message, "url");
+        // No site, no Access decisions to honour: nothing is denied it.
+        let hosts = if url.is_empty() {
+            Vec::new()
+        } else {
+            let site = Site::parse(url).ok_or(ProtocolError::NoUrlProvided)?;
+            hosts(&site, text(&message, "submitUrl"))
+        };
         let keys = keys(&message);
         let search = EntrySearch::new(text(&message, "query"));
         let form = text(&message, "form");
         let fills: Vec<_> = workspace.fills_for(form).collect();
-        let found: Vec<(VaultId, BrowserEntry)> = if search.is_empty() && form.is_empty() {
+        let found: Vec<(&OpenVault, BrowserEntry)> = if search.is_empty() && form.is_empty() {
             Vec::new()
         } else {
             let offered = searchable(workspace, &keys).flat_map(|open| {
@@ -71,10 +81,11 @@ impl BrowserSession {
                     .entries_for_browsers()
                     .into_iter()
                     .filter(move |found| {
-                        found.entry.access_decision(hosts) != Some(AccessDecision::Deny)
+                        (hosts.is_empty()
+                            || found.entry.access_decision(hosts) != Some(AccessDecision::Deny))
                             && (form.is_empty() || fills.iter().any(|fill| fill.is_on(found.entry)))
                     })
-                    .map(move |found| (open.id, found))
+                    .map(move |found| (open, found))
             });
             search.rank(offered, |(_, found)| found.entry, EntrySort::Title)
         };
@@ -83,7 +94,7 @@ impl BrowserSession {
             .take(MAX_RESULTS)
             .map(
                 |(
-                    _,
+                    open,
                     BrowserEntry {
                         entry, group_path, ..
                     },
@@ -94,6 +105,7 @@ impl BrowserSession {
                         "login": entry.username(),
                         "url": entry.url(),
                         "group": group_path.join(" / "),
+                        "vault": open.display_name(),
                         "hasTotp": matches!(entry.totp(), Some(Ok(_))),
                     })
                 },
