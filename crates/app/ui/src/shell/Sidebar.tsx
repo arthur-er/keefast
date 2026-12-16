@@ -86,10 +86,12 @@ function NavItem({
       className={cn("nav-item w-full text-left", selected && "is-selected", className)}
       style={{ paddingLeft: 8 + depth * 16 }}
       aria-current={selected ? "page" : undefined}
-      onClick={() => {
-        actions.showBrowser();
-        showScope(scope);
-      }}
+      onClick={() =>
+        actions.leave(() => {
+          actions.showBrowser();
+          showScope(scope);
+        })
+      }
     >
       {icon}
       <span className="truncate">{label}</span>
@@ -103,10 +105,11 @@ function VaultSwitcher({ current }: { current: VaultSummary }) {
   const snapshot = useWorkspace().data;
   const showScope = useShowScope();
   const { actions } = useShell();
-  const show = (scope: Scope) => {
-    actions.showBrowser();
-    showScope(scope);
-  };
+  const show = (scope: Scope) =>
+    actions.leave(() => {
+      actions.showBrowser();
+      showScope(scope);
+    });
   return (
     <Menu>
       <MenuTrigger asChild>
@@ -389,10 +392,12 @@ function ColorSection() {
                   className={cn("vb-color p-0", selected && "is-selected")}
                   aria-label={`${COLOR_NAMES[color]} Entries`}
                   aria-pressed={selected}
-                  onClick={() => {
-                    actions.showBrowser();
-                    showScope(scope);
-                  }}
+                  onClick={() =>
+                    actions.leave(() => {
+                      actions.showBrowser();
+                      showScope(scope);
+                    })
+                  }
                 >
                   <span className="dot" style={{ background: colorVar(color) }} />
                 </button>

@@ -3,7 +3,7 @@
 // preview coloured by kind of character with the recipe's strength, "Use password" to fill the
 // field, and "Settings…" for the defaults in General Settings.
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { CaseSensitive, CircleAlert, RefreshCw, SlidersHorizontal, WholeWord } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
@@ -31,7 +31,11 @@ const CLASSES = [
 ] as const;
 
 /** The password field (`children`, holding a `GeneratorTrigger`) with the popover under it.
- * `onOpenSettings` is its "Settings…" link, to General Settings' password generator section. */
+ * `onOpenSettings` is its "Settings…" link, to General Settings' password generator section.
+ *
+ * Opening it moves the focus into it, onto the generator itself rather than its first control, so
+ * its keys work at once, Ctrl G from the password field included: R generates another password
+ * and Enter uses it, where they would otherwise type into the field. */
 export function GeneratorPopover({
   open,
   onOpenChange,
@@ -45,6 +49,7 @@ export function GeneratorPopover({
   onOpenSettings?: () => void;
   children: ReactNode;
 }) {
+  const generator = useRef<HTMLDivElement>(null);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild>{children}</PopoverAnchor>
@@ -53,9 +58,13 @@ export function GeneratorPopover({
           align="end"
           className="gp"
           aria-label="Generate a password"
-          onOpenAutoFocus={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            generator.current?.focus({ preventScroll: true });
+          }}
         >
           <Generator
+            focusRef={generator}
             onUse={(password) => {
               onUse(password);
               onOpenChange(false);
@@ -77,7 +86,16 @@ export function GeneratorPopover({
 /** What opens the generator: a button inside the field. */
 export const GeneratorTrigger = PopoverTrigger;
 
-function Generator({ onUse, onOpenSettings }: { onUse: (password: string) => void; onOpenSettings?: () => void }) {
+function Generator({
+  focusRef,
+  onUse,
+  onOpenSettings,
+}: {
+  /** The element its keys are listened on, focused when the popover opens. */
+  focusRef: RefObject<HTMLDivElement | null>;
+  onUse: (password: string) => void;
+  onOpenSettings?: () => void;
+}) {
   const saved = useSettings().data?.generator;
   const limits = useQuery({ queryKey: keys.generatorLimits, queryFn: api.generatorLimits }).data;
   const [options, setOptions] = useState<GeneratorOptions>(() => saved ?? FALLBACK);
@@ -126,6 +144,9 @@ function Generator({ onUse, onOpenSettings }: { onUse: (password: string) => voi
 
   return (
     <div
+      ref={focusRef}
+      tabIndex={-1}
+      className="outline-none"
       onKeyDown={(event) => {
         const target = event.target as HTMLElement;
         if (event.key === "Enter" && !(target instanceof HTMLButtonElement)) {

@@ -50,7 +50,7 @@
   .vb-f > .k { color: var(--fg-2); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vb-f > .v { min-width: 0; display: flex; align-items: center; gap: 8px; }
   .vb-f > .v .val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; padding: 2px 6px; margin: 0 -6px; cursor: default; }
-  .vb-f > .v .val.can-copy:hover { background: var(--bg-hover); }
+  .vb-f > .v.can-copy .val:hover { background: var(--bg-hover); }
   .vb-f > .acts { display: flex; align-items: center; gap: 2px; }
   .vb-f .acts .kbds { opacity: 0; transition: opacity var(--dur-fast) var(--ease); margin-right: 4px; }
   .vb-f:hover .acts .kbds { opacity: 1; }

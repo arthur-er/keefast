@@ -35,7 +35,9 @@ export function Overlays() {
   }
 }
 
-function Confirm({ overlay, onClose, onOpenChange }: { overlay: ConfirmOverlay; onClose: () => void; onOpenChange: (open: boolean) => void }) {
+/** A confirmation. A dangerous one (`danger`) starts on Cancel, so Enter, like Escape, keeps
+ * things as they are; only a click (or tabbing to it) does what it can't undo. */
+export function Confirm({ overlay, onClose, onOpenChange }: { overlay: ConfirmOverlay; onClose: () => void; onOpenChange: (open: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   return (
     <Dialog
@@ -45,13 +47,13 @@ function Confirm({ overlay, onClose, onOpenChange }: { overlay: ConfirmOverlay; 
       description={overlay.description}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
+          <Button variant="ghost" autoFocus={overlay.danger} onClick={onClose}>
+            {overlay.cancelLabel ?? "Cancel"}
           </Button>
           <Button
             variant={overlay.danger ? "danger" : "primary"}
             disabled={busy}
-            autoFocus
+            autoFocus={!overlay.danger}
             onClick={async () => {
               setBusy(true);
               try {

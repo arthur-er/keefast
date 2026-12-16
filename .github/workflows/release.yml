@@ -68,7 +68,8 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   # The Companion extension is the same on every platform, so it ships once, as its own zip,
-  # rather than inside each platform's package.
+  # rather than inside each platform's package: one for Chromium-family browsers, and one for
+  # Firefox-family browsers, unsigned, beside it.
   extension:
     name: Companion extension
     needs: version
@@ -90,7 +91,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm zip
-      - run: mv .output/keefast-companion-*.zip "keefast-companion-$VERSION.zip"
+      # The Firefox zip first, so that the Chromium one is all that is left to match.
+      - run: |
+          mv .output/keefast-companion-*-firefox.zip "keefast-companion-$VERSION-firefox.zip"
+          mv .output/keefast-companion-*.zip "keefast-companion-$VERSION.zip"
         env:
           VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4

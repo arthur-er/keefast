@@ -10,6 +10,7 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
     denyPairing: vi.fn(() => new Promise(() => {})),
     getEntry: () => new Promise(() => {}),
@@ -39,6 +40,7 @@ function snapshot(pending: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     recentVaults: [],
     tags: [],
     pendingLock: null,
+    pendingQuit: null,
     pendingPairing: null,
     pendingAccess: null,
     pendingLogin: null,
@@ -122,6 +124,8 @@ beforeEach(() => {
   vi.mocked(api.answerAgentConsent).mockClear();
   vi.mocked(api.approvePairing).mockClear();
   vi.mocked(api.saveLogin).mockClear();
+  vi.mocked(api.denyPairing).mockClear();
+  vi.mocked(api.answerQuit).mockClear();
 });
 
 afterEach(() => {
@@ -165,6 +169,73 @@ describe("Allow", () => {
     expect(button(/^Deny/).disabled).toBe(false);
     fireEvent.click(button(/^Deny/));
     expect(api.answerAccess).toHaveBeenCalledWith(7, false, false);
+  });
+});
+
+describe("Allow or Deny, once answered", () => {
+  it("sends nothing more: a second click or Escape answers nothing", () => {
+    show(access());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAccess).toHaveBeenCalledTimes(1);
+    expect(api.answerAccess).toHaveBeenCalledWith(7, true, false);
+    expect(button(/^Allow/).disabled).toBe(true);
+    expect(button(/^Deny/).disabled).toBe(true);
+  });
+});
+
+describe("Deny on a Pairing request", () => {
+  it("shows Escape as its key, and answers once", () => {
+    show(pairing);
+
+    expect(button(/^Deny/).querySelector("kbd")).toBeTruthy();
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.denyPairing).toHaveBeenCalledTimes(1);
+    expect(button(/^Deny/).disabled).toBe(true);
+    expect(button(/^Pair/).disabled).toBe(true);
+  });
+});
+
+describe("quitting with unsaved changes", () => {
+  const quit = (names: string[]) =>
+    snapshot({ pendingQuit: { vaults: names.map((vaultName, vault) => ({ vault, vaultName })) } });
+
+  it("names the Vault and asks to save before quitting, Save and quit first", () => {
+    show(quit(["Personal"]));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(document.activeElement).toBe(button(/^Save and quit/));
+    fireEvent.click(button(/^Save and quit/));
+    expect(api.answerQuit).toHaveBeenCalledWith("save");
+  });
+
+  it("counts the Vaults when several have unsaved changes", () => {
+    show(quit(["Personal", "Work"]));
+
+    expect(screen.getByRole("alertdialog", { name: "2 Vaults have unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(screen.getByText("Personal")).toBeTruthy();
+    expect(screen.getByText("Work")).toBeTruthy();
+  });
+
+  it("stays with Escape, and quits without saving only on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(api.answerQuit).toHaveBeenCalledWith("cancel");
+  });
+
+  it("discards on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.click(button(/^Discard/));
+    expect(api.answerQuit).toHaveBeenCalledWith("discard");
   });
 });
 
@@ -335,6 +406,29 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     fireEvent.click(button(/^Approve/));
 
     expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", ["shared"], true);
+  });
+
+  it("approves with Enter from any field of the form, not only the code's", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+    const name = screen.getByLabelText("Agent pairing name");
+    fireEvent.change(name, { target: { value: "executor" } });
+
+    fireEvent.keyDown(name, { key: "Enter" });
+
+    expect(api.answerAgentConsent).toHaveBeenCalledTimes(1);
+    expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", [], false);
+  });
+
+  it("leaves Enter on a checkbox row to toggle it", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "shared" }), { key: "Enter" });
+
+    expect(api.answerAgentConsent).not.toHaveBeenCalled();
   });
 
   it("denies with Escape", () => {

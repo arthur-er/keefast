@@ -17,6 +17,7 @@ mod generator;
 mod locking;
 mod master_key;
 mod os_lock;
+mod quitting;
 mod secret_store;
 mod storage;
 mod unlock_secrets;
@@ -46,7 +47,8 @@ pub use browser::{
     ProtocolError,
 };
 pub use browser_hosts::{
-    ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME, NativeMessagingHosts,
+    ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
+    LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
@@ -67,6 +69,7 @@ pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
 pub use os_lock::watch_os_lock;
 #[cfg(target_os = "linux")]
 pub use os_lock::watch_os_lock_on;
+pub use quitting::UnsavedQuit;
 pub use secret_store::{OsSecretStore, SecretStore, SecretStoreError};
 pub use storage::{
     LocalStorage, Revision, StorageError, StorageProvider, StoredFile, VaultLocation, Watch,
@@ -91,7 +94,9 @@ impl VaultId {
 /// Vault's Smart lists, or the Entries of every open Vault with a tag or colour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryScope {
+    /// Every open Vault's Entries outside the Recycle Bin.
     AllVaults,
+    /// One Vault's Entries outside the Recycle Bin.
     Vault(VaultId),
     Group(VaultId, GroupId),
     /// The Vault's Entries outside the Recycle Bin that the Smart list picks.
@@ -705,6 +710,8 @@ pub struct Workspace {
     on_file_change: Option<Arc<dyn Fn(VaultId) + Send + Sync>>,
     merges: Vec<MergeReport>,
     favicons: favicons::Favicons,
+    /// Whether the user asked to quit, and what keefast waits for before it may.
+    quit: quitting::Quit,
 }
 
 impl Workspace {
@@ -745,6 +752,7 @@ impl Workspace {
             on_file_change: None,
             merges: Vec::new(),
             favicons: Default::default(),
+            quit: Default::default(),
         }
     }
 
@@ -1364,12 +1372,20 @@ impl Workspace {
             EntryScope::Color(color) => self.marked_entries(|entry| entry.color() == Some(color)),
             EntryScope::AllVaults => self
                 .readable_vaults()
-                .flat_map(|open| listed(open.id, open.vault.root()))
+                .flat_map(|open| {
+                    entries_outside_recycle_bin(&open.vault).map(|entry| ListedEntry {
+                        vault: open.id,
+                        entry,
+                    })
+                })
                 .collect(),
             EntryScope::Vault(vault) => self
                 .readable_vault(vault)
                 .into_iter()
-                .flat_map(|open| listed(vault, open.vault.root()))
+                .flat_map(|open| {
+                    entries_outside_recycle_bin(&open.vault)
+                        .map(move |entry| ListedEntry { vault, entry })
+                })
                 .collect(),
             EntryScope::Group(vault, group) => self
                 .group(vault, group)

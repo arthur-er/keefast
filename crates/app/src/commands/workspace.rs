@@ -36,6 +36,8 @@ pub struct WorkspaceSnapshot {
     pub tags: Vec<String>,
     /// A Vault waiting to lock until the user says what to do with its unsaved changes.
     pub pending_lock: Option<PendingLock>,
+    /// keefast waiting to quit until the user says what to do with unsaved changes.
+    pub pending_quit: Option<PendingQuit>,
     pub pending_pairing: Option<PendingPairing>,
     pub pending_access: Option<PendingAccess>,
     pub pending_login: Option<PendingLogin>,
@@ -165,6 +167,22 @@ pub struct PendingLock {
     /// Whether the user may call the lock off: not when idle time, the OS locking or a suspend
     /// asked for it, since whoever is at the keyboard may not be the user.
     pub can_cancel: bool,
+}
+
+/// The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
+/// don't quit (`answer_quit`).
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingQuit {
+    pub vaults: Vec<UnsavedVault>,
+}
+
+/// A Vault with unsaved changes, as quitting asks about it.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsavedVault {
+    pub vault: VaultId,
+    pub vault_name: String,
 }
 
 /// A pending browser request, by number. Answer the one in the snapshot.
@@ -390,6 +408,17 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
             vault_name: crate::core::vault_name(workspace, vault),
             can_cancel: workspace.can_cancel_lock(vault),
         }),
+        pending_quit: Some(workspace.pending_quit())
+            .filter(|vaults| !vaults.is_empty())
+            .map(|vaults| PendingQuit {
+                vaults: vaults
+                    .into_iter()
+                    .map(|vault| UnsavedVault {
+                        vault: vault.into(),
+                        vault_name: crate::core::vault_name(workspace, vault),
+                    })
+                    .collect(),
+            }),
         pending_pairing: workspace.pending_pairing().map(|pending| PendingPairing {
             id: RequestId::of(pending.id.as_u64()),
             vault: pending.vault.into(),

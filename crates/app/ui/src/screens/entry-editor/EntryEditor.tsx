@@ -1,11 +1,15 @@
 // Entry editor A: the selected Entry (or a new one) edited in place in Vault browser C's detail
-// area. "Done" (Ctrl S) saves every change at once; "Cancel" (Esc) drops them. Attachments,
-// custom icons and a saved Entry's TOTP apply as they are made: they have commands of their own.
+// area. "Done" (Ctrl S) saves every change at once; "Cancel" (Esc) drops them, after asking.
+// Attachments, custom icons and a saved Entry's TOTP apply as they are made: they have commands of
+// their own.
 // Plugins' facets with an editor section (a Card) are sections after Login, added beside
 // "+ Field" and saved with the Entry.
 //
 // The editor stays on what it edits while the list's selection moves: moving away asks before
-// dropping unsaved changes, and otherwise just shows the newly selected Entry.
+// dropping unsaved changes, and otherwise just shows the newly selected Entry. Every other way out
+// asks the same question first: Cancel and Esc, and the shell's own (the Sidebar, settings pages,
+// Open a Vault, the palette's and the shortcuts' commands), through the guard the editor sets on
+// the shell (`ShellActions.guardLeaving`).
 //
 // A Merge can change the Entry while it is being edited. Saving is then refused, so the change
 // made elsewhere is never overwritten unseen: the user reloads the Entry, or keeps their edits,
@@ -75,6 +79,7 @@ export function EntryEditorHost() {
       title: title.current ? `Discard your changes to “${title.current}”?` : "Discard the new Entry?",
       description: "They haven't been saved. Keep editing to save them with Done.",
       confirmLabel: "Discard",
+      cancelLabel: "Keep editing",
       danger: true,
       onConfirm: () => {
         dirty.current = false;
@@ -82,6 +87,13 @@ export function EntryEditorHost() {
       },
     });
   };
+  // The shell asks the same question before it takes the user elsewhere.
+  const latestLeave = useRef(leave);
+  latestLeave.current = leave;
+  useEffect(() => {
+    actions.guardLeaving((proceed) => latestLeave.current(proceed));
+    return () => actions.guardLeaving(null);
+  }, [actions]);
 
   // A new Entry asked for: taken at once, edited after asking about changes to this one.
   useEffect(() => {
@@ -319,11 +331,13 @@ function EditorForm({
     await onReload();
     toast(<>Reloaded {entry.title}</>, { icon: "check" });
   };
-  const cancel = () => {
-    if (changed) toast("Changes discarded", { icon: X });
-    dirty.current = false;
-    actions.showEntry();
-  };
+  /** Cancel and Esc: back to the Entry, after asking when that drops unsaved changes. */
+  const cancel = () =>
+    leave(() => {
+      if (changed) toast("Changes discarded", { icon: X });
+      dirty.current = false;
+      actions.showEntry();
+    });
 
   // Ctrl S (or Ctrl Enter) is Done here, before the app saves every Vault with it; Esc cancels
   // once popovers and fields have had it.

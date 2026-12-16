@@ -498,8 +498,14 @@ export const commands = {
 	saveLogin: (id: RequestId, target: LoginTarget, edits: LoginEdits) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target, edits })),
 	/**  Turns the captured login down: nothing is saved. */
 	cancelLogin: (id: RequestId) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_login", { id })),
-	/**  Quits keefast, as the Tray's Quit does: what it copied is cleared on the way out. */
+	/**
+	 *  Quits keefast, as the Tray's Quit does: with unsaved changes it asks first
+	 *  (`pendingQuit` in the snapshot), and it waits for saves running. What it copied is cleared on
+	 *  the way out.
+	 */
 	quit: () => typedError<null, ApiError>(__TAURI_INVOKE("quit")),
+	/**  Answers whether to save the unsaved changes before quitting. */
+	answerQuit: (answer: QuitAnswer) => typedError<null, ApiError>(__TAURI_INVOKE("answer_quit", { answer })),
 };
 
 /** Events */
@@ -1501,6 +1507,14 @@ export type PendingPairing = {
 	vaultName: string,
 };
 
+/**
+ *  The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
+ *  don't quit (`answer_quit`).
+ */
+export type PendingQuit = {
+	vaults: UnsavedVault[],
+};
+
 /**  Something a Plugin may do, granted when it is installed. Its Owned fields are listed apart. */
 export type PluginCapability = 
 /**  Its hooks see the protected values of its Owned fields, to label them. */
@@ -1618,6 +1632,15 @@ export type ProblemView = {
 /**  Which Storage provider holds a Vault file. */
 export type Provider = "local" | "dropbox";
 
+/**  The user's answer when quitting with unsaved changes. */
+export type QuitAnswer = 
+/**  Save the changes, then quit. If a save fails, keefast doesn't quit and asks again. */
+"save" | 
+/**  Quit without saving: the changes are lost. */
+"discard" | 
+/**  Don't quit. */
+"cancel";
+
 /**  An Access decision remembered on an Entry, for one host. */
 export type RememberedAccessView = {
 	host: string,
@@ -1718,6 +1741,12 @@ export type TotpState = "none" | "set" |
  *  `get_totp_code`.
  */
 export type TotpView = { status: "ready"; digits: number; period: number; algorithm: TotpAlgorithmChoice; steam: boolean } | { status: "unreadable"; reason: string };
+
+/**  A Vault with unsaved changes, as quitting asks about it. */
+export type UnsavedVault = {
+	vault: VaultId,
+	vaultName: string,
+};
 
 /**
  *  keefast's version, whether this install updates itself, and where updating stands. Sent to
@@ -1839,6 +1868,8 @@ export type WorkspaceSnapshot = {
 	tags: string[],
 	/**  A Vault waiting to lock until the user says what to do with its unsaved changes. */
 	pendingLock: PendingLock | null,
+	/**  keefast waiting to quit until the user says what to do with unsaved changes. */
+	pendingQuit: PendingQuit | null,
 	pendingPairing: PendingPairing | null,
 	pendingAccess: PendingAccess | null,
 	pendingLogin: PendingLogin | null,

@@ -83,4 +83,7 @@ pub trait Notifier: Send + Sync {
     /// Brings keefast's window to the front, as when a browser asks something: the user is in
     /// the browser at the time.
     fn bring_to_front(&self);
+
+    /// Exits keefast, once quitting has nothing left to wait for (`AppCore::request_quit`).
+    fn quit(&self);
 }
