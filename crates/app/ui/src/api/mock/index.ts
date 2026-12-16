@@ -323,6 +323,7 @@ function initialState(): MockState {
       downloadFavicons: true,
       generator: structuredClone(DEFAULT_GENERATOR),
       paneWidths: { sidebar: 232, entryList: 360 },
+      collapsedGroups: [],
       shortcuts: {},
       closeToTray: false,
       checkForUpdates: null,
@@ -475,6 +476,59 @@ export function createMockBackend(): Backend & {
       }
     }
     return out;
+  }
+
+  /** Moves an Entry, remembering where it was as KDBX 4.1's `PreviousParentGroup` does. */
+  function moveTo(e: MockEntry, to: string) {
+    e.previousGroup = e.group;
+    e.group = to;
+  }
+
+  /** Deletes an Entry: to the Recycle Bin, or for good when it is in it or there is none. */
+  function removeEntry(v: MockVault, e: MockEntry) {
+    if (v.recycleBin && v.recycleBinEnabled && !inBin(v, e.group)) moveTo(e, v.recycleBin);
+    else v.entries = v.entries.filter((x) => x !== e);
+    if (state.view.entry?.entry === e.id) state.view = { ...state.view, entry: null };
+  }
+
+  /** Moves an Entry out of the Recycle Bin, to the Group it was deleted from when that is still
+   * outside it, or the Vault's top Group, as the real backend does; returns where. */
+  function restoreEntryIn(v: MockVault, e: MockEntry): string {
+    if (!inBin(v, e.group)) throw new MockError("invalid", "The Entry is no longer in the Recycle Bin.");
+    const top = v.groups.find((g) => g.parent === null)!.id;
+    const back =
+      e.group === v.recycleBin && e.previousGroup && v.groups.some((g) => g.id === e.previousGroup) && !inBin(v, e.previousGroup)
+        ? e.previousGroup
+        : top;
+    moveTo(e, back);
+    return back;
+  }
+
+  /** Runs `change` on each Entry, as one edit of each Vault it changed; those it can't find, or
+   * that `change` turns down, are skipped. */
+  function eachEntry(
+    keys: { vault: number; entry: string }[],
+    change: (v: MockVault, e: MockEntry) => boolean,
+  ): { done: { vault: number; entry: string }[]; skipped: { vault: number; entry: string }[] } {
+    const done: { vault: number; entry: string }[] = [];
+    const skipped: { vault: number; entry: string }[] = [];
+    const touched = new Set<MockVault>();
+    for (const key of keys) {
+      const v = state.vaults.find((x) => x.id === key.vault && !x.locked);
+      const e = v?.entries.find((x) => x.id === key.entry);
+      let ok = false;
+      try {
+        ok = !!v && !!e && change(v, e);
+      } catch {
+        ok = false;
+      }
+      if (ok && v) {
+        done.push(key);
+        touched.add(v);
+      } else skipped.push(key);
+    }
+    touched.forEach((v) => edited(v));
+    return { done, skipped };
   }
 
   /** An edit: marks the Vault unsaved, then saves it shortly with autosave on, as the app does. */
@@ -1112,6 +1166,21 @@ export function createMockBackend(): Backend & {
       const v = vault(id);
       return !v.recycleBin || !v.recycleBinEnabled || inBin(v, groupId);
     }),
+    emptyRecycleBin: command((id) => {
+      const v = vault(id);
+      if (!v.recycleBin) return { entries: 0, groups: 0 };
+      const inside = descendants(v, v.recycleBin);
+      inside.delete(v.recycleBin);
+      const entries = v.entries.filter((e) => e.group === v.recycleBin || inside.has(e.group)).length;
+      if (entries === 0 && inside.size === 0) return { entries: 0, groups: 0 };
+      v.entries = v.entries.filter((e) => e.group !== v.recycleBin && !inside.has(e.group));
+      v.groups = v.groups.filter((g) => !inside.has(g.id));
+      if (state.view.entry && state.view.entry.vault === id && !v.entries.some((e) => e.id === state.view.entry!.entry)) {
+        state.view = { ...state.view, entry: null };
+      }
+      edited(v);
+      return { entries, groups: inside.size };
+    }),
     setBrowserGroup: command((id, groupId) => {
       const v = vault(id);
       if (inBin(v, groupId)) throw new MockError("invalid", "Entries from the browser can't be saved in the Recycle Bin.");
@@ -1194,7 +1263,7 @@ export function createMockBackend(): Backend & {
       const made: MockEntry = {
         id: `n${state.nextId++}`, title: "", brand: "", username: "", password: "", url: "", notes: "", tags: [],
         color: null, icon: { kind: "standard", number: 0 }, totp: null, attachments: [], fields: [], expires: null,
-        created: now(), modified: now(), group: groupId, history: [], access: [],
+        created: now(), modified: now(), group: groupId, previousGroup: null, history: [], access: [],
         ...fieldsFrom(input, null),
       };
       v.entries.push(made);
@@ -1224,18 +1293,83 @@ export function createMockBackend(): Backend & {
     moveEntry: command((id, entryId, to) => {
       const [v, e] = entryOf(id, entryId);
       group(v, to);
-      e.group = to;
+      moveTo(e, to);
       edited(v);
       return null;
     }),
     deleteEntry: command((id, entryId) => {
       const [v, e] = entryOf(id, entryId);
-      if (v.recycleBin && v.recycleBinEnabled && !inBin(v, e.group)) e.group = v.recycleBin;
-      else v.entries = v.entries.filter((x) => x !== e);
-      if (state.view.entry?.entry === entryId) state.view = { ...state.view, entry: null };
+      removeEntry(v, e);
       edited(v);
       return null;
     }),
+    restoreEntry: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      const to = restoreEntryIn(v, e);
+      edited(v);
+      return to;
+    }),
+    duplicateEntry: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      if (inBin(v, e.group)) throw new MockError("invalid", "Restore the Entry from the Recycle Bin first.");
+      const copy: MockEntry = {
+        ...structuredClone(e),
+        id: `e${state.nextId++}`,
+        title: `${e.title} - Copy`,
+        created: now(),
+        modified: now(),
+        previousGroup: null,
+        history: [],
+        // Access decisions stay with the original: a site asks again for the copy.
+        access: [],
+      };
+      v.entries.splice(v.entries.indexOf(e) + 1, 0, copy);
+      edited(v);
+      return copy.id;
+    }),
+    moveEntries: command((id, keys, to) => {
+      const v = vault(id);
+      group(v, to);
+      return eachEntry(keys, (ev, e) => {
+        if (ev !== v || e.group === to) return false;
+        moveTo(e, to);
+        return true;
+      });
+    }),
+    deleteEntries: command((keys) =>
+      eachEntry(keys, (v, e) => {
+        removeEntry(v, e);
+        return true;
+      }),
+    ),
+    entriesDeletedForGood: command((keys) =>
+      keys.filter(({ vault: id, entry }) => {
+        const v = state.vaults.find((x) => x.id === id && !x.locked);
+        const e = v?.entries.find((x) => x.id === entry);
+        return !!v && !!e && (!v.recycleBin || !v.recycleBinEnabled || inBin(v, e.group));
+      }).length,
+    ),
+    restoreEntries: command((keys) =>
+      eachEntry(keys, (v, e) => {
+        restoreEntryIn(v, e);
+        return true;
+      }),
+    ),
+    editEntries: command((keys, edit) =>
+      eachEntry(keys, (_, e) => {
+        if (edit.kind === "addTags") {
+          const added = [...new Set(edit.text.split(/[,;:]/).map((tag) => tag.trim()))].filter((tag) => tag && !e.tags.includes(tag));
+          if (added.length === 0) return true;
+          keepHistory(e);
+          e.tags = [...e.tags, ...added];
+        } else {
+          if (e.color === edit.color) return true;
+          keepHistory(e);
+          e.color = edit.color;
+        }
+        return true;
+      }),
+    ),
     setTagColor: command((id, tag, color) => {
       const v = vault(id);
       const colors = { ...v.tagColors };
@@ -1519,6 +1653,13 @@ export function createMockBackend(): Backend & {
       }
       state.settings.shortcuts = changedKeys;
       changed();
+      return null;
+    }),
+    setGroupCollapsed: command((groupId, collapsed) => {
+      const groups = new Set(state.settings.collapsedGroups);
+      if (collapsed) groups.add(groupId);
+      else groups.delete(groupId);
+      state.settings.collapsedGroups = [...groups];
       return null;
     }),
     setPaneWidths: command((widths) => {
@@ -1866,7 +2007,7 @@ export function createMockBackend(): Backend & {
         v.entries.push({
           id: `n${state.nextId++}`, title, brand: "", username, password: pending.password,
           url: `https://${pending.site}`, notes: "", tags: [], color: null, icon: { kind: "standard", number: 1 }, totp: null,
-          attachments: [], fields: [], expires: null, created: now(), modified: now(), group: groupId, history: [], access: [],
+          attachments: [], fields: [], expires: null, created: now(), modified: now(), group: groupId, previousGroup: null, history: [], access: [],
         });
       }
       state.pendingLogin = null;

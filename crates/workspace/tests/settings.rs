@@ -303,3 +303,39 @@ fn shortcuts_are_kept_in_the_config_file() {
     store.save(&config).unwrap();
     assert_eq!(store.load().unwrap().shortcuts, config.shortcuts);
 }
+
+#[test]
+fn collapsed_sidebar_groups_are_remembered_on_this_machine_and_not_in_the_vault() {
+    let store = Arc::new(FakeConfigStore::default());
+    let (mut workspace, _) = workspace_with(store.clone());
+    let vault = workspace
+        .open_vault(&personal_vault(), &UnlockSecrets::password(PASSWORD))
+        .unwrap();
+    let work = workspace.vault(vault).unwrap().vault().root().groups()[0].id();
+    assert!(workspace.collapsed_groups().is_empty());
+
+    workspace.set_group_collapsed(work, true);
+
+    assert!(workspace.collapsed_groups().contains(&work.to_hex()));
+    assert!(
+        store
+            .saved()
+            .unwrap()
+            .collapsed_groups
+            .contains(&work.to_hex())
+    );
+    assert!(!workspace.vault(vault).unwrap().has_unsaved_changes());
+
+    workspace.set_group_collapsed(work, false);
+    assert!(workspace.collapsed_groups().is_empty());
+    assert!(store.saved().unwrap().collapsed_groups.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = FileConfigStore::new(dir.path().join("config.toml"));
+    let config = AppConfig {
+        collapsed_groups: [work.to_hex()].into(),
+        ..AppConfig::default()
+    };
+    file.save(&config).unwrap();
+    assert_eq!(file.load().unwrap(), config);
+}

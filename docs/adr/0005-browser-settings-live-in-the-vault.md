@@ -26,3 +26,9 @@ Agent access decisions are "on each Entry" as far as the user sees them, but the
 ## Update 2026-11-17: Gateway pairings live there too
 
 Agent pairings gain a kind, `agent` or `gateway` (ADR 0015). Gateway pairings are stored beside Agent pairings, with their token hash, for the same reason: one made on a desktop must reach the Headless host that serves the Vault. A pairing stored before kinds existed is an Agent pairing.
+
+## Update 2026-12-16: a duplicated Entry starts without Access decisions
+
+Duplicating an Entry copies its custom data, except the remembered Access decisions (`KeePassXC-Browser Settings`): a site allowed the original has not been allowed the copy, so the Companion extension asks again. Whether an Entry is hidden from the browser is a property of the Entry and is copied. Agent access decisions and other Agent settings are kept in the Vault by Entry UUID (see the update of 2026-11-17), so the copy, with a new UUID, has none either.
+
+The Groups collapsed in the sidebar are a machine-local preference and live in the app config, by Group UUID, with the other window state.

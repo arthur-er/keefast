@@ -39,8 +39,12 @@ A folder-like container in a Vault that holds Entries and other Groups.
 _Avoid_: Folder, category
 
 **Recycle Bin**:
-The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good.
+The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good, and emptying it deletes everything in it for good.
 _Avoid_: Trash, deleted items
+
+**Restore**:
+Moving an Entry out of the Recycle Bin, back to the Group it was deleted from, or to the Vault's top Group when that Group is gone. Undo after a delete restores.
+_Avoid_: Undelete, recover
 
 **Smart list**:
 A list in the sidebar of a Vault's Entries outside the Recycle Bin, picked by what they have rather than where they are: With TOTP, Recently modified (changed in the last 30 days, newest first) and Expired.

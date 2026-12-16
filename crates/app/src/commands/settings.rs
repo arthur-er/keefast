@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use super::Core;
 use super::generator::GeneratorOptions;
 use crate::core::AppCore;
+use crate::dto::GroupId;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::{autostart, browser, shortcuts, tray};
 
@@ -80,6 +81,8 @@ pub struct AppSettings {
     pub download_favicons: bool,
     pub generator: GeneratorOptions,
     pub pane_widths: PaneWidthsView,
+    /// The Groups the user collapsed in the sidebar, on this machine.
+    pub collapsed_groups: Vec<GroupId>,
     /// The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
     /// their defaults. Only those the user changed.
     pub shortcuts: BTreeMap<String, Vec<String>>,
@@ -180,6 +183,11 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
                 sidebar: widths.sidebar,
                 entry_list: widths.entry_list,
             },
+            collapsed_groups: workspace
+                .collapsed_groups()
+                .iter()
+                .map(|hex| GroupId(hex.clone()))
+                .collect(),
             shortcuts: workspace.shortcuts().clone(),
             close_to_tray: workspace.close_to_tray(),
             tray_available: tray::tray_available(),
@@ -294,6 +302,16 @@ pub async fn set_pane_widths(core: Core<'_>, widths: PaneWidthsView) -> ApiResul
             entry_list: widths.entry_list,
         })
     });
+    Ok(())
+}
+
+/// Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
+/// Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_group_collapsed(core: Core<'_>, group: GroupId, collapsed: bool) -> ApiResult<()> {
+    let group = group.resolve()?;
+    core.update_quietly(|workspace| workspace.set_group_collapsed(group, collapsed));
     Ok(())
 }
 

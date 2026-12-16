@@ -23,6 +23,19 @@ export function moveTargets(root: GroupNode, current: GroupId): MoveTarget[] {
   return out;
 }
 
+/** The Groups a Group can move into, in tree order with their depth: every Group of its Vault
+ * but itself, its subgroups, and the Recycle Bin and what is in it. Its parent is `current`. */
+export function groupMoveTargets(root: GroupNode, moving: GroupId): MoveTarget[] {
+  const out: MoveTarget[] = [];
+  const walk = (group: GroupNode, depth: number) => {
+    if (group.inRecycleBin || group.id === moving) return;
+    out.push({ group, depth, current: group.children.some((child) => child.id === moving) });
+    group.children.forEach((child) => walk(child, depth + 1));
+  };
+  walk(root, 0);
+  return out;
+}
+
 /** "3 Entries", "1 Entry", "No Entries": what is right in a Group. */
 export function entriesIn(group: GroupNode): string {
   const count = group.entryCount;

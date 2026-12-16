@@ -6,6 +6,7 @@ mod attachments;
 mod background;
 mod browser;
 mod browser_hosts;
+mod bulk;
 mod cache;
 mod clipboard;
 mod clock;
@@ -50,6 +51,7 @@ pub use browser_hosts::{
     ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
     LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
+pub use bulk::{EntriesChanged, EntryRef};
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
@@ -925,6 +927,25 @@ impl Workspace {
         let changed = match keys {
             Some(keys) => self.config.shortcuts.insert(name.to_owned(), keys.clone()) != Some(keys),
             None => self.config.shortcuts.remove(name).is_some(),
+        };
+        if changed {
+            self.save_config();
+        }
+    }
+
+    /// The Groups the user collapsed in the sidebar, by UUID in hex.
+    pub fn collapsed_groups(&self) -> &std::collections::BTreeSet<String> {
+        &self.config.collapsed_groups
+    }
+
+    /// Collapses or expands a Group in the sidebar, and remembers it in the app config, on this
+    /// machine only: the Vault file isn't changed.
+    pub fn set_group_collapsed(&mut self, group: GroupId, collapsed: bool) {
+        let hex = group.to_hex();
+        let changed = if collapsed {
+            self.config.collapsed_groups.insert(hex)
+        } else {
+            self.config.collapsed_groups.remove(&hex)
         };
         if changed {
             self.save_config();
