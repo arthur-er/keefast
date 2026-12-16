@@ -254,7 +254,7 @@ const BROWSER_STATUS: Record<MockState["browserHosts"], AppSettings["browser"]> 
     error: true,
     browsers: [],
   },
-  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi).", error: false, browsers: [] },
+  none: { enabled: true, message: "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp, Zen).", error: false, browsers: [] },
   served: { enabled: true, message: "Another keefast is already serving the browser.", error: true, browsers: [] },
 };
 

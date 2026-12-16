@@ -46,7 +46,8 @@ pub use browser::{
     ProtocolError,
 };
 pub use browser_hosts::{
-    ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME, NativeMessagingHosts,
+    ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
+    LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
