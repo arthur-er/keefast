@@ -12,7 +12,11 @@ function createBrowserMock(keefast: FakeKeefast) {
     onPermissionsAdded: [] as (() => void | Promise<void>)[],
     onPermissionsRemoved: [] as (() => void | Promise<void>)[],
     onTabRemoved: [] as ((tabId: number) => void)[],
-    onTabUpdated: [] as ((tabId: number, change: { url?: string }) => void)[],
+    onTabUpdated: [] as ((
+      tabId: number,
+      change: { url?: string; status?: string },
+      tab?: { url?: string },
+    ) => void)[],
     onInstalled: [] as (() => void)[],
     onContextMenuClicked: [] as ((
       info: { menuItemId: string | number; frameUrl?: string },
@@ -749,7 +753,7 @@ describe("logins submitted with the Field icons on", () => {
     await pairExtension();
     await tell({ type: "username-step", username: "alice@example.com" });
     for (const listener of mock.listeners.onTabUpdated) {
-      listener(1, { url: "https://elsewhere.test/" });
+      listener(1, { status: "loading", url: "https://elsewhere.test/" });
     }
     await tell({ type: "submitted", login: { username: "", password: "s3cret" } });
 
@@ -894,7 +898,7 @@ describe("logins submitted with the Field icons on", () => {
 });
 
 describe("a tab going to another page", () => {
-  it("closes its Command palette, which no longer answers", async () => {
+  it("closes its Command palette, which no longer answers, but not for an address a script changes", async () => {
     await pairExtension();
     keefast.entries.set("shop.test", [
       { uuid: "0011", name: "A", username: "a", password: "1" },
@@ -926,8 +930,14 @@ describe("a tab going to another page", () => {
       );
     expect(fromPalette()).toEqual([true]);
 
+    // A single-page site changing its address keeps the palette.
     for (const listener of mock.listeners.onTabUpdated) {
-      listener(1, { url: "https://shop.test/account" });
+      listener(1, { url: "https://shop.test/login#password" }, { url: "https://shop.test/login#password" });
+    }
+    expect(fromPalette()).toEqual([true]);
+
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { status: "loading", url: "https://shop.test/account" });
     }
 
     expect(fromPalette()).toEqual([false]);

@@ -753,15 +753,16 @@ export default defineBackground(() => {
     loginFrames.delete(tab);
     companion.navigated(tab);
   });
-  browser.tabs.onUpdated.addListener((tab, change) => {
-    if (change.url === undefined) return;
+  browser.tabs.onUpdated.addListener((tab, change, info) => {
+    // A page loading, not a script changing its address as single-page sites do between steps.
+    if (change.status !== "loading") return;
     // The page went: its palette and its frames with it, and the first steps of sign-ins on
     // any other site.
     palettes.delete(tab);
     loginFrames.delete(tab);
     let origin: string | undefined;
     try {
-      origin = new URL(change.url).origin;
+      origin = new URL(change.url ?? info?.url ?? "").origin;
     } catch {
       origin = undefined;
     }
