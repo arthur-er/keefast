@@ -21,6 +21,18 @@
   .C-row:hover { background: var(--bg-hover); }
   .C-row.is-selected { background: var(--bg-active); }
   .C-row.is-ctx, .C-row[data-state="open"] { box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .C-row.is-marked { background: var(--accent-bg); }
+  .C-row.is-marked.is-selected { box-shadow: inset 2px 0 0 var(--accent); }
+  .C-row[draggable="true"]:active { cursor: grabbing; }
+
+  /* Several Entries marked: what to do with them all; in the Recycle Bin, emptying it */
+  .vb-bulk, .vb-bin-head { flex: none; display: flex; align-items: center; gap: 2px; height: 36px; margin: 0 8px 6px; padding: 0 4px 0 10px; border-radius: var(--r-sm); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--text-sm); }
+  .vb-bulk .count { font-weight: 500; font-variant-numeric: tabular-nums; }
+  .vb-bin-head { gap: 8px; color: var(--fg-2); }
+  .vb-bin-head svg.lucide { flex: none; }
+  .vb-bulk .spacer, .vb-bin-head .spacer { flex: 1; }
+  .vb-bulk-tag { display: flex; align-items: center; gap: 6px; padding: 8px; }
+  .vb-bulk-tag .input { width: 180px; }
   .C-row .t { font-weight: 500; flex: 0 1 auto; max-width: 150px; }
   .C-row .C-unsaved { flex: none; margin-left: -6px; color: var(--warn); }
   .C-row .u { color: var(--fg-2); font-size: var(--text-sm); flex: 1; }

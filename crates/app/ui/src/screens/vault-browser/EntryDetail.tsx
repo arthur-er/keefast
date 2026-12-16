@@ -3,7 +3,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  ArrowUpRight, Copy, Ellipsis, Eye, EyeOff, FileKey, FileText, Folder, Globe, KeyRound, Pencil, Plus,
+  ArchiveRestore, ArrowUpRight, Copy, Ellipsis, Eye, EyeOff, FileKey, FileText, Folder, Globe, KeyRound, Pencil, Plus,
   Settings2, Timer, Trash2, User,
 } from "lucide-react";
 
@@ -18,7 +18,7 @@ import { describeExpiry, formatDate, formatSize, hostOf } from "@/lib/format";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { HistoryTab } from "@/screens/entry-history/HistoryTab";
-import { useShowHistoryCommand } from "@/screens/entry-history/open";
+import { openHistory, useShowHistoryCommand } from "@/screens/entry-history/open";
 import { FacetCommands } from "@/screens/plugins/commands";
 import { FacetSection } from "@/screens/plugins/FacetSection";
 import { splitCode } from "@/screens/totp/totp";
@@ -29,8 +29,9 @@ import { COLOR_NAMES, findGroup } from "@/shell/Sidebar";
 import { useShell } from "@/shell/state";
 import { useTagColor } from "@/shell/tagColors";
 
-import { copyField, deleteEntry, openUrl } from "./actions";
+import { copyField, deleteEntry, openUrl, restoreEntries } from "./actions";
 import { EntryAvatar } from "./EntryList";
+import { DROPDOWN_MENU, EntryManageItems } from "./EntryMenuItems";
 import { type CopyHandler, FieldRow, selectsTextIn } from "./FieldRow";
 
 const MASK = "••••••••••••";
@@ -139,10 +140,15 @@ export function EntryDetail({ entry }: { entry: Entry }) {
                 {entry.expired && <Badge tone="danger" className="ml-0.5">Expired</Badge>}
               </div>
             </div>
+            {entry.inRecycleBin && (
+              <Button variant="secondary" size="sm" onClick={() => restoreEntries([{ vault: entry.vault, entry: entry.id }], actions, entry.title)}>
+                <ArchiveRestore /> Restore
+              </Button>
+            )}
             <Button variant="secondary" size="sm" shortcut="E" onClick={actions.editEntry}>
               <Pencil /> Edit
             </Button>
-            <EntryMenu entry={entry} onDelete={() => void deleteEntry(entry.vault, entry.id, actions)} />
+            <EntryMenu entry={entry} onDelete={() => void deleteEntry(entry.vault, entry.id, actions)} onEdit={actions.editEntry} onHistory={() => openHistory(actions)} />
           </div>
           <div className="C-quick">
             <QuickTile
@@ -281,7 +287,7 @@ export function EntryDetail({ entry }: { entry: Entry }) {
   );
 }
 
-function EntryMenu({ entry, onDelete }: { entry: Entry; onDelete: () => void }) {
+function EntryMenu({ entry, onDelete, onEdit, onHistory }: { entry: Entry; onDelete: () => void; onEdit: () => void; onHistory: () => void }) {
   return (
     <Menu>
       <MenuTrigger asChild>
@@ -289,7 +295,9 @@ function EntryMenu({ entry, onDelete }: { entry: Entry; onDelete: () => void }) 
           <Ellipsis />
         </button>
       </MenuTrigger>
-      <MenuContent align="end">
+      <MenuContent align="end" className="min-w-[200px]">
+        <EntryManageItems menu={DROPDOWN_MENU} entry={entry} onEdit={onEdit} onHistory={onHistory} />
+        <MenuSeparator />
         <MenuItem icon={<Globe />} disabled={!entry.url} onSelect={() => openUrl(entry.vault, entry.id)}>
           Open URL
         </MenuItem>

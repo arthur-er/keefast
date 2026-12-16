@@ -173,6 +173,7 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 .menu-item .kbds, .menu-item > kbd { margin-left: auto; }
 .menu-item.danger { color: var(--danger); }
 .menu-item.danger svg.lucide { color: var(--danger); }
+.menu-item .menu-sub-chev { margin-left: auto; width: 13px; height: 13px; color: var(--fg-2); }
 .menu-sep { height: 1px; margin: 4px -4px; background: var(--border); }
 .menu-label { padding: 6px 8px 4px; font-size: var(--text-xs); font-weight: 500; color: var(--fg-2); }
 .popover { background: var(--bg-popover); border-radius: var(--r-md); box-shadow: var(--shadow-pop); animation: kf-pop var(--dur) var(--ease); }

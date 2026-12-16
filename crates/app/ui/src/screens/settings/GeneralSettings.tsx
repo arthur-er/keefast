@@ -587,6 +587,7 @@ const KEYS: readonly [string, readonly KeyRow[]][] = [
     ["Entry history", "history"],
     ["Generate a password", "generatePassword"],
     ["Delete Entry", "deleteEntry"],
+    ["Duplicate Entry", "duplicateEntry"],
   ]],
 ];
 
