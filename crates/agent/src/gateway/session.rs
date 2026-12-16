@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::items::{GatewayItem, gateway_item};
 use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor};
-use crate::scope::{PairingScope, ScopeError, WHOLE_VAULT, group_path};
+use crate::scope::{PairingScope, ScopeError, scope_group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
 /// The longest Vault name `whoami` answers with, in characters.
@@ -187,11 +187,7 @@ impl GatewaySession {
                 vault: vault_name(&open.vault().name(), open.location()),
                 pairing: pairing.name().to_owned(),
                 subgroups: groups
-                    .filter_map(|group| group_path(open.vault(), group))
-                    .map(|path| match path.as_str() {
-                        "" => WHOLE_VAULT.to_owned(),
-                        _ => path,
-                    })
+                    .filter_map(|group| scope_group_path(open.vault(), group))
                     .collect(),
                 can_write: pairing.can_create(),
             })

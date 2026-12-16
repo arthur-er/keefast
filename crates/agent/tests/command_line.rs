@@ -445,24 +445,28 @@ fn pairing_add_takes_group_paths_from_the_root_or_the_whole_vault_and_refuses_on
         };
         workspace.create_entry(vault, group, &fields).unwrap();
     }
+    // A pairing whose scope holds a Group since moved to the Recycle Bin.
+    let agents = workspace.create_group(vault, root, "Agents").unwrap();
+    workspace.set_agent_group(vault, agents).unwrap();
+    let old = workspace.create_group(vault, root, "Old").unwrap();
+    workspace
+        .create_gateway_pairing(vault, "archived", vec![dev, old], false)
+        .unwrap();
+    workspace.delete_group(vault, old).unwrap();
     workspace.save_vault(vault).unwrap();
     drop(workspace);
     let served = serve(&file);
     let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
     run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
 
+    let blank = run(
+        &served.socket,
+        &["pairing", "add", "--gateway", "ci", "--read", " "],
+        "",
+    );
     let dev_only = run(
         &served.socket,
-        &[
-            "pairing",
-            "add",
-            "--gateway",
-            "dev",
-            "--read",
-            "Dev/GitHub",
-            "--agent-group",
-            "Agents",
-        ],
+        &["pairing", "add", "--gateway", "dev", "--read", "Dev/GitHub"],
         "",
     );
     let whole = run(
@@ -525,6 +529,14 @@ fn pairing_add_takes_group_paths_from_the_root_or_the_whole_vault_and_refuses_on
         text(&listed)
     );
     assert!(!text(&listed).contains("codex"), "{}", text(&listed));
+    assert!(!blank.status.success(), "{}", text(&blank));
+    assert!(text(&blank).contains("names no Group"), "{}", text(&blank));
+    assert!(!text(&listed).contains("ci,"), "{}", text(&listed));
+    assert!(
+        text(&listed).contains("archived, a Gateway pairing, which also reads Dev\n"),
+        "{}",
+        text(&listed)
+    );
 }
 
 /// The status and body of `POST <route>` at the host `url` with `token` and the JSON `body`.

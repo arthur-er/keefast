@@ -208,6 +208,9 @@ pub const WHOLE_VAULT: &str = "/";
 /// Why [`group_at_path`] found no single Group.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GroupPathError {
+    /// The path has no Group's name in it, as one left empty: only `/` is the whole Vault.
+    #[error("a Group path names no Group: give `/` for the whole Vault")]
+    Blank,
     #[error("the Vault has no Group at {0}")]
     Unknown(String),
     #[error("more than one Group is at {0}: rename one of them")]
@@ -236,16 +239,35 @@ pub fn group_path(vault: &Vault, group: GroupId) -> Option<String> {
     find(vault.root(), group, &mut names).then(|| names.join("/"))
 }
 
-/// The one Group at `path` from the root Group, as [`group_path`] writes it; an empty path, or
-/// `/`, is the root Group, the whole Vault. Empty steps and spaces around names are ignored. A
-/// Group in the Recycle Bin is refused, as it is never in a Pairing scope.
+/// How a Group of a Pairing scope is shown, as `pairing list` and a gateway's `whoami` show
+/// it: its path from the root Group, or [`WHOLE_VAULT`] for the root Group itself. `None` for a
+/// Group the pairing can't reach: one the Vault no longer has, or one in the Recycle Bin.
+pub fn scope_group_path(vault: &Vault, group: GroupId) -> Option<String> {
+    if !matches!(vault.is_group_in_recycle_bin(group), Ok(false)) {
+        return None;
+    }
+    let path = group_path(vault, group)?;
+    Some(match path.as_str() {
+        "" => WHOLE_VAULT.to_owned(),
+        _ => path,
+    })
+}
+
+/// The one Group at `path` from the root Group, as [`group_path`] writes it, and [`WHOLE_VAULT`]
+/// for the root Group. Empty steps and spaces around names are ignored, but a path with no name
+/// in it other than `/` is refused, so a path left empty never means the whole Vault. A Group in
+/// the Recycle Bin is refused, as it is never in a Pairing scope.
 pub fn group_at_path(vault: &Vault, path: &str) -> Result<GroupId, GroupPathError> {
-    let mut at: Vec<&Group> = vec![vault.root()];
-    for name in path
+    let names: Vec<&str> = path
         .split('/')
         .map(str::trim)
         .filter(|name| !name.is_empty())
-    {
+        .collect();
+    if names.is_empty() && path.trim() != WHOLE_VAULT {
+        return Err(GroupPathError::Blank);
+    }
+    let mut at: Vec<&Group> = vec![vault.root()];
+    for name in names {
         at = at
             .iter()
             .flat_map(|group| group.groups())

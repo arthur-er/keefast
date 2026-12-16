@@ -81,8 +81,9 @@ keefast-agent pairing revoke codex                      # its token stops workin
 
 `add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
 **once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
-root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, or that two
-Groups share, is refused. The Recycle Bin is never in a scope, even with `--whole-vault`.
+root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
+share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
+mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`.
 `--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
 that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
 pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they

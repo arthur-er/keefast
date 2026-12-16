@@ -23,7 +23,7 @@ use keefast_workspace::{EditVaultError, UnlockSecrets, VaultId, Workspace};
 use crate::approver::ApproverPairing;
 use crate::audit::AuditRecord;
 use crate::host::{ConsentApprovalError, HeadlessHost, HostStatus, PairingChoice, UnlockError};
-use crate::scope::{WHOLE_VAULT, group_at_path, group_path};
+use crate::scope::{group_at_path, group_path, scope_group_path};
 use crate::{AgentPairing, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind};
 
 /// The longest request the admin socket reads: a password and a Key file fit many times over.
@@ -384,11 +384,7 @@ fn summary(vault: &Vault, pairing: &AgentPairing) -> PairingSummary {
         reads: pairing
             .scope()
             .iter()
-            .filter_map(|group| group_path(vault, *group))
-            .map(|path| match path.as_str() {
-                "" => WHOLE_VAULT.to_owned(),
-                _ => path,
-            })
+            .filter_map(|group| scope_group_path(vault, *group))
             .collect(),
         can_create: pairing.can_create(),
     }

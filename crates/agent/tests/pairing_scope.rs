@@ -527,9 +527,12 @@ fn a_group_is_named_by_its_path_from_the_root_group() {
     assert_eq!(group_at_path(vault, "Dev/GitHub"), Ok(github));
     assert_eq!(group_at_path(vault, " Dev / GitHub/ "), Ok(github));
     assert_eq!(group_at_path(vault, "/"), Ok(fixture.root));
-    assert_eq!(group_at_path(vault, ""), Ok(fixture.root));
     assert_eq!(group_path(vault, github).as_deref(), Some("Dev/GitHub"));
     assert_eq!(group_path(vault, fixture.root).as_deref(), Some(""));
+    // Only `/` names the whole Vault: a path left empty, as an unset variable, names nothing.
+    for blank in ["", "  ", "//"] {
+        assert_eq!(group_at_path(vault, blank), Err(GroupPathError::Blank));
+    }
     assert_eq!(
         group_at_path(vault, "Dev/GitLab"),
         Err(GroupPathError::Unknown("Dev/GitLab".to_owned()))

@@ -980,3 +980,24 @@ fn a_gateway_given_the_whole_vault_reaches_every_login_but_the_recycle_bins() {
         GatewayError::NotFound
     );
 }
+
+#[test]
+fn whoami_leaves_out_a_group_of_the_scope_that_is_in_the_recycle_bin() {
+    let fixture = Fixture::new();
+    let personal = fixture
+        .workspace()
+        .create_group(fixture.vault, fixture.root, "Personal")
+        .unwrap();
+    let old = fixture
+        .workspace()
+        .create_group(fixture.vault, fixture.root, "Old")
+        .unwrap();
+    give(&fixture, vec![personal, old]);
+    fixture
+        .workspace()
+        .delete_group(fixture.vault, old)
+        .unwrap();
+
+    let whoami = fixture.session.whoami(&*fixture.shared).unwrap();
+    assert_eq!(whoami.subgroups, ["Agents/agentes", "Personal"]);
+}
