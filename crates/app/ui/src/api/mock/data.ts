@@ -329,7 +329,12 @@ export function fakeVaults(): MockVault[] {
           group: "agent-claude",
           scope: ["agent-shared", "infra"],
           canCreate: false,
-          standingApprovals: [{ group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false }],
+          standingApprovals: [
+            { group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false },
+            // Ended, so the Servers' Entries ask whatever Infrastructure's allows.
+            { group: "servers", endsAt: Math.floor(Date.parse("2026-12-01T00:00:00") / 1000), shells: true },
+            { group: "agent-shared", endsAt: null, shells: false, unreadable: true },
+          ],
         },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
