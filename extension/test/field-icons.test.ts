@@ -45,7 +45,7 @@ describe("fieldsToMark", () => {
     expect(fieldsToMark(document)).toEqual([{ input: byId("code"), kind: "totp", icon: "logo" }]);
   });
 
-  it("marks new password fields to generate a password", () => {
+  it("marks new password fields to generate a password, and no login on a sign-up", () => {
     page(`
       <form>
         <input id="user" type="email" autocomplete="username">
@@ -57,7 +57,7 @@ describe("fieldsToMark", () => {
 
     expect(marked).toContainEqual({ input: byId("new"), kind: "new-password", icon: "key" });
     expect(marked).toContainEqual({ input: byId("again"), kind: "new-password", icon: "key" });
-    expect(marked).toContainEqual({ input: byId("user"), kind: "login", icon: "logo" });
+    expect(marked.map(({ input }) => input)).not.toContain(byId("user"));
   });
 
   it("leaves hidden fields alone", () => {
