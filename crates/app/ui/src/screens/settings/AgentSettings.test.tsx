@@ -9,6 +9,7 @@ vi.mock("@/api", () => ({
     createAgentPairing: vi.fn(),
     createGatewayPairing: vi.fn(),
     revokeAgentPairing: vi.fn(),
+    copyText: vi.fn(),
   },
 }));
 
@@ -36,6 +37,7 @@ afterEach(() => {
   vi.mocked(api.createAgentPairing).mockReset();
   vi.mocked(api.createGatewayPairing).mockReset();
   vi.mocked(api.revokeAgentPairing).mockReset();
+  vi.mocked(api.copyText).mockReset();
 });
 
 describe("Pair an Agent", () => {
@@ -56,6 +58,10 @@ describe("Pair an Agent", () => {
     expect(api.createGatewayPairing).not.toHaveBeenCalled();
     expect((token as HTMLInputElement).value).toBe("kfa_secret-token");
     expect(screen.getByText(/shows it only now/)).toBeTruthy();
+
+    vi.mocked(api.copyText).mockResolvedValue({ clearsInSeconds: 30 });
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(api.copyText).toHaveBeenCalledWith("kfa_secret-token", true));
 
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalled();
