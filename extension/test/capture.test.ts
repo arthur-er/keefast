@@ -111,6 +111,15 @@ describe("a sign-in", () => {
 
     expect(submittedLogin(form())).toBeUndefined();
   });
+
+  it("doesn't capture a password-typed one-time-code field as a password", () => {
+    page(
+      `<form id="form"><input id="otp" type="password" autocomplete="one-time-code"></form>`,
+      { otp: "123456" },
+    );
+
+    expect(submittedLogin(form())).toBeUndefined();
+  });
 });
 
 describe("a sign-up", () => {

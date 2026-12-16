@@ -72,7 +72,7 @@ export function pageFields(document: Document): PageFields {
 /** The page's login fields, or none if it has no login form the user could see. */
 export function findLoginFields(document: Document): LoginFields | undefined {
   const inputs = Array.from(document.querySelectorAll("input")).filter(fillable);
-  const passwords = inputs.filter((input) => input.type === "password");
+  const passwords = inputs.filter((input) => input.type === "password" && !isTotpField(input));
   const password =
     passwords.find((input) => hasAutocomplete(input, "current-password")) ??
     passwords.find((input) => !hasAutocomplete(input, "new-password")) ??
@@ -131,10 +131,10 @@ export function fillLogin(
  */
 export function findTotpFields(document: Document): HTMLInputElement[] {
   const inputs = Array.from(document.querySelectorAll("input")).filter(
-    (input) => TOTP_TYPES.has(input.type) && fillable(input),
+    (input) => (TOTP_TYPES.has(input.type) || input.type === "password") && fillable(input),
   );
   const field = inputs.find(isTotpField);
-  return field ? [field] : digitFields(inputs);
+  return field ? [field] : digitFields(inputs.filter((input) => TOTP_TYPES.has(input.type)));
 }
 
 /**
@@ -161,7 +161,7 @@ export function fillTotp(document: Document, origin: string, code: string): bool
  */
 export function findNewPasswordFields(document: Document): HTMLInputElement[] {
   const passwords = Array.from(document.querySelectorAll("input")).filter(
-    (input) => input.type === "password" && fillable(input),
+    (input) => input.type === "password" && !isTotpField(input) && fillable(input),
   );
   const marked = passwords.filter((input) => hasAutocomplete(input, "new-password"));
   if (marked.length > 0) return marked;
@@ -195,7 +195,12 @@ export function fillNewPassword(document: Document, origin: string, password: st
 
 /** Whether a field is for a 2FA code, by how it is marked or labelled. */
 function isTotpField(input: HTMLInputElement): boolean {
-  if (hasAutocomplete(input, "one-time-code")) return true;
+  if (
+    (TOTP_TYPES.has(input.type) || input.type === "password") &&
+    hasAutocomplete(input, "one-time-code")
+  ) {
+    return true;
+  }
   if (!TOTP_TYPES.has(input.type)) return false;
   const label = labels(input);
   if (NOT_TOTP_HINT.test(label)) return false;
@@ -215,7 +220,7 @@ function digitFields(inputs: HTMLInputElement[]): HTMLInputElement[] {
       run.push(input);
       continue;
     }
-    if (run.length >= TOTP_DIGITS.min && run.length <= TOTP_DIGITS.max && asksForCode(run[0]!)) {
+    if (run.length >= TOTP_DIGITS.min && run.length <= TOTP_DIGITS.max && asksForCode(run)) {
       return run;
     }
     run = input?.maxLength === 1 ? [input] : [];
@@ -223,20 +228,103 @@ function digitFields(inputs: HTMLInputElement[]): HTMLInputElement[] {
   return [];
 }
 
-/** Whether the form of a digit field, or else its page, says it asks for a code. */
-function asksForCode(input: HTMLInputElement): boolean {
-  const scope = input.form ?? input.ownerDocument.body;
-  const text = scope.textContent ?? "";
-  return CODE_CONTEXT.test(`${text} ${labels(input)}`) && !NOT_TOTP_HINT.test(text);
+const DIGIT_BOUNDARY = "header, footer, nav, aside, input, select, textarea, button";
+const HEADING_OR_LABEL = /^H[1-6]$|^LABEL$|^LEGEND$/;
+
+/**
+ * Whether the form of a digit run, or else its page, says it asks for a code, and nothing near
+ * the fields says they are for another code: a country picker or a gift card elsewhere on the
+ * page doesn't count.
+ */
+function asksForCode(run: HTMLInputElement[]): boolean {
+  const first = run[0]!;
+  const scope = first.form ?? first.ownerDocument.body;
+  const scopeText = scope.textContent ?? "";
+  const near = nearCodeText(run);
+  return CODE_CONTEXT.test(`${scopeText} ${near}`) && !NOT_TOTP_HINT.test(near);
+}
+
+/** The text near a run of digit fields: their labels, their ARIA text, and the prompt before. */
+function nearCodeText(run: HTMLInputElement[]): string {
+  const parts = run.map((input) => `${labels(input)} ${ariaText(input)}`);
+  const box = digitBox(run[0]!);
+  if (box) {
+    parts.push(ariaText(box));
+    let child: Node = run[0]!;
+    while (child.parentElement && child.parentElement !== box) {
+      child = child.parentElement;
+    }
+    // The prompt is beside the fields in their box, or else beside a box holding it.
+    let prompt = precedingPromptText(child);
+    for (
+      let container: HTMLElement | null = box;
+      !prompt &&
+      container &&
+      container !== run[0]!.form &&
+      container !== container.ownerDocument.body;
+      container = container.parentElement
+    ) {
+      prompt = precedingPromptText(container);
+    }
+    if (prompt) parts.push(prompt);
+  }
+  return parts.join(" ");
+}
+
+/** What an element's ARIA attributes say it is, and what describes it. */
+function ariaText(element: Element): string {
+  const parts: string[] = [];
+  const label = element.getAttribute("aria-label");
+  if (label) parts.push(label);
+  const doc = element.ownerDocument;
+  for (const attr of ["aria-labelledby", "aria-describedby"]) {
+    for (const id of (element.getAttribute(attr) ?? "").split(/\s+/).filter(Boolean)) {
+      const ref = doc.getElementById(id)?.textContent;
+      if (ref) parts.push(ref);
+    }
+  }
+  return parts.join(" ");
+}
+
+/** Whether a node is or holds another control or a landmark: text beyond it isn't the fields'. */
+function isBoundary(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  return element.matches(DIGIT_BOUNDARY) || element.querySelector(DIGIT_BOUNDARY) !== null;
+}
+
+/**
+ * The prompt just before `target` in its parent, and the heading or label just before that,
+ * stopping at other controls and at landmarks.
+ */
+function precedingPromptText(target: Node): string {
+  const parts: string[] = [];
+  let hasText = false;
+  for (let prev = target.previousSibling; prev; prev = prev.previousSibling) {
+    if (isBoundary(prev)) break;
+    const text = prev.textContent?.trim() ?? "";
+    if (!text) continue;
+    if (hasText) {
+      if (prev.nodeType === Node.ELEMENT_NODE && HEADING_OR_LABEL.test((prev as Element).tagName)) {
+        parts.push(text);
+      }
+      break;
+    }
+    parts.push(text);
+    hasText = true;
+  }
+  return parts.join(" ");
+}
+
+/** The container holding a digit field, or its parent when each digit sits alone in one. */
+function digitBox(input: HTMLInputElement): HTMLElement | null {
+  const parent = input.parentElement;
+  return parent?.querySelectorAll("input").length === 1 ? parent.parentElement : parent;
 }
 
 /** Whether two fields are in the same box, alone in boxes of their own or not. */
 function besideEachOther(a: HTMLInputElement, b: HTMLInputElement): boolean {
-  const box = (input: HTMLInputElement) => {
-    const parent = input.parentElement;
-    return parent?.querySelectorAll("input").length === 1 ? parent.parentElement : parent;
-  };
-  return box(a) === box(b);
+  return digitBox(a) === digitBox(b);
 }
 
 /** What a field is named and labelled, for telling what it is for. */

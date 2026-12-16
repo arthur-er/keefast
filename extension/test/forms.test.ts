@@ -276,6 +276,15 @@ describe("findTotpFields", () => {
     expect(findTotpFields(document)).toEqual([byId("code")]);
   });
 
+  it("finds a password-typed field marked autocomplete=one-time-code without treating it as a login password", () => {
+    page(`<form><input id="code" type="password" autocomplete="one-time-code"></form>`);
+
+    expect(findTotpFields(document)).toEqual([byId("code")]);
+    expect(findLoginFields(document)).toBeUndefined();
+    expect(findNewPasswordFields(document)).toEqual([]);
+    expect(pageFields(document)).toMatchObject({ login: false, totp: true, newPassword: false });
+  });
+
   it.each([
     `<input id="code" type="text" name="totp">`,
     `<input id="code" type="tel" name="otp_code">`,
@@ -329,6 +338,47 @@ describe("findTotpFields", () => {
 
     page(`<form>Enter the promo code ${digits}</form>`);
     expect(findTotpFields(document)).toEqual([]);
+
+    page(`
+      <form>
+        <h1>Gift code</h1>
+        <p>Enter the 6 characters below</p>
+        <div>${digits}</div>
+      </form>`);
+    expect(findTotpFields(document)).toEqual([]);
+
+    page(`
+      <form>
+        <p>Enter the code</p>
+        <div role="group" aria-label="Invite code">${digits}</div>
+      </form>`);
+    expect(findTotpFields(document)).toEqual([]);
+  });
+
+  it("finds split-digit 2FA fields even when unrelated country, gift, captcha, area or invite text appears elsewhere", () => {
+    page(`
+      <header><nav>Gift cards · Invite friends · Member area</nav></header>
+      <main>
+        <section>
+          <p>Enter your 6-digit verification code</p>
+          <div class="digits">${digits}</div>
+        </section>
+      </main>
+      <footer>Country: United States · Protected by reCAPTCHA</footer>`);
+
+    expect(findTotpFields(document)).toEqual([0, 1, 2, 3, 4, 5].map((i) => byId(`d${i}`)));
+
+    page(`
+      <form>
+        <label for="country">Country</label>
+        <select id="country"><option>US</option></select>
+        <p>Enter the 6-digit verification code</p>
+        <div class="digits">${digits}</div>
+        <button type="submit">Verify</button>
+        <p>Protected by reCAPTCHA</p>
+      </form>`);
+
+    expect(findTotpFields(document)).toEqual([0, 1, 2, 3, 4, 5].map((i) => byId(`d${i}`)));
   });
 
   it("prefers the marked field over digit fields", () => {

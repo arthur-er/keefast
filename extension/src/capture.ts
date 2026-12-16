@@ -27,7 +27,10 @@ export function submittedLogin(scope: HTMLFormElement | Document): SubmittedLogi
     scope instanceof HTMLFormElement
       ? Array.from(scope.elements).filter((element) => element instanceof HTMLInputElement)
       : Array.from(scope.querySelectorAll("input")).filter((input) => !input.form);
-  const passwords = inputs.filter((input) => input.type === "password" && input.value !== "");
+  const passwords = inputs.filter(
+    (input) =>
+      input.type === "password" && !hasAutocomplete(input, "one-time-code") && input.value !== "",
+  );
   const first = passwords[0];
   const typed = first && roles(passwords);
   if (!typed) {
