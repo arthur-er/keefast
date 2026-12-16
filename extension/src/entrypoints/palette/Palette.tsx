@@ -3,11 +3,16 @@
 // others as the user types, and fills the one picked, or one field of it, or has keefast copy a
 // field of it; it pins and unpins the site's Main Entry. Or, for a new password field, it shows a
 // password from keefast's generator to fill; or, for a payment form, lists the Entries with a
-// Card to fill one (ADR 0010). It shows no passwords but a generated one, and no Card's values
-// (ADR 0007).
+// Card to fill one (ADR 0010). The user switches it between those three, and each Entry offers to
+// fill only its username, password or TOTP code, or to have keefast copy one of them. Entries
+// found by searching show their URL, Vault and Group. A generated password can be copied, by
+// keefast, which clears it after its wait. It shows no passwords but a generated one, and no
+// Card's values (ADR 0007).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browser } from "wxt/browser";
 import {
+  Clock,
+  Copy,
   CreditCard,
   EyeOff,
   KeyRound,
@@ -16,6 +21,7 @@ import {
   PinOff,
   RefreshCw,
   Search,
+  User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,14 +35,16 @@ import {
 import { Input } from "@/components/ui/input";
 import type { EntrySummary } from "@/companion";
 import { explain } from "@/explain";
-import type { FailureReason, FoundEntry } from "@/keefast";
+import type { CopyableField, FailureReason, FoundEntry } from "@/keefast";
 import type {
   Answer,
   PaletteAnswers,
   PaletteMessage,
   PaletteRequest,
   PaletteStart,
+  SwitchableMode,
 } from "@/messages";
+import type { FillPart } from "@/target-fill";
 
 /** Proves to the service worker that keefast opened this palette. */
 const token = location.hash.slice(1);
@@ -83,6 +91,13 @@ export function Palette() {
     });
   }, []);
 
+  const switchTo = useCallback(async (mode: SwitchableMode) => {
+    setStart(undefined);
+    const answer = await ask({ type: "switch", mode });
+    if (answer.ok) setStart(answer.value);
+    else setFailed(problem(answer.reason));
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
@@ -104,6 +119,7 @@ export function Palette() {
         aria-label="keefast"
         className="relative mx-auto mt-[12vh] w-[min(640px,calc(100vw-2rem))] overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150 ease-out"
       >
+        {!failed && start && <Modes mode={start.mode} onSwitch={(mode) => void switchTo(mode)} />}
         {failed ? (
           <Message {...failed} />
         ) : !start ? (
@@ -116,6 +132,44 @@ export function Palette() {
           <Entries start={start} />
         )}
       </div>
+    </div>
+  );
+}
+
+const MODES: [SwitchableMode, string][] = [
+  ["entries", "Entries"],
+  ["generate", "New password"],
+  ["payment", "Cards"],
+];
+
+/** Switches the palette between the site's Entries, a new password and Cards. */
+function Modes({
+  mode,
+  onSwitch,
+}: {
+  mode: PaletteStart["mode"];
+  onSwitch: (mode: SwitchableMode) => void;
+}) {
+  const shown = mode === "copy" ? "entries" : mode;
+  return (
+    <div className="flex gap-1 border-b px-2 py-1.5" role="tablist" aria-label="What to fill">
+      {MODES.map(([value, label]) => (
+        <Button
+          key={value}
+          type="button"
+          role="tab"
+          size="xs"
+          variant={value === shown ? "secondary" : "ghost"}
+          aria-selected={value === shown}
+          // The list keeps the keyboard: these are for the mouse, and Tab.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            if (value !== mode) onSwitch(value);
+          }}
+        >
+          {label}
+        </Button>
+      ))}
     </div>
   );
 }
@@ -203,19 +257,29 @@ function Entries({ start }: { start: PaletteStart }) {
     [mainEntry],
   );
 
+  /**
+   * Fills the Entry, or has keefast copy a field of it: what the palette was opened for, or the
+   * secondary action the user chose on it.
+   */
   const selectEntry = useCallback(
-    async (uuid: string, isFound: boolean) => {
+    async (uuid: string, isFound: boolean, action?: Action) => {
       setFilling(uuid);
       setNotice(undefined);
-      const answer = isCopy
-        ? await ask({ type: "copy", uuid, found: isFound })
-        : await ask({ type: "fill", uuid, found: isFound });
+      const copying = action ? action.kind === "copy" : isCopy;
+      const answer =
+        action?.kind === "copy"
+          ? await ask({ type: "copy", uuid, found: isFound, field: action.field })
+          : action?.kind === "fill"
+            ? await ask({ type: "fill", uuid, found: isFound, part: action.part })
+            : isCopy
+              ? await ask({ type: "copy", uuid, found: isFound })
+              : await ask({ type: "fill", uuid, found: isFound });
       setFilling(undefined);
       // Once done, keefast closes the palette.
       if (!answer.ok) setNotice(problem(answer.reason));
       else if (!answer.value) {
         setNotice(
-          isCopy
+          copying
             ? {
                 title: "Nothing was copied.",
                 detail: "That field is empty, or keefast no longer allows it here.",
@@ -269,6 +333,7 @@ function Entries({ start }: { start: PaletteStart }) {
                 isMain={entry.uuid === mainEntry}
                 onToggleMain={() => void toggleMain(entry.uuid)}
                 onSelect={() => void selectEntry(entry.uuid, false)}
+                onAction={(action) => void selectEntry(entry.uuid, false, action)}
               />
             ))}
           </CommandGroup>
@@ -281,6 +346,7 @@ function Entries({ start }: { start: PaletteStart }) {
                 entry={entry}
                 filling={filling === entry.uuid}
                 onSelect={() => void selectEntry(entry.uuid, true)}
+                onAction={(action) => void selectEntry(entry.uuid, true, action)}
               />
             ))}
             {others.length === 0 && (
@@ -296,22 +362,102 @@ function Entries({ start }: { start: PaletteStart }) {
   );
 }
 
+/** A secondary action on an Entry: filling only one of its fields, or copying one. */
+type Action =
+  | { kind: "fill"; part: Exclude<FillPart, "login"> }
+  | { kind: "copy"; field: CopyableField };
+
+const FIELD_NAMES: Record<CopyableField, string> = {
+  username: "username",
+  password: "password",
+  totp: "TOTP code",
+};
+
+const FIELD_ICONS: Record<CopyableField, typeof User> = {
+  username: User,
+  password: KeyRound,
+  totp: Clock,
+};
+
+/** Stops a click on a button inside an item from selecting the item. */
+const keepItem = {
+  onPointerDown: (event: { stopPropagation(): void }) => event.stopPropagation(),
+  onMouseDown: (event: { stopPropagation(): void }) => event.stopPropagation(),
+};
+
+/** The buttons that fill only one field of an Entry, or have keefast copy one. */
+function Actions({
+  label,
+  entry,
+  onAction,
+}: {
+  label: string;
+  entry: EntrySummary | FoundEntry;
+  onAction: (action: Action) => void;
+}) {
+  const fields: CopyableField[] = [
+    ...(entry.username ? (["username"] as const) : []),
+    "password",
+    ...(entry.hasTotp ? (["totp"] as const) : []),
+  ];
+  const group = (kind: Action["kind"], verb: string, describe: (field: string) => string) => (
+    <span className="flex items-center" role="group" aria-label={`${verb} only one field`}>
+      <span className="px-1 text-[10px] text-muted-foreground" aria-hidden="true">
+        {verb}
+      </span>
+      {fields.map((field) => {
+        const Icon = FIELD_ICONS[field];
+        const name = `${describe(FIELD_NAMES[field])} of ${label}`;
+        const action: Action = kind === "fill" ? { kind, part: field } : { kind, field };
+        return (
+          <Button
+            key={field}
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={name}
+            title={describe(FIELD_NAMES[field])}
+            className="text-muted-foreground hover:text-foreground"
+            {...keepItem}
+            onClick={(event) => {
+              event.stopPropagation();
+              onAction(action);
+            }}
+          >
+            <Icon />
+          </Button>
+        );
+      })}
+    </span>
+  );
+  return (
+    <span className="flex shrink-0 items-center gap-1 opacity-60 group-data-[selected=true]:opacity-100 hover:opacity-100">
+      {group("fill", "Fill", (field) => `Fill only the ${field}`)}
+      {group("copy", "Copy", (field) => `Copy the ${field}`)}
+    </span>
+  );
+}
+
 function EntryItem({
   entry,
   filling,
   isMain = false,
   onToggleMain,
   onSelect,
+  onAction,
 }: {
   entry: EntrySummary | FoundEntry;
   filling: boolean;
   isMain?: boolean;
   onToggleMain?: () => void;
   onSelect: () => void;
+  onAction?: (action: Action) => void;
 }) {
   const label = entry.name || entry.username;
+  const url = "url" in entry ? entry.url : "";
+  const where = "vault" in entry ? [entry.vault, entry.group].filter(Boolean).join(" / ") : entry.group;
   return (
-    <CommandItem value={entry.uuid} onSelect={onSelect} className="gap-3 py-2">
+    <CommandItem value={entry.uuid} onSelect={onSelect} className="group gap-3 py-2">
       {filling ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
@@ -330,10 +476,12 @@ function EntryItem({
         {entry.username && (
           <div className="truncate text-xs text-muted-foreground">{entry.username}</div>
         )}
+        {url && <div className="truncate text-xs text-muted-foreground">{url}</div>}
       </div>
-      {entry.group && (
-        <span className="max-w-[35%] truncate text-xs text-muted-foreground">{entry.group}</span>
+      {where && (
+        <span className="max-w-[30%] truncate text-xs text-muted-foreground">{where}</span>
       )}
+      {onAction && <Actions label={label} entry={entry} onAction={onAction} />}
       {onToggleMain && (
         <Button
           type="button"
@@ -533,6 +681,21 @@ function Generator({ site }: { site: string }) {
     if (made > 0) fillButton.current?.focus();
   }, [made]);
 
+  const copy = async () => {
+    if (!password) return;
+    setNotice(undefined);
+    const answer = await ask({ type: "copy-generated", password });
+    if (!answer.ok) setNotice(problem(answer.reason));
+    else if (answer.value) {
+      setNotice({
+        title: "keefast copied the password.",
+        detail: "keefast clears it from the clipboard after its wait.",
+      });
+    } else {
+      setNotice({ title: "Nothing was copied.", detail: "Make another password, and copy that." });
+    }
+  };
+
   const fill = async () => {
     setBusy(true);
     const answer = await ask({ type: "fill-generated" });
@@ -571,6 +734,10 @@ function Generator({ site }: { site: string }) {
       <div className="flex items-center gap-2">
         <Button ref={fillButton} disabled={busy || !password} onClick={() => void fill()}>
           Fill
+        </Button>
+        <Button variant="secondary" disabled={busy || !password} onClick={() => void copy()}>
+          <Copy />
+          Copy
         </Button>
         <Button variant="secondary" disabled={busy} onClick={() => void generate()}>
           <RefreshCw />
