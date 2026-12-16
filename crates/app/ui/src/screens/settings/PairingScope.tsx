@@ -1,7 +1,8 @@
 // A pairing's Pairing scope (ADR 0016), as Vault settings → Agents shows and picks it: its own
 // subgroup of the Agent group, and any Groups of the Vault the user gives it, up to the Whole
 // Vault, the root Group. A Group inside one given, or inside its own subgroup, is in scope
-// already, so it shows ticked and can't be picked on its own. The Recycle Bin is never listed.
+// already, so it shows ticked and can't be picked on its own. The own subgroup counts only while
+// it is in the Agent group. The Recycle Bin is never listed.
 
 import type { AgentSettingsView, GroupId, ScopeGroup } from "@/bindings";
 import { Check } from "@/kit";
@@ -20,8 +21,36 @@ export function isWholeVault(settings: AgentSettingsView, scope: GroupId[]): boo
   return root !== undefined && scope.includes(root.id);
 }
 
+/** `scope` with the Whole Vault ticked or unticked. The Groups chosen before stay beside the
+ * root Group, so unticking it gives them back. */
+export function setWholeVault(settings: AgentSettingsView, scope: GroupId[], on: boolean): GroupId[] {
+  const root = rootGroup(settings);
+  if (!root) return scope;
+  const chosen = scope.filter((id) => id !== root.id);
+  return on ? [...chosen, root.id] : chosen;
+}
+
+/** Whether `group` is below the Agent group, at any depth. */
+function inAgentGroup(settings: AgentSettingsView, group: GroupId): boolean {
+  const at = settings.groups.findIndex((candidate) => candidate.id === settings.agentGroup);
+  const agents = settings.groups[at];
+  if (!agents) return false;
+  for (const below of settings.groups.slice(at + 1)) {
+    if (below.depth <= agents.depth) return false;
+    if (below.id === group) return true;
+  }
+  return false;
+}
+
+/** The own subgroup `own`, if it still counts as the pairing's own: only while it is in the
+ * Agent group, as the scope walk counts it. Moved out, it is just another Group. */
+function ownWhileInAgentGroup(settings: AgentSettingsView, own: GroupId | null): GroupId | null {
+  return own !== null && inAgentGroup(settings, own) ? own : null;
+}
+
 /** Each Group's mark for a pairing whose own subgroup is `own` and which was given `scope`. */
-export function scopeMarks(settings: AgentSettingsView, own: GroupId | null, scope: GroupId[]): Map<GroupId, ScopeMark> {
+export function scopeMarks(settings: AgentSettingsView, ownGroup: GroupId | null, scope: GroupId[]): Map<GroupId, ScopeMark> {
+  const own = ownWhileInAgentGroup(settings, ownGroup);
   const marks = new Map<GroupId, ScopeMark>();
   // The Groups above the one being looked at, by depth, and whether any of them is in scope.
   const covered: boolean[] = [];
@@ -54,10 +83,11 @@ export function toggleGroup(settings: AgentSettingsView, scope: GroupId[], group
 
 /** The Groups a pairing reaches, as its row says: its own subgroup's path first, then those it
  * was given, or the Whole Vault. */
-export function scopeSummary(settings: AgentSettingsView, own: GroupId, scope: GroupId[]): string {
+export function scopeSummary(settings: AgentSettingsView, ownGroup: GroupId, scope: GroupId[]): string {
   if (isWholeVault(settings, scope)) return "Reaches the Whole Vault";
+  const own = ownWhileInAgentGroup(settings, ownGroup);
   const path = (id: GroupId) => settings.groups.find((group) => group.id === id)?.path;
-  const paths = [own, ...scope.filter((id) => id !== own)].map(path).filter((p): p is string => p !== undefined);
+  const paths = [...(own === null ? [] : [own]), ...scope.filter((id) => id !== own)].map(path).filter((p): p is string => p !== undefined);
   return paths.length > 0 ? `Reaches ${paths.join(", ")}` : "Reaches nothing";
 }
 
@@ -82,7 +112,7 @@ export function ScopePicker({
     <div className="flex flex-col gap-2">
       {root && (
         <div className="flex flex-col gap-1">
-          <Check checked={whole} onCheckedChange={(on) => onChange(on ? [root.id] : [])}>
+          <Check checked={whole} onCheckedChange={(on) => onChange(setWholeVault(settings, scope, on))}>
             Whole Vault
           </Check>
           <div className="hint">Every Group and Entry, never the Recycle Bin.</div>

@@ -41,6 +41,7 @@ afterEach(() => {
   vi.mocked(api.createAgentPairing).mockReset();
   vi.mocked(api.createGatewayPairing).mockReset();
   vi.mocked(api.revokeAgentPairing).mockReset();
+  vi.mocked(api.setAgentPairingAccess).mockReset();
 });
 
 describe("Pair an Agent", () => {
@@ -110,7 +111,7 @@ describe("Pair an Agent", () => {
     fireEvent.click(screen.getByRole("button", { name: "Pair" }));
 
     await screen.findByLabelText("Token");
-    expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", ["root"], false);
+    expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", ["shared", "root"], false);
   });
 
   it("says why a pairing was refused, and shows no token", async () => {
@@ -236,6 +237,18 @@ describe("a Gateway pairing's row", () => {
     fireEvent.click(screen.getByRole("button", { name: "Access…" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "Whole Vault" }));
 
-    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["root"], true));
+    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared", "root"], true));
+  });
+
+  it("gives a Gateway back the Groups it had when the Whole Vault is unticked", async () => {
+    vi.mocked(api.setAgentPairingAccess).mockResolvedValue(null);
+    const whole = { ...agentes, scope: ["shared", "github", "root"] };
+    const section = gatewaysSection(1, { ...settings, gateways: [whole] });
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Whole Vault" }));
+
+    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared", "github"], true));
   });
 });
