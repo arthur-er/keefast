@@ -1,10 +1,10 @@
-// The page General and Vault settings C share: a toolbar with where the user is and the search
-// (`/`), then one long page of sections beside the "On this page" index, which follows the
+// The page General and Vault settings C share: a toolbar with Back, where the user is (its crumbs
+// go there) and the search (`/`), then one long page of sections beside the "On this page" index, which follows the
 // scrolling and counts each section's matches while searching. Fills the main area right of the
 // sidebar (`ShellState.page`).
 
 import { createContext, Fragment, type ReactNode, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Search, SearchX, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Search, SearchX, X } from "lucide-react";
 
 import { Button, Kbd } from "@/kit";
 import { highlight } from "@/lib/format";
@@ -12,6 +12,9 @@ import { SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
+import { useShell } from "@/shell/state";
+import { showView } from "@/shell/view";
+import type { VaultId } from "@/bindings";
 
 import { type SearchableItem, type SearchableSection, searchSections } from "./search";
 
@@ -107,6 +110,7 @@ export function SettingsLayout({
   const field = useRef<HTMLInputElement>(null);
   const [current, setCurrent] = useState<string | undefined>(sections[0]?.id);
   const keysActive = useKeysActive();
+  const { actions } = useShell();
 
   useAppCommand(
     { id: "searchSettings", title: `${searchLabel}`, section: "Go to", icon: Search, shortcut: SHORTCUTS.search, run: () => field.current?.focus() },
@@ -157,6 +161,10 @@ export function SettingsLayout({
     <QueryContext.Provider value={query.trim()}>
       <div className="vc-main">
         <div className="toolbar">
+          <Button variant="ghost" size="sm" onClick={actions.showBrowser} title="Back to the Vault (Esc)">
+            <ArrowLeft />
+            Back
+          </Button>
           <span className="crumbs min-w-0">{crumbs}</span>
           <div className="search">
             <Search className="ico-sm" />
@@ -267,4 +275,34 @@ export function SettingsLayout({
 /** The crumbs' separator. */
 export function CrumbSep() {
   return <ChevronRight className="ico-sm subtle" />;
+}
+
+/** A crumb that goes where it names. */
+export function CrumbLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="crumb-link truncate" onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+/** "Settings", to General Settings. */
+export function SettingsCrumb() {
+  const { actions } = useShell();
+  return <CrumbLink onClick={() => actions.openSettings()}>Settings</CrumbLink>;
+}
+
+/** The Vault's name, to its Entries. */
+export function VaultCrumb({ vault, name }: { vault: VaultId; name: string }) {
+  const { actions } = useShell();
+  return (
+    <CrumbLink
+      onClick={() => {
+        actions.showBrowser();
+        showView({ scope: { kind: "vault", vault }, entry: null });
+      }}
+    >
+      {name}
+    </CrumbLink>
+  );
 }
