@@ -8,6 +8,7 @@
 //   __keefastMock.simulate("pairing" | "access" | "access-form" | "login" | "lockUnsaved" | "quitUnsaved" | "merge" | "saveFailed"
 //     | "unlocked-none" | "closed" | "dropbox-disconnected" | "sync-offline" | "sync-error"
 //     | "browserError" | "browserNone" | "browserServed" | "configError" | "noTray" | "launched"
+//     | "keyFileRemembered" | "closeUnsaved" | "drop-vault" | "drop-keyFile" | "drop-plugin"
 //     | "updates-asked" | "update-available" | "update-manual" | "update-failed"
 //     | "plugin-new" | "plugin-update" | "plugin-clash" | "plugin-key-changed" | "plugin-malformed"
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
@@ -83,6 +84,7 @@ class MockError extends Error {
   constructor(
     readonly kind: ErrorKind,
     message: string,
+    readonly detail: string | null = null,
   ) {
     super(message);
   }
@@ -114,7 +116,7 @@ function command<Args extends unknown[], T>(
       return { status: "ok", data: await run(...args) };
     } catch (error) {
       if (error instanceof MockError) {
-        return { status: "error", error: { kind: error.kind, message: error.message, detail: null } };
+        return { status: "error", error: { kind: error.kind, message: error.message, detail: error.detail } };
       }
       if (error instanceof PluginRefusal) {
         return { status: "error", error: { kind: "invalid", message: error.message, detail: error.detail } };
@@ -165,12 +167,13 @@ function estimateStrength(password: string): StrengthView {
   return strengthOf(bits);
 }
 
-function locationView(location: Location): LocationView {
+function locationView(location: Location, keyFile: string | null = null): LocationView {
   const name = location.path.split("/").pop()!.replace(/\.[^.]+$/, "");
   return {
     ...location,
     name,
     description: location.provider === "dropbox" ? `Dropbox: ${location.path}` : location.path,
+    keyFile,
   };
 }
 
@@ -265,7 +268,9 @@ interface MockState {
   view: View;
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
-  pendingLock: { vault: number; canCancel: boolean } | null;
+  pendingLock: { vault: number; canCancel: boolean; closing: boolean } | null;
+  /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
+  keyFiles: Map<string, string>;
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
    * quit, so once nothing is unsaved the mock just stops waiting. */
   quitAsked: boolean;
@@ -327,8 +332,10 @@ function initialState(): MockState {
       shortcuts: {},
       closeToTray: false,
       checkForUpdates: null,
+      rememberKeyFiles: true,
     },
     pendingLock: null,
+    keyFiles: new Map(),
     quitAsked: false,
     pendingPairing: null,
     pendingAccess: null,
@@ -398,6 +405,11 @@ export type MockScene =
   | "configError"
   | "noTray"
   | "launched"
+  | "keyFileRemembered"
+  | "closeUnsaved"
+  | "drop-vault"
+  | "drop-keyFile"
+  | "drop-plugin"
   | "agentHosts"
   | "agentPrompt"
   | "agentPrompt-shell"
@@ -550,8 +562,10 @@ export function createMockBackend(): Backend & {
         state.syncedAt.set(v.id, Date.now() / 1000);
       }
       if (state.pendingLock?.vault === v.id) {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       }
       if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving))) state.quitAsked = false;
       changed();
@@ -828,7 +842,7 @@ export function createMockBackend(): Backend & {
         return {
           id: v.id,
           name: v.name,
-          location: locationView(v.location),
+          location: locationView(v.location, state.keyFiles.get(v.location.path) ?? null),
           state: v.locked ? "locked" : locking ? "locking" : "unlocked",
           unsavedChanges: !v.locked && v.unsaved,
           saving: !v.locked && v.saving,
@@ -852,12 +866,13 @@ export function createMockBackend(): Backend & {
             ? "unsaved"
             : "saved",
       vaultToUnlock: locked.find((v) => v.id === shown)?.id ?? locked[0]?.id ?? null,
-      recentVaults: state.recents.map(locationView),
+      recentVaults: state.recents.map((recent) => locationView(recent, state.keyFiles.get(recent.path) ?? null)),
       tags: [...tags].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
       pendingLock: state.pendingLock && {
         vault: state.pendingLock.vault,
         vaultName: vault(state.pendingLock.vault, false).name,
         canCancel: state.pendingLock.canCancel,
+        closing: state.pendingLock.closing,
       },
       pendingQuit: (() => {
         const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved && !v.saving);
@@ -940,12 +955,24 @@ export function createMockBackend(): Backend & {
     if (!name.trim()) throw new MockError("invalid", "Give this browser a name.");
   }
 
-  function lockVaults(ids: number[], canCancel: boolean) {
+  /** Closes a Vault: forgotten until opened again, its Vault file first among the recent ones. */
+  function close(v: MockVault) {
+    state.vaults = state.vaults.filter((other) => other.id !== v.id);
+    state.recents = [v.location, ...state.recents.filter((r) => r.path !== v.location.path)];
+    const scope = state.view.scope;
+    if ((scope.kind === "vault" || scope.kind === "group") && scope.vault === v.id) {
+      state.view = { scope: { kind: "allVaults" }, entry: null };
+    }
+  }
+
+  function lockVaults(ids: number[], canCancel: boolean, closing = false) {
     for (const id of ids) {
       const v = vault(id);
-      if (v.unsaved) {
+      if (v.unsaved && !v.locked) {
         if (state.settings.autosave) save(v);
-        state.pendingLock ??= { vault: v.id, canCancel };
+        state.pendingLock ??= { vault: v.id, canCancel, closing };
+      } else if (closing) {
+        close(v);
       } else {
         v.locked = true;
       }
@@ -1007,6 +1034,13 @@ export function createMockBackend(): Backend & {
     ),
     listPlugins: command(() => plugins.list()),
     choosePluginPackage: command(() => plugins.choose()),
+    // A dropped package is offered as a chosen one is: whichever the Plugin scene says.
+    inspectPluginPackage: command((path: string) => {
+      if (!path.toLowerCase().endsWith(".kfplugin")) throw new MockError("invalid", "Only a keefast Plugin package (.kfplugin) installs a Plugin.");
+      const offer = plugins.choose();
+      if (!offer) throw new MockError("cancelled", "Cancelled.");
+      return offer;
+    }),
     installPlugin: command((path: string, digest: string) => plugins.install(path, digest)),
     setPluginEnabled: command((id: string, enabled: boolean) => plugins.setEnabled(id, enabled)),
     removePlugin: command((id: string) => plugins.remove(id)),
@@ -1021,6 +1055,14 @@ export function createMockBackend(): Backend & {
       await new Promise((resolve) => setTimeout(resolve, 600));
       if (key.password === "wrong") throw new MockError("wrongKey", "Wrong master password or Key file.");
       if (!key.password && !key.keyFile) throw new MockError("wrongKey", "Wrong master password or Key file.");
+      if (key.keyFile?.includes("missing")) {
+        throw new MockError("notFound", "The Key file could not be found.", key.keyFile);
+      }
+      // The Key file that unlocked it is offered next time; none forgets one remembered.
+      if (state.settings.rememberKeyFiles) {
+        if (key.keyFile) state.keyFiles.set(location.path, key.keyFile);
+        else state.keyFiles.delete(location.path);
+      }
       const existing = state.vaults.find((v) => v.location.path === location.path);
       if (existing) {
         existing.locked = false;
@@ -1062,16 +1104,17 @@ export function createMockBackend(): Backend & {
         throw new MockError("alreadyOpen", "A Vault from this Vault file is open. Choose another file, or lock and reopen that Vault.");
       }
       // The Vault files the mock knows exist, locked or recent.
-      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === "local" && l.path === input.path)) {
+      const location: Location = { provider: input.provider, path: input.provider === "dropbox" ? `/${input.path.replace(/^\/+/, "")}` : input.path };
+      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === location.provider && l.path === location.path)) {
         throw new MockError("conflict", "A file is already there. keefast never replaces a file with a new Vault.");
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
       const id = Math.max(-1, ...state.vaults.map((v) => v.id)) + 1;
-      const name = input.name.trim() || locationView({ provider: "local", path: input.path }).name;
+      const name = input.name.trim() || locationView(location).name;
       state.vaults.push({
-        id, name, location: { provider: "local", path: input.path }, locked: false,
+        id, name, location, locked: false,
         groups: [{ id: "root", name, parent: null }], entries: [], recycleBin: null, recycleBinEnabled: true, browserGroup: null,
-        unsaved: false, saving: false, saveFailed: false, sync: null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
+        unsaved: false, saving: false, saveFailed: false, sync: location.provider === "dropbox" ? "synced" : null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
       });
       state.view = { scope: { kind: "vault", vault: id }, entry: null };
       changed();
@@ -1079,6 +1122,7 @@ export function createMockBackend(): Backend & {
     }),
     forgetRecent: command((location: Location) => {
       state.recents = state.recents.filter((r) => r.path !== location.path);
+      state.keyFiles.delete(location.path);
       changed();
       return null;
     }),
@@ -1090,15 +1134,21 @@ export function createMockBackend(): Backend & {
       lockVaults([vault(id).id], true);
       return null;
     }),
+    closeVault: command((id) => {
+      lockVaults([vault(id, false).id], true, true);
+      return null;
+    }),
     answerLock: command((id, answer) => {
       const v = vault(id);
       if (state.pendingLock?.vault !== id) return null;
       if (answer === "cancel") {
         if (state.pendingLock.canCancel) state.pendingLock = null;
       } else if (answer === "discard") {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
         v.unsaved = false;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       } else {
         save(v);
       }
@@ -1574,6 +1624,12 @@ export function createMockBackend(): Backend & {
       state.settings.browserIntegration = enabled;
       // Turned on again, the native host registers anew: as the real one, it works this time.
       if (enabled) state.browserHosts = "ok";
+      changed();
+      return null;
+    }),
+    setRememberKeyFiles: command((enabled) => {
+      state.settings.rememberKeyFiles = enabled;
+      if (!enabled) state.keyFiles.clear();
       changed();
       return null;
     }),
@@ -2053,7 +2109,7 @@ export function createMockBackend(): Backend & {
   }
 
   const events = Object.fromEntries(
-    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "updateState"] as const).map((name) => [
+    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "filesDropped", "updateState"] as const).map((name) => [
       name,
       {
         listen: async (callback: (event: { payload: never }) => void) => {
@@ -2262,7 +2318,34 @@ export function createMockBackend(): Backend & {
       case "lockUnsaved":
         if (!first) return;
         first.unsaved = true;
-        state.pendingLock = { vault: first.id, canCancel: true };
+        state.pendingLock = { vault: first.id, canCancel: true, closing: false };
+        break;
+      case "closeUnsaved":
+        // Close Vault on a Vault with unsaved changes asks as Lock does.
+        if (!first) return;
+        first.unsaved = true;
+        state.pendingLock = { vault: first.id, canCancel: true, closing: true };
+        break;
+      case "keyFileRemembered": {
+        // Personal unlocked with a Key file, then locked: its card offers the Key file again.
+        const personal = state.vaults[0];
+        if (!personal) return;
+        state.keyFiles.set(personal.location.path, "/media/usb/Personal.keyx");
+        for (const recent of state.recents) state.keyFiles.set(recent.path, "/media/usb/Old.keyx");
+        personal.locked = true;
+        state.view = { scope: { kind: "vault", vault: personal.id }, entry: null };
+        break;
+      }
+      case "drop-vault":
+        // A Vault file and its Key file dropped on the window: offered as a launch's is.
+        state.launch = { vaultFile: { provider: "local", path: "/home/me/Downloads/Dropped.kdbx" }, keyFile: "/home/me/Downloads/Dropped.keyx", number: state.launch.number + 1 };
+        emit("launched", {});
+        break;
+      case "drop-keyFile":
+        emit("filesDropped", { keyFile: "/media/usb/Dropped.keyx", pluginPackage: null });
+        break;
+      case "drop-plugin":
+        emit("filesDropped", { keyFile: null, pluginPackage: "/home/me/Downloads/iban.kfplugin" });
         break;
       case "quitUnsaved":
         if (!first) return;
@@ -2373,7 +2456,7 @@ export function createMockBackend(): Backend & {
     for (const scene of scenes?.split(",").filter(Boolean) ?? []) {
       // A scene that only sends an event waits for the UI to listen; the others set the state
       // the UI first reads.
-      if (scene === "merge" || scene === "saveFailed" || scene === "launched") setTimeout(() => simulate(scene), 1000);
+      if (["merge", "saveFailed", "launched", "drop-vault", "drop-keyFile", "drop-plugin"].includes(scene)) setTimeout(() => simulate(scene as MockScene), 1000);
       else simulate(scene as MockScene);
     }
   }

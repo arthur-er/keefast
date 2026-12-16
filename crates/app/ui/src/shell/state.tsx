@@ -85,7 +85,8 @@ export type PluginOverlay =
 
 export type Overlay = { kind: "palette" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
 
-export type OpenVaultMode = "unlock" | "new";
+/** Open a Vault's main area: unlocking a Vault file, a New Vault, or General Settings before any Vault is unlocked. */
+export type OpenVaultMode = "unlock" | "new" | "settings";
 
 export interface ShellState {
   page: Page;

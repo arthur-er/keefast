@@ -22,6 +22,7 @@ export type AppCommandId =
   | Exclude<ShortcutName, (typeof SHARED_SHORTCUTS)[number]>
   | "changeVaultKey"
   | "clearClipboard"
+  | "closeVault"
   | "closeHistory"
   | "compareVersion"
   | "deleteGroup"
