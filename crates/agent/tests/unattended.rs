@@ -32,8 +32,12 @@ struct Served {
     host: Arc<HeadlessHost>,
     endpoint: McpEndpoint,
     token: String,
+    // Read only by the test of a Merge, which needs the Headless host's file watching (unix).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pairing: AgentPairingId,
+    #[cfg_attr(not(unix), allow(dead_code))]
     dev: GroupId,
+    #[cfg_attr(not(unix), allow(dead_code))]
     file: VaultFile,
 }
 
