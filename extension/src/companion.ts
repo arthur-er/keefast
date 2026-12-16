@@ -7,8 +7,11 @@
 // the user submits there that it doesn't have yet. On a payment form, list the Entries with a
 // Card and fill the one the user picks (ADR 0010), whose values likewise stay here until filled.
 // A site with several Entries may have a Main Entry, remembered here by UUID alone, which the
-// icons and the shortcut fill without asking; never a Card. For the context menu, keefast
-// copies an Entry's field to the clipboard itself, so copying brings no value here.
+// icons and the shortcut fill without asking; never a Card. For the context menu and the popup,
+// keefast copies an Entry's field, or a password its generator made, to the clipboard itself, so
+// copying brings no value here; when the user lets it, keefast copies an Entry's TOTP code so
+// right after its login is filled, for the site's 2FA step to come. The popup also searches, and
+// makes passwords, on a tab with no site to fill.
 import nacl from "tweetnacl";
 import type { SubmittedLogin } from "./capture";
 import { encodeBase64 } from "./crypto";
@@ -104,6 +107,17 @@ const NO_DEFAULTS: SiteDefaultsStore = {
   autoSetOnPick: async () => false,
 };
 
+/** What the user chose for the extension, which the Companion reads when it needs it. */
+export interface CompanionSettings {
+  /**
+   * Whether, right after filling a login on a page with no 2FA field yet, keefast copies the
+   * Entry's TOTP code, for the site's 2FA step to come.
+   */
+  copyTotpOnFill(): Promise<boolean>;
+}
+
+const NO_SETTINGS: CompanionSettings = { copyTotpOnFill: async () => false };
+
 /** An Entry as the popup and the palette list it, without its password. */
 export interface EntrySummary {
   uuid: string;
@@ -187,18 +201,21 @@ export class Companion {
     private readonly client: KeefastClient,
     private readonly tabs: Tabs,
     private readonly defaults: SiteDefaultsStore = NO_DEFAULTS,
+    private readonly settings: CompanionSettings = NO_SETTINGS,
   ) {}
 
   /**
    * The Entries that can fill the page in `tab`, or none if the extension can't fill the page.
    * On a 2FA step (or with `filter: "totp"`), those are the Entries with TOTP; with
    * `filter: "all"`, all matching Entries are returned. When a Main Entry is saved for the site
-   * and present among the returned Entries, it is sorted first and named in `mainEntry`.
+   * and present among the returned Entries, it is sorted first and named in `mainEntry`. With
+   * `refresh`, keefast is asked again rather than the Entries it gave a moment ago reused.
    */
   async entries(
     tab: number,
-    options?: { filter?: "totp" | "all" },
+    options?: { filter?: "totp" | "all"; refresh?: boolean },
   ): Promise<PageEntries | undefined> {
+    if (options?.refresh) this.forget(tab);
     const listed = await this.listFor(tab);
     if (!listed) return undefined;
     const filling =
@@ -270,6 +287,9 @@ export class Companion {
         if (credentials.totp === undefined && isTwoFactorStep(fields)) return false;
       }
       filled = await this.tabs.fill(tab, origin, credentials);
+      if (filled && entry.hasTotp && !fields.totp) {
+        await this.copyTotpForNextStep(entry.uuid, listed.url, listed.submitUrl);
+      }
     } else if (part === "username") {
       filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
     } else if (part === "password") {
@@ -327,6 +347,9 @@ export class Companion {
       if (fields.totp && entry.totp !== undefined) credentials.totp = entry.totp;
       if (isTwoFactorStep(fields) && credentials.totp === undefined) return false;
       filled = await this.tabs.fill(tab, origin, credentials);
+      if (filled && entry.totp !== undefined && !fields.totp) {
+        await this.copyTotpForNextStep(entry.uuid, page.url, page.submitUrl);
+      }
     } else if (part === "username") {
       filled = await this.tabs.fillPart(tab, origin, "username", entry.username);
     } else if (part === "password") {
@@ -515,6 +538,86 @@ export class Companion {
     if (!entry) return false;
     this.forget(tab);
     return this.client.copyField(entry.uuid, field, page.url, page.submitUrl);
+  }
+
+  /**
+   * Has keefast copy a `field` of the Entry `uuid` listed for the site in `tab`, for the popup's
+   * quick-copy buttons; says whether it did. Unlike {@link copyListed}, the site's Entries stay
+   * listed, so the user can copy another field of it next. It may become the site's Main Entry,
+   * as a fill would.
+   */
+  async copyForSite(tab: number, uuid: string, field: CopyableField): Promise<boolean> {
+    const listed = await this.listFor(tab);
+    const entry = listed?.entries.find((item) => item.uuid === uuid);
+    if (!listed || !entry) return false;
+    const matching =
+      field === "totp" ? listed.entries.filter((item) => item.hasTotp) : listed.entries;
+    const copied = await this.client.copyField(uuid, field, listed.url, listed.submitUrl);
+    if (!copied) {
+      // keefast may no longer give the Entry to the site.
+      this.forget(tab);
+      return false;
+    }
+    await this.maybeAutoSetMain(listed.origin, matching, uuid);
+    return true;
+  }
+
+  /**
+   * The Entries in the paired Vaults matching `query`, for the popup: for the page in `tab`, as
+   * {@link search} finds them, or, on a tab with no site to fill, such as a new tab page or a
+   * PDF, naming no site. Never their passwords, and nothing for an empty query.
+   */
+  async find(tab: number, query: string): Promise<FoundEntry[]> {
+    if (query.trim() === "") return [];
+    const page = await this.tabs.inspect(tab);
+    return page
+      ? this.client.search(page.url, page.submitUrl, query)
+      : this.client.searchWithoutSite(query);
+  }
+
+  /**
+   * Has keefast copy a `field` of the Entry `uuid` that {@link find} found, naming no site:
+   * keefast remembers nothing for one, and the value comes neither here nor to a page. Says
+   * whether it copied.
+   */
+  copyFound(uuid: string, field: CopyableField): Promise<boolean> {
+    return this.client.copyFieldWithoutSite(uuid, field);
+  }
+
+  /**
+   * A new password from keefast's generator, for the popup on any tab: kept for
+   * {@link fillGenerated} when the extension can fill the page in `tab`, as {@link generate}
+   * keeps it, and otherwise only shown, for the user to copy.
+   */
+  async generateAnywhere(tab: number): Promise<string> {
+    return (await this.generate(tab)) ?? (await this.client.generatePassword());
+  }
+
+  /**
+   * Has keefast copy `password`, one its generator just made for the extension, so that keefast
+   * clears it after its wait and keeps it out of clipboard history; says whether it did.
+   */
+  copyGenerated(password: string): Promise<boolean> {
+    return this.client.copyGenerated(password);
+  }
+
+  /**
+   * After a login was filled on a page with no 2FA field yet, has keefast copy the Entry's
+   * current TOTP code, when the user lets it, so the code is ready for the site's 2FA step and
+   * keefast clears it after its wait. Copying is a convenience: it failing leaves the fill as it
+   * was.
+   */
+  private async copyTotpForNextStep(
+    uuid: string,
+    url: string,
+    submitUrl: string | undefined,
+  ): Promise<void> {
+    try {
+      if (!(await this.settings.copyTotpOnFill())) return;
+      await this.client.copyField(uuid, "totp", url, submitUrl);
+    } catch {
+      // keefast copied nothing; the login is filled all the same.
+    }
   }
 
   /**

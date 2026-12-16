@@ -60,6 +60,8 @@ export interface FoundEntry {
   url: string;
   /** The Groups from the top of its Vault down to the Entry's, as in `Work / Email`. */
   group: string;
+  /** The name of the Vault the Entry is in, as keefast shows it; empty when keefast doesn't say. */
+  vault: string;
   hasTotp: boolean;
 }
 
@@ -290,6 +292,20 @@ export class KeefastClient {
   }
 
   /**
+   * The Entries in the paired Vaults matching `query`, for the popup on a tab with no site to
+   * fill, such as a new tab page: naming no site, it leaves out no Entry for being denied one,
+   * and reaches the same Vaults as {@link search}. It gives no passwords either.
+   */
+  async searchWithoutSite(query: string): Promise<FoundEntry[]> {
+    const pairings = await this.store.load();
+    const reply = await this.sendEncrypted("keefast-search-entries", {
+      query,
+      keys: pairings.map(({ id, key }) => ({ id, key })),
+    });
+    return Array.isArray(reply.entries) ? reply.entries.map(toFoundEntry) : [];
+  }
+
+  /**
    * The Entries in the paired Vaults with data that fills a `form`, such as a Card for a payment
    * form, matching `query`, for the user to pick one for the page at `url` in the command
    * palette. keefast's own protocol extension (ADR 0010): it gives none of their values, and an
@@ -445,6 +461,46 @@ export class KeefastClient {
         submitUrl: submitUrl ?? url,
         keys: pairings.map(({ id, key }) => ({ id, key })),
       });
+      return reply.copied === true;
+    } catch (error) {
+      if (error instanceof KeefastError && error.code === NO_LOGINS_FOUND) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Asks keefast to copy a field of the Entry `uuid`, found by {@link searchWithoutSite}, naming
+   * no site: keefast copies from any Entry a search could find, remembers nothing for a site, and
+   * sends the value neither here nor to a page. Says whether it copied.
+   */
+  async copyFieldWithoutSite(uuid: string, field: CopyableField): Promise<boolean> {
+    const pairings = await this.store.load();
+    try {
+      const reply = await this.sendEncrypted("keefast-copy-field", {
+        uuid,
+        field,
+        keys: pairings.map(({ id, key }) => ({ id, key })),
+      });
+      return reply.copied === true;
+    } catch (error) {
+      if (error instanceof KeefastError && error.code === NO_LOGINS_FOUND) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Asks keefast to copy `password`, one its generator made on this connection, so that keefast
+   * clears it from the clipboard after its wait and keeps it out of clipboard history
+   * (`keefast-copy-generated`). keefast copies nothing it didn't generate here, and takes the
+   * request only from an extension that proved a Pairing, which this proves first. Says whether
+   * it copied.
+   */
+  async copyGenerated(password: string): Promise<boolean> {
+    if (!(await this.provenPairing())) {
+      throw new KeefastError("failed", "The extension isn't paired with an open Vault");
+    }
+    try {
+      const reply = await this.sendEncrypted("keefast-copy-generated", { password });
       return reply.copied === true;
     } catch (error) {
       if (error instanceof KeefastError && error.code === NO_LOGINS_FOUND) return false;
@@ -727,6 +783,7 @@ function toFoundEntry(entry: Record<string, unknown>): FoundEntry {
     username: String(entry.login ?? ""),
     url: String(entry.url ?? ""),
     group: String(entry.group ?? ""),
+    vault: String(entry.vault ?? ""),
     hasTotp: entry.hasTotp === true,
   };
 }

@@ -341,6 +341,7 @@ describe("search", () => {
         username: "alice",
         url: "",
         group: "Work / Email",
+        vault: "Personal",
         hasTotp: true,
       },
     ]);
@@ -432,7 +433,15 @@ describe("searchForm and fillForm", () => {
     const found = await client.searchForm("payment", "https://shop.test/pay", undefined, "");
 
     expect(found).toEqual([
-      { uuid: "c0de", name: "Company Visa", username: "", url: "", group: "", hasTotp: false },
+      {
+        uuid: "c0de",
+        name: "Company Visa",
+        username: "",
+        url: "",
+        group: "",
+        vault: "",
+        hasTotp: false,
+      },
     ]);
     const request = keefast.received.find((m) => m.action === "keefast-search-entries")!;
     expect(request).toMatchObject({ form: "payment", query: "", url: "https://shop.test/pay" });
@@ -507,6 +516,76 @@ describe("copyField", () => {
     expect(await client.totp("0033")).toBe("123456");
     expect(await client.copyField("0033", "password", "https://other.test/login")).toBe(true);
     expect(keefast.copied).toEqual([{ uuid: "0033", field: "password", value: "pa55" }]);
+  });
+});
+
+describe("searchWithoutSite and copyFieldWithoutSite", () => {
+  beforeEach(async () => {
+    keefast.entries.set("other.test", [{ ...alice, totp: "123456" }]);
+    await client.pair();
+  });
+
+  it("searches the paired Vaults naming no site, without passwords", async () => {
+    const found = await client.searchWithoutSite("alice");
+
+    expect(found).toEqual([
+      {
+        uuid: "0011",
+        name: "Example",
+        username: "alice",
+        url: "",
+        group: "",
+        vault: "Personal",
+        hasTotp: true,
+      },
+    ]);
+    const request = keefast.received.find((m) => m.action === "keefast-search-entries")!;
+    expect(request).not.toHaveProperty("url");
+    expect(request).not.toHaveProperty("submitUrl");
+    expect(JSON.stringify(found)).not.toContain("s3cret");
+  });
+
+  it("has keefast copy a found Entry's field naming no site, and gets no value back", async () => {
+    expect(await client.copyFieldWithoutSite("0011", "password")).toBe(true);
+
+    expect(keefast.copied).toEqual([{ uuid: "0011", field: "password", value: "s3cret" }]);
+    const request = keefast.received.find((m) => m.action === "keefast-copy-field")!;
+    expect(request).not.toHaveProperty("url");
+    expect(keefast.picked).toEqual([]);
+  });
+
+  it("copies nothing keefast doesn't have for the extension", async () => {
+    expect(await client.copyFieldWithoutSite("9999", "password")).toBe(false);
+  });
+});
+
+describe("copyGenerated", () => {
+  beforeEach(async () => {
+    await client.pair();
+  });
+
+  it("has keefast copy a password its generator made, proving a Pairing first", async () => {
+    const password = await client.generatePassword();
+
+    expect(await client.copyGenerated(password)).toBe(true);
+
+    expect(keefast.copiedGenerated).toEqual([password]);
+    const actions = keefast.received.map(({ action }) => action);
+    expect(actions.lastIndexOf("test-associate")).toBeLessThan(
+      actions.indexOf("keefast-copy-generated"),
+    );
+  });
+
+  it("copies nothing keefast's generator didn't make", async () => {
+    expect(await client.copyGenerated("chosen by a page")).toBe(false);
+    expect(keefast.copiedGenerated).toEqual([]);
+  });
+
+  it("fails unpaired, sending nothing to copy", async () => {
+    store.pairings = [];
+
+    await expect(client.copyGenerated("G3nerated!")).rejects.toMatchObject({ reason: "failed" });
+    expect(keefast.received.some(({ action }) => action === "keefast-copy-generated")).toBe(false);
   });
 });
 

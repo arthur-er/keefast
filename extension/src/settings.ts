@@ -25,6 +25,16 @@ export const autoSetMainOnPick = storage.defineItem<boolean>("local:autoSetMainO
 });
 
 /**
+ * Whether keefast copies an Entry's TOTP code right after filling its login on a page with no
+ * 2FA field yet, for the site's next step. Off until the user turns it on: it replaces what the
+ * user had on the clipboard, unasked. keefast copies it itself, clears it after its wait and keeps
+ * it out of clipboard history (ADR 0004).
+ */
+export const copyTotpOnFill = storage.defineItem<boolean>("local:copyTotpOnFill", {
+  fallback: false,
+});
+
+/**
  * The permission keefast's icons in sign-in fields need: their script runs in every page as it
  * loads, so it is asked for only when the user turns them on.
  */

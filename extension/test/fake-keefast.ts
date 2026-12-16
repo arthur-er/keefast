@@ -7,7 +7,15 @@ import type { CopyableField, Entry, NativePort } from "../src/keefast";
 type Message = Record<string, unknown>;
 
 /** An Entry as keefast has it, with the current code of its TOTP if it has one. */
-export type FakeEntry = Omit<Entry, "hasTotp" | "group"> & { totp?: string; group?: string };
+export type FakeEntry = Omit<Entry, "hasTotp" | "group"> & {
+  totp?: string;
+  group?: string;
+  /** The Entry's URL, as search results carry it. */
+  url?: string;
+};
+
+/** The name keefast shows the first Vault by, which search results carry. */
+export const FIRST_VAULT = "Personal";
 
 /** An Entry with a Card: its values by `autocomplete` token, and the hosts it is denied. */
 export interface FakeCard {
@@ -63,6 +71,8 @@ export class FakeKeefast {
   filledForms: { uuid: string; url: string; frameUrl: string }[] = [];
   /** The fields keefast copied to the clipboard itself, for the context menu. */
   copied: { uuid: string; field: CopyableField; value: string }[] = [];
+  /** The generated passwords keefast copied to the clipboard itself (`keefast-copy-generated`). */
+  copiedGenerated: string[] = [];
   /** How many times keefast came to the front for the extension (`keefast-focus-app`). */
   focused = 0;
   connections = 0;
@@ -79,6 +89,8 @@ export class FakeKeefast {
     const proven = new Set<string>();
     /** The Entries given for a site on this connection, whose TOTP keefast gives. */
     const given = new Set<string>();
+    /** The passwords the generator made on this connection, which keefast may copy. */
+    const generatedHere = new Set<string>();
     const messageListeners: ((message: object) => void)[] = [];
     const disconnectListeners: (() => void)[] = [];
     let open = true;
@@ -271,12 +283,13 @@ export class FakeKeefast {
           reply(
             encrypted(request, {
               count: found.length,
-              entries: found.map(({ uuid, name, username, totp, group }) => ({
+              entries: found.map(({ uuid, name, username, totp, group, url }) => ({
                 uuid,
                 name,
                 login: username,
-                url: "",
+                url: url ?? "",
                 group: group ?? "",
+                vault: FIRST_VAULT,
                 hasTotp: totp !== undefined,
               })),
             }),
@@ -351,15 +364,16 @@ export class FakeKeefast {
           const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
           const uuid = message.uuid as string;
           const field = message.field as CopyableField;
-          const host = new URL(message.url as string).host;
+          // Naming no site, from any Entry a search could find.
+          const host = message.url === undefined ? undefined : new URL(message.url as string).host;
           const pickedHere = this.picked.some(
             (pick) => pick.uuid === uuid && new URL(pick.url).host === host,
           );
-          const entry = paired
-            ? [...(this.entries.get(host) ?? []), ...(pickedHere ? this.allEntries() : [])].find(
-                (entry) => entry.uuid === uuid,
-              )
-            : undefined;
+          const reachable =
+            host === undefined
+              ? this.allEntries()
+              : [...(this.entries.get(host) ?? []), ...(pickedHere ? this.allEntries() : [])];
+          const entry = paired ? reachable.find((entry) => entry.uuid === uuid) : undefined;
           if (!entry) {
             reply(error(request, 15));
             return;
@@ -385,12 +399,26 @@ export class FakeKeefast {
           return;
         }
         case "generate-password":
+          if (this.generated !== undefined) generatedHere.add(this.generated);
           reply(
             this.generated === undefined
               ? error(request, 6)
               : encrypted(request, { password: this.generated }),
           );
           return;
+        case "keefast-copy-generated": {
+          // Only a password made here, for an extension that proved a Pairing here.
+          const password = message.password as string;
+          if (proven.size === 0) {
+            reply(error(request, 8));
+          } else if (!generatedHere.has(password)) {
+            reply(error(request, 15));
+          } else {
+            this.copiedGenerated.push(password);
+            reply(encrypted(request, { copied: true }));
+          }
+          return;
+        }
         default:
           reply(error(request, 12));
       }

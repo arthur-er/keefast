@@ -2,7 +2,9 @@
 // palette, keefast's icons in sign-in and payment fields and the shortcut, and offers keefast the
 // logins submitted in pages. Pages get keefast's icons only once the user turns them on (ADR 0007);
 // otherwise nothing runs in pages until the user asks to fill one. keefast's status shows on the
-// toolbar button, kept live by keefast's news of Vaults locking and unlocking.
+// toolbar button, kept live by keefast's news of Vaults locking and unlocking. Besides the fill
+// shortcut, keyboard commands the user binds open the palette, fill a TOTP code, a new password or
+// a Card.
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
@@ -13,6 +15,7 @@ import {
   type Tabs,
 } from "../companion";
 import { showCopied as showCopiedOn, showStatus } from "../badge";
+import { handleKeyboardCommand, isKeyboardCommand } from "../commands";
 import {
   CONTEXT_MENU_ITEMS,
   type OpenPaletteOptions,
@@ -39,6 +42,7 @@ import type {
   PaletteMessage,
   PaletteMode,
   PaletteRequest,
+  PaletteStart,
   PopupMessage,
   Request,
   TabMessage,
@@ -48,6 +52,7 @@ import {
   FIELDS_SCRIPT,
   addSiteOnPick,
   autoSetMainOnPick,
+  copyTotpOnFill,
   hiddenSites,
   pairings,
   siteDefaults,
@@ -193,7 +198,9 @@ const tabs: Tabs = {
 };
 
 const client = new KeefastClient(connectNative, pairingStore);
-const companion = new Companion(client, tabs, siteDefaultsStore);
+const companion = new Companion(client, tabs, siteDefaultsStore, {
+  copyTotpOnFill: () => copyTotpOnFill.getValue(),
+});
 
 /** Remembers the input the user right-clicked in `tab`, before the palette takes focus. */
 async function captureTarget(tab: number): Promise<void> {
@@ -302,13 +309,31 @@ async function answer(request: Request): Promise<Answers[Request["type"]]> {
       await client.pair();
       return null;
     case "entries":
-      return (await companion.entries(request.tab)) ?? null;
+      return (
+        (await companion.entries(request.tab, request.refresh ? { refresh: true } : undefined)) ??
+        null
+      );
     case "fill":
       return companion.fill(request.tab, request.uuid);
+    case "search":
+      return companion.find(request.tab, request.query);
+    case "fill-found":
+      return companion.fillPicked(request.tab, request.uuid, await addSiteOnPick.getValue());
+    case "copy":
+      return request.found
+        ? companion.copyFound(request.uuid, request.field)
+        : companion.copyForSite(request.tab, request.uuid, request.field);
     case "generate":
-      return (await companion.generate(request.tab)) ?? null;
+      return companion.generateAnywhere(request.tab);
     case "fill-generated":
       return companion.fillGenerated(request.tab);
+    case "copy-generated":
+      return companion.copyGenerated(request.password);
+    case "cards":
+      return (await companion.cards(request.tab, request.query)) ?? null;
+    case "fill-card":
+      // The user picked the Card in the popup: the page's own payment fields get it (ADR 0010).
+      return companion.fillCard(request.tab, request.uuid);
     case "show-on-site":
       await showOnSite(request.tab);
       return null;
@@ -367,37 +392,47 @@ async function hideFieldsInOpenTabs(): Promise<void> {
   );
 }
 
+/** What the palette shows first, or after the user switched it to another mode. */
+async function paletteStart(tab: number, palette: OpenPalette): Promise<PaletteStart> {
+  let listed;
+  if (palette.mode === "entries") {
+    const filter =
+      palette.fillPart === "totp"
+        ? "totp"
+        : palette.fillPart === "username" || palette.fillPart === "password"
+          ? "all"
+          : undefined;
+    listed = await companion.entries(tab, filter ? { filter } : undefined);
+  } else if (palette.mode === "copy") {
+    listed = await companion.entries(tab, {
+      filter: palette.copyField === "totp" ? "totp" : "all",
+    });
+  }
+  return {
+    mode: palette.mode,
+    site: new URL(palette.origin).host,
+    entries: listed?.entries ?? [],
+    ...(listed?.mainEntry ? { mainEntry: listed.mainEntry } : {}),
+    ...(palette.fillPart ? { fillPart: palette.fillPart } : {}),
+    ...(palette.copyField ? { copyField: palette.copyField } : {}),
+    frame: palette.frame && new URL(palette.frame.origin).host,
+  };
+}
+
 async function answerPalette(
   tab: number,
   palette: OpenPalette,
   request: PaletteRequest,
 ): Promise<PaletteAnswers[PaletteRequest["type"]]> {
   switch (request.type) {
-    case "open": {
-      let listed;
-      if (palette.mode === "entries") {
-        const filter =
-          palette.fillPart === "totp"
-            ? "totp"
-            : palette.fillPart === "username" || palette.fillPart === "password"
-              ? "all"
-              : undefined;
-        listed = await companion.entries(tab, filter ? { filter } : undefined);
-      } else if (palette.mode === "copy") {
-        listed = await companion.entries(tab, {
-          filter: palette.copyField === "totp" ? "totp" : "all",
-        });
-      }
-      return {
-        mode: palette.mode,
-        site: new URL(palette.origin).host,
-        entries: listed?.entries ?? [],
-        ...(listed?.mainEntry ? { mainEntry: listed.mainEntry } : {}),
-        ...(palette.fillPart ? { fillPart: palette.fillPart } : {}),
-        ...(palette.copyField ? { copyField: palette.copyField } : {}),
-        frame: palette.frame && new URL(palette.frame.origin).host,
-      };
-    }
+    case "open":
+      return paletteStart(tab, palette);
+    case "switch":
+      palette.mode = request.mode;
+      // What the palette was opened for from the context menu no longer applies.
+      palette.fillPart = undefined;
+      palette.copyField = undefined;
+      return paletteStart(tab, palette);
     case "cards":
       return (await companion.cards(tab, request.query)) ?? [];
     case "fill-card": {
@@ -409,7 +444,7 @@ async function answerPalette(
     case "search":
       return (await companion.search(tab, request.query)) ?? [];
     case "fill": {
-      const part = palette.fillPart;
+      const part = request.part ?? palette.fillPart;
       const filled = request.found
         ? await companion.fillPicked(
             tab,
@@ -422,15 +457,11 @@ async function answerPalette(
       return filled;
     }
     case "copy": {
-      if (palette.mode !== "copy" || !palette.copyField) return false;
+      const field = request.field ?? (palette.mode === "copy" ? palette.copyField : undefined);
+      if (!field) return false;
       const copied = request.found
-        ? await companion.copyPicked(
-            tab,
-            request.uuid,
-            palette.copyField,
-            await addSiteOnPick.getValue(),
-          )
-        : await companion.copyListed(tab, request.uuid, palette.copyField);
+        ? await companion.copyPicked(tab, request.uuid, field, await addSiteOnPick.getValue())
+        : await companion.copyListed(tab, request.uuid, field);
       if (copied) await closePalette(tab);
       return copied;
     }
@@ -448,6 +479,8 @@ async function answerPalette(
       if (filled) await closePalette(tab);
       return filled;
     }
+    case "copy-generated":
+      return companion.copyGenerated(request.password);
     case "hide-site": {
       const sites = await hiddenSites.getValue();
       if (!sites.includes(palette.origin)) await hiddenSites.setValue([...sites, palette.origin]);
@@ -713,6 +746,16 @@ export default defineBackground(() => {
       openPalette,
       openPopup: () => browser.action.openPopup().catch(() => {}),
       showCopied,
+    });
+  });
+
+  browser.commands.onCommand.addListener(async (command, tab) => {
+    if (tab?.id === undefined || !isKeyboardCommand(command)) return;
+    await handleKeyboardCommand(command, tab.id, {
+      companion,
+      status: () => client.status().catch(() => "failed" as const),
+      openPalette,
+      openPopup: () => browser.action.openPopup().catch(() => {}),
     });
   });
 
