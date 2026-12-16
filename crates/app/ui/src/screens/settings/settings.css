@@ -206,3 +206,14 @@
     .vc-main .toolbar .search { width: 220px; }
   }
 }
+
+/* A crumb that goes where it names (SettingsLayout's CrumbLink). */
+@layer components {
+  .crumb-link { all: unset; cursor: default; color: var(--fg-1); border-radius: var(--r-sm); padding: 1px 3px; margin: 0 -3px; }
+  .crumb-link:hover { color: var(--fg-0); background: var(--bg-hover); }
+  .crumb-link:focus-visible { box-shadow: var(--ring); }
+}
+
+@layer components {
+  .kreset-all { display: flex; justify-content: flex-end; margin-top: 8px; }
+}

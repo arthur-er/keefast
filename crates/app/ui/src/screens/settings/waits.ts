@@ -24,3 +24,18 @@ export function waitsWith(offered: readonly Wait[], chosen: Wait): Wait[] {
   waits.splice(at < 0 ? waits.length : at, 0, chosen);
   return waits;
 }
+
+/** The longest wait the user can type: a day. */
+export const MAX_WAIT = 24 * 60 * 60;
+
+/** A wait the user typed, in seconds: "90 s", "10 min", "1.5 h", or a bare number in `unit`
+ * seconds (60 for minutes). `null` when it isn't one, or isn't between 1 s and a day. */
+export function parseWait(text: string, unit = 1): number | null {
+  const match = /^\s*(\d+(?:[.,]\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)?\s*$/i.exec(text);
+  if (!match) return null;
+  const amount = Number(match[1]!.replace(",", "."));
+  const word = match[2]?.toLowerCase();
+  const scale = word === undefined ? unit : word.startsWith("h") ? 3600 : word.startsWith("m") ? 60 : 1;
+  const seconds = Math.round(amount * scale);
+  return seconds >= 1 && seconds <= MAX_WAIT ? seconds : null;
+}

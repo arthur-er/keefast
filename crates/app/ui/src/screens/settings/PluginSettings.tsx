@@ -4,18 +4,18 @@
 // data in the Vaults as ordinary custom fields.
 
 import { useMemo } from "react";
-import { BadgeCheck, CircleAlert, FileUp, Keyboard, ShieldAlert, Trash2, TriangleAlert } from "lucide-react";
+import { BadgeCheck, CircleAlert, Command, FileUp, Keyboard, ShieldAlert, Trash2, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/api";
 import type { PluginList, PluginView } from "@/bindings";
 import { keys, usePlugins } from "@/api/queries";
-import { Badge, Button, Switch, toast, Tooltip } from "@/kit";
+import { Badge, Button, Kbd, Switch, toast, Tooltip } from "@/kit";
 import { CAPABILITY_ICONS, installFromFile, PluginIcon } from "@/screens/plugins/InstallDialog";
-import { capabilityLines, listNames } from "@/screens/plugins/capabilities";
+import { capabilityLines, keptFieldsText } from "@/screens/plugins/capabilities";
 import { useShell } from "@/shell/state";
 
-import { CrumbSep, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
+import { CrumbSep, SettingsCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
 
 import "@/screens/plugins/plugins.css";
 
@@ -44,7 +44,7 @@ export function PluginSettings({ section }: { section?: string }) {
     const remove = (plugin: PluginView) =>
       actions.confirm({
         title: `Remove “${plugin.name}”?`,
-        description: `Its data stays in your Vaults: ${listNames(plugin.ownedFields)} show as ordinary custom fields. keefast also forgets its publisher's key.`,
+        description: `${keptFieldsText(plugin.ownedFields)} keefast also forgets its publisher's key.`,
         confirmLabel: "Remove",
         danger: true,
         onConfirm: () =>
@@ -105,7 +105,7 @@ export function PluginSettings({ section }: { section?: string }) {
     <SettingsLayout
       crumbs={
         <>
-          Settings <CrumbSep /> <b>Plugins</b>
+          <SettingsCrumb /> <CrumbSep /> <b>Plugins</b>
         </>
       }
       searchLabel="Search Plugins"
@@ -184,6 +184,19 @@ function PluginRow({ plugin, onEnabled, onRemove }: { plugin: PluginView; onEnab
           <div className="pl-problem" role="alert">
             <TriangleAlert /> It doesn't run: {plugin.problem}
           </div>
+        )}
+        {plugin.commands.length > 0 && (
+          <ul className="pl-commands" aria-label="Its commands">
+            {plugin.commands.map((command) => (
+              <li key={command.title}>
+                <Command />
+                <span className="truncate">
+                  <Hl>{command.title}</Hl>
+                </span>
+                {command.shortcut ? <Kbd combo={command.shortcut} /> : <span className="hint">No shortcut</span>}
+              </li>
+            ))}
+          </ul>
         )}
         {plugin.running && plugin.refusedShortcuts.length > 0 && (
           // The commands still run from the command palette; only their keys were refused.

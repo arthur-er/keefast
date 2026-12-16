@@ -70,6 +70,7 @@ fn a_pairing_survives_a_save_under_keepassxcs_custom_data_keys() {
             key: ID_KEY.into(),
             created: Some(now()),
             last_used: None,
+            label: None,
         }]
     );
     assert!(reopened.is_paired_with("Work laptop", ID_KEY));
@@ -221,4 +222,66 @@ fn revoking_an_unknown_pairing_is_refused() {
         Err(EditError::PairingNotFound)
     );
     assert_eq!(vault.pairings().len(), 1);
+}
+
+#[test]
+fn a_renamed_pairing_keeps_its_key_and_last_use_and_its_browser_keeps_working() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    vault.add_pairing("Work laptop", ID_KEY, now()).unwrap();
+    let later = Timestamp::from_unix_seconds(now().unix_seconds() + 7200);
+    assert!(vault.note_pairing_used("Work laptop", later));
+
+    vault
+        .rename_pairing("Work laptop", "  Office  ", later)
+        .unwrap();
+
+    let reopened = reopen(&vault);
+    let pairing = reopened
+        .pairings()
+        .into_iter()
+        .find(|pairing| pairing.name == "Work laptop")
+        .unwrap();
+    assert_eq!(pairing.shown_name(), "Office");
+    assert_eq!(pairing.key, ID_KEY);
+    assert_eq!(pairing.created, Some(now()));
+    assert_eq!(pairing.last_used, Some(later));
+    // The extension still says who it is by the name it was paired with.
+    assert!(reopened.is_paired_with("Work laptop", ID_KEY));
+}
+
+#[test]
+fn a_pairing_cant_be_renamed_to_another_ones_name_or_to_nothing() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    vault.add_pairing("Laptop", ID_KEY, now()).unwrap();
+    vault.add_pairing("Phone", "other-key", now()).unwrap();
+    vault.rename_pairing("Phone", "Tablet", now()).unwrap();
+
+    for taken in ["Phone", "Tablet", " Tablet "] {
+        assert_eq!(
+            vault.rename_pairing("Laptop", taken, now()),
+            Err(EditError::PairingNameTaken),
+            "{taken}"
+        );
+    }
+    assert_eq!(
+        vault.rename_pairing("Laptop", "  ", now()),
+        Err(EditError::PairingNameEmpty)
+    );
+    assert_eq!(
+        vault.rename_pairing("Gone", "Anything", now()),
+        Err(EditError::PairingNotFound)
+    );
+    // Nor can a new Pairing take a name a rename gave.
+    assert_eq!(
+        vault.add_pairing("Tablet", "third-key", now()),
+        Err(EditError::PairingNameTaken)
+    );
+    // Back to the name it was made with: no rename left.
+    vault.rename_pairing("Phone", "Phone", now()).unwrap();
+    let phone = vault
+        .pairings()
+        .into_iter()
+        .find(|p| p.name == "Phone")
+        .unwrap();
+    assert_eq!(phone.label, None);
 }

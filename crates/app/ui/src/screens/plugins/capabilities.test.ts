@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { capabilityLines, listNames } from "./capabilities";
+import { capabilityLines, keptFieldsText, listNames } from "./capabilities";
 
 describe("Plugin capabilities in plain words", () => {
   it("lists the Owned fields first, then the rest", () => {
@@ -54,5 +54,13 @@ describe("Plugin capabilities in plain words", () => {
   it("joins names as a sentence", () => {
     expect(listNames(["A"])).toBe("“A”");
     expect(listNames(["A", "B", "C"])).toBe("“A”, “B” and “C”");
+  });
+});
+
+describe("removing a Plugin", () => {
+  it("says what happens to its fields, however many it owns", () => {
+    expect(keptFieldsText([])).toBe("It owns no fields, so nothing in your Vaults changes.");
+    expect(keptFieldsText(["IBAN"])).toBe("Its data stays in your Vaults: “IBAN” shows as an ordinary custom field.");
+    expect(keptFieldsText(["Number", "Expiry"])).toBe("Its data stays in your Vaults: “Number” and “Expiry” show as ordinary custom fields.");
   });
 });

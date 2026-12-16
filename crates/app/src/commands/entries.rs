@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use keefast_core::{
-    self as core, AccessDecision, AttachmentPreview, CustomField, Entry, EntrySearch, EntrySort,
-    Group, PasswordStrength, Site, Timestamp, Totp,
+    self as core, AccessDecision, AttachmentPreview, CustomField, Entry, EntryOrder, EntrySearch,
+    EntrySort, Group, PasswordStrength, Searched, Site, Timestamp, Totp,
 };
 use keefast_plugins::{Capability, EntryField, FieldKind, FoundFacet, PluginHost};
 use keefast_workspace::{
@@ -59,14 +59,86 @@ impl From<SortOrder> for EntrySort {
 }
 
 /// What the Entry list shows: the Entries in `scope` matching `search` (best match first, small
-/// typos allowed, passwords and protected fields never searched), equally good ones in `sort`
-/// order.
+/// typos allowed, operators such as `tag:` and `-`, passwords and protected fields never
+/// searched), equally good ones in `sort` order, or the other way round when `reversed`.
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryQuery {
     pub scope: Scope,
     pub search: String,
     pub sort: SortOrder,
+    pub reversed: bool,
+}
+
+/// Why an Entry is in the list a search narrowed: the characters of its title and username the
+/// search matched, as indexes in UTF-16 code units to highlight them, and the other places words
+/// were found, which the row doesn't show. Places are named, never what they hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHits {
+    pub title: Vec<u32>,
+    pub username: Vec<u32>,
+    pub elsewhere: Vec<FoundIn>,
+}
+
+/// A place in an Entry where a word of a search was found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FoundIn {
+    Url,
+    /// One of the Entry's other URLs.
+    AdditionalUrl,
+    Notes,
+    Tag {
+        name: String,
+    },
+    /// A custom field: its name, or its value when that isn't protected.
+    CustomField {
+        name: String,
+    },
+    /// The Group the Entry is in.
+    Group {
+        name: String,
+    },
+    Attachment {
+        name: String,
+    },
+}
+
+impl SearchHits {
+    /// The hits of an Entry whose shown title is `title`: positions in a title the list shows
+    /// trimmed, or as "(untitled)", don't line up, so none are given for it.
+    fn of(hits: core::Hits, entry: &Entry, title: &str) -> Self {
+        let elsewhere = hits
+            .elsewhere
+            .iter()
+            .filter_map(|source| {
+                Some(match *source {
+                    core::Source::Title | core::Source::Username => return None,
+                    core::Source::Url => FoundIn::Url,
+                    core::Source::AdditionalUrl => FoundIn::AdditionalUrl,
+                    core::Source::Notes => FoundIn::Notes,
+                    core::Source::Tag(name) => FoundIn::Tag { name: name.into() },
+                    core::Source::CustomField(name) => FoundIn::CustomField { name: name.into() },
+                    core::Source::Group(name) => FoundIn::Group { name: name.into() },
+                    core::Source::Attachment(name) => FoundIn::Attachment { name: name.into() },
+                })
+            })
+            .collect();
+        Self {
+            title: if title == entry.title() {
+                utf16_positions(entry.title(), &hits.title)
+            } else {
+                Vec::new()
+            },
+            username: utf16_positions(entry.username(), &hits.username),
+            elsewhere,
+        }
+    }
 }
 
 /// An Entry as the list shows it.
@@ -101,6 +173,8 @@ pub struct EntrySummary {
     pub vault_name: String,
     /// Whether it is in the Recycle Bin.
     pub in_recycle_bin: bool,
+    /// Why a search listed it; `None` without one.
+    pub hits: Option<SearchHits>,
 }
 
 /// A custom field. A protected value is left out until revealed.
@@ -275,6 +349,8 @@ pub struct EntryDetail {
     /// How many earlier versions the Entry's history keeps.
     pub history_count: u32,
     pub remembered_access: Vec<RememberedAccessView>,
+    /// Whether the Entry itself is hidden from browsers (KeePassXC's `BrowserHideEntry`).
+    pub hidden_from_browser: bool,
     /// The Groups from the top Group (the Vault) down to the Entry's.
     pub group_path: Vec<String>,
     /// Whether deleting it deletes it for good rather than moving it to the Recycle Bin.
@@ -460,6 +536,7 @@ pub(crate) fn summary(
         vault_name: open.display_name(),
         in_recycle_bin: group
             .is_some_and(|group| open.vault().is_group_in_recycle_bin(group.id()) == Ok(true)),
+        hits: None,
     }
 }
 
@@ -622,8 +699,12 @@ fn entry_list(core: &AppCore, query: &EntryQuery) -> ApiResult<Vec<EntrySummary>
     let plugins = core.plugins();
     let listed = core.read(|workspace| {
         let scope = query.scope.to_workspace(workspace)?;
-        let search = EntrySearch::new(&query.search);
-        let listed = workspace.find_entries(scope, &search, query.sort.into());
+        let search = EntrySearch::with_operators(&query.search, workspace.now());
+        let order = EntryOrder {
+            by: query.sort.into(),
+            reversed: query.reversed,
+        };
+        let listed = workspace.find_entries(scope, &search, order);
         let mut places: HashMap<ws::VaultId, Places> = HashMap::new();
         ApiResult::Ok(
             listed
@@ -633,10 +714,19 @@ fn entry_list(core: &AppCore, query: &EntryQuery) -> ApiResult<Vec<EntrySummary>
                     let places = places
                         .entry(listed.vault)
                         .or_insert_with(|| Places::of(open.vault()));
-                    Some((
-                        summary(workspace, open, places, listed.entry),
-                        ListedFields::of(&plugins, listed.entry),
-                    ))
+                    let mut summary = summary(workspace, open, places, listed.entry);
+                    if !search.is_empty() {
+                        let searched = Searched {
+                            entry: listed.entry,
+                            group: places.group(listed.entry.id()).map(Group::name),
+                        };
+                        summary.hits = Some(SearchHits::of(
+                            search.hits(searched),
+                            listed.entry,
+                            &summary.title,
+                        ));
+                    }
+                    Some((summary, ListedFields::of(&plugins, listed.entry)))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -671,6 +761,8 @@ pub struct PaletteMatches {
     pub names: Vec<Option<PaletteMatch>>,
     /// Best first, and equally good ones by title.
     pub entries: Vec<PaletteEntry>,
+    /// How many more Entries matched than are listed.
+    pub more: u32,
 }
 
 /// How a name, or an Entry, matched.
@@ -700,7 +792,8 @@ pub async fn search_palette(
     search: String,
     names: Vec<String>,
 ) -> ApiResult<PaletteMatches> {
-    Ok(palette_matches(&core, &EntrySearch::new(&search), &names))
+    let search = core.read(|workspace| EntrySearch::with_operators(&search, workspace.now()));
+    Ok(palette_matches(&core, &search, &names))
 }
 
 fn palette_matches(core: &AppCore, search: &EntrySearch, names: &[String]) -> PaletteMatches {
@@ -714,11 +807,11 @@ fn palette_matches(core: &AppCore, search: &EntrySearch, names: &[String]) -> Pa
         })
         .collect();
     let plugins = core.plugins();
-    let listed = core.read(|workspace| {
+    let (listed, found_count) = core.read(|workspace| {
         let mut places: HashMap<ws::VaultId, Places> = HashMap::new();
-        workspace
+        let mut found = workspace
             .find_entries(ws::EntryScope::AllVaults, search, EntrySort::Title)
-            .iter()
+            .into_iter()
             .filter_map(|listed| {
                 let open = workspace.vault(listed.vault)?;
                 let places = places
@@ -727,7 +820,11 @@ fn palette_matches(core: &AppCore, search: &EntrySearch, names: &[String]) -> Pa
                 let summary = summary(workspace, open, places, listed.entry);
                 (!summary.in_recycle_bin).then_some((summary, listed.entry))
             })
-            .take(PALETTE_ENTRIES)
+            .collect::<Vec<_>>();
+        let count = found.len();
+        found.truncate(PALETTE_ENTRIES);
+        let listed = found
+            .into_iter()
             .map(|(summary, entry)| {
                 // The title shown is trimmed, or "(untitled)": only the Entry's own lines up.
                 let positions = if summary.title == entry.title() {
@@ -739,15 +836,21 @@ fn palette_matches(core: &AppCore, search: &EntrySearch, names: &[String]) -> Pa
                 let fields = ListedFields::of(&plugins, entry);
                 ((summary, fields), PaletteMatch { score, positions })
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (listed, count)
     });
     let (listed, found): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
     let entries = with_labels(&plugins, listed)
         .into_iter()
         .zip(found)
         .map(|(entry, found)| PaletteEntry { entry, found })
-        .collect();
-    PaletteMatches { names, entries }
+        .collect::<Vec<_>>();
+    let more = (found_count - entries.len()) as u32;
+    PaletteMatches {
+        names,
+        entries,
+        more,
+    }
 }
 
 /// Byte offsets in `text` as indexes in UTF-16 code units, as the UI slices strings.
@@ -808,6 +911,7 @@ fn entry_detail(core: &AppCore, vault: VaultId, entry: &EntryId) -> ApiResult<En
                     allowed: access.decision == AccessDecision::Allow,
                 })
                 .collect(),
+            hidden_from_browser: found.is_hidden_from_browser(),
             group_path: places.path(found.id()),
             deletes_for_good: open
                 .vault()
@@ -924,6 +1028,41 @@ fn add_tags_to(core: &Arc<AppCore>, vault: VaultId, entry: &EntryId, text: &str)
     edit_entry(core, vault, entry, None, &edit).map(|_| ())
 }
 
+/// Takes a tag off an Entry, as the `×` on a tag in the Entry detail does, keeping the version it
+/// replaces in the Entry's history. A tag the Entry hasn't got changes nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_tag(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    tag: String,
+) -> ApiResult<()> {
+    remove_tag_from(&core, vault, &entry, &tag)
+}
+
+fn remove_tag_from(
+    core: &Arc<AppCore>,
+    vault: VaultId,
+    entry: &EntryId,
+    tag: &str,
+) -> ApiResult<()> {
+    let tags = core.read(|workspace| {
+        let (_, found) = find(workspace, vault, entry)?;
+        ApiResult::Ok(found.tags().to_vec())
+    })?;
+    if !tags.iter().any(|kept| kept == tag) {
+        return Ok(());
+    }
+    let edit = EntryEdit {
+        tags: Some(TagsEdit::Replace(
+            tags.into_iter().filter(|kept| kept != tag).collect(),
+        )),
+        ..EntryEdit::default()
+    };
+    edit_entry(core, vault, entry, None, &edit).map(|_| ())
+}
+
 /// Moves an Entry into another Group of its Vault.
 #[tauri::command]
 #[specta::specta]
@@ -941,6 +1080,30 @@ pub async fn move_entry(
         ))
     })?;
     core.edit(|workspace| workspace.move_entry(vault, entry, to))
+}
+
+/// Moves an Entry out of the Recycle Bin, back to the Group it was deleted from when the Vault
+/// file says which and that Group is still outside the Recycle Bin, or else to the Vault's top
+/// Group, and returns where it went. Undoes a delete, too.
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_entry(core: Core<'_>, vault: VaultId, entry: EntryId) -> ApiResult<GroupId> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.restore_entry(vault, entry))
+        .map(Into::into)
+}
+
+/// Makes a copy of an Entry beside it, titled "… - Copy", and returns it. The copy has the
+/// Entry's fields, attachments, tags, colour and TOTP, but not its history or the Access
+/// decisions remembered on it. An Entry in the Recycle Bin is not copied.
+#[tauri::command]
+#[specta::specta]
+pub async fn duplicate_entry(core: Core<'_>, vault: VaultId, entry: EntryId) -> ApiResult<EntryId> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.duplicate_entry(vault, entry))
+        .map(Into::into)
 }
 
 /// Moves an Entry to the Recycle Bin, or deletes it for good when the Vault has the Recycle Bin
@@ -968,9 +1131,44 @@ pub async fn forget_access(
     core.edit(|workspace| workspace.forget_access(vault, entry, host.as_deref()))
 }
 
-/// Opens the Entry's URL in the user's browser. Only web addresses open: an address without a
-/// scheme, such as `github.com`, opens as `https://`, and any other scheme (`ssh:`, `file:`…) is
-/// refused, so a Vault file can't make keefast run something.
+/// Hides the Entry from browsers, or offers it to them again: a hidden Entry is never offered to
+/// a site nor picked in the in-page palette, and a login given to a page from it is taken back.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_hidden_from_browser(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    hidden: bool,
+) -> ApiResult<()> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.set_hidden_from_browser(vault, entry, hidden))
+}
+
+/// Which of an Entry's web addresses to open.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EntryLink {
+    Url,
+    /// One of its other URLs, by its index in `EntryDetail::additional_urls`.
+    AdditionalUrl {
+        index: u32,
+    },
+    /// An `http:` or `https:` address written in its notes.
+    InNotes {
+        url: String,
+    },
+}
+
+/// Opens one of the Entry's web addresses in the user's browser. Only web addresses open: a URL
+/// without a scheme, such as `github.com`, opens as `https://`, and any other scheme (`ssh:`,
+/// `file:`…) is refused, so a Vault file can't make keefast run something. An address in the
+/// notes opens only if it is there, written with `http://` or `https://`.
 #[tauri::command]
 #[specta::specta]
 pub async fn open_entry_url(
@@ -978,10 +1176,19 @@ pub async fn open_entry_url(
     core: Core<'_>,
     vault: VaultId,
     entry: EntryId,
+    link: EntryLink,
 ) -> ApiResult<()> {
     let url = core.read(|workspace| {
         let (_, found) = find(workspace, vault, &entry)?;
-        web_address(found.url()).ok_or_else(|| {
+        let address = match &link {
+            EntryLink::Url => web_address(found.url()),
+            EntryLink::AdditionalUrl { index } => found
+                .additional_urls()
+                .get(*index as usize)
+                .and_then(|url| web_address(url)),
+            EntryLink::InNotes { url } => note_link(found.notes(), url),
+        };
+        address.ok_or_else(|| {
             ApiError::invalid("keefast opens only web addresses, starting with http or https.")
         })
     })?;
@@ -991,11 +1198,31 @@ pub async fn open_entry_url(
     })
 }
 
+/// `url` if the notes have it, written as an `http://` or `https://` address.
+fn note_link(notes: &str, url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let written = lower.starts_with("http://") || lower.starts_with("https://");
+    (written && notes.contains(url))
+        .then(|| web_address(url))
+        .flatten()
+}
+
+/// Whether `c` is one of Unicode's bidirectional formatting characters, which show the text
+/// around them in another order: an address holding one could read as another address.
+fn reorders(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The web address an Entry's URL is for, if it is one: an `http` or `https` URL as it is, and a
-/// bare host (perhaps with a port and path) over `https`.
+/// bare host (perhaps with a port and path) over `https`. One holding a control character, or a
+/// character that reorders the text shown, is none.
 fn web_address(url: &str) -> Option<String> {
     let url = url.trim();
-    if url.is_empty() || url.chars().any(char::is_whitespace) {
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || reorders(c))
+    {
         return None;
     }
     if let Some((scheme, rest)) = url.split_once("://") {
@@ -1033,8 +1260,8 @@ mod tests {
 
     use super::{
         CustomFieldInput, EntryInput, EntryQuery, OwnedFieldKind, SortOrder, add_tags_to,
-        custom_field_value, custom_field_view, entry_detail, entry_list, facet_views,
-        update_entry_with, web_address,
+        custom_field_value, custom_field_view, entry_detail, entry_list, facet_views, note_link,
+        remove_tag_from, update_entry_with, web_address,
     };
     use crate::core::AppCore;
     use crate::dto::{EntryId, IconChoice, VaultId};
@@ -1095,6 +1322,73 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_list_highlights_what_a_search_matched_and_names_where_else() {
+        use super::{FoundIn, SearchHits};
+        use crate::dto::Scope;
+
+        let (core, _vault, _entry, _dir) = with_entry(keefast_core::EntryFields {
+            title: "Zürich bank".into(),
+            username: "octocat".into(),
+            password: SecretString::from("hunter2-secret"),
+            notes: "Recovery codes in the safe".into(),
+            custom_fields: vec![
+                CustomField {
+                    name: "PIN".into(),
+                    value: SecretString::from("8271"),
+                    protected: true,
+                },
+                CustomField {
+                    name: "KP2A_URL".into(),
+                    value: SecretString::from("https://ebanking.example"),
+                    protected: false,
+                },
+            ],
+            ..Default::default()
+        });
+        let list = |search: &str| {
+            entry_list(
+                &core,
+                &EntryQuery {
+                    scope: Scope::AllVaults,
+                    search: search.into(),
+                    sort: SortOrder::Title,
+                    reversed: false,
+                },
+            )
+            .unwrap()
+        };
+
+        // Accents ignored, a typo allowed, positions in UTF-16 units.
+        let found = list("zurich octcat");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].hits,
+            Some(SearchHits {
+                title: vec![0, 1, 2, 3, 4, 5],
+                username: vec![0, 1, 2, 3, 4, 5, 6],
+                elsewhere: vec![],
+            })
+        );
+        let found = list("recovery ebanking pin");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].hits.as_ref().unwrap().elsewhere,
+            [
+                FoundIn::Notes,
+                FoundIn::AdditionalUrl,
+                FoundIn::CustomField { name: "PIN".into() },
+            ]
+        );
+        // Operators narrow; protected values are found by nothing.
+        assert_eq!(list("bank -user:octocat").len(), 0);
+        assert!(list("8271").is_empty() && list("hunter2").is_empty());
+        let json = serde_json::to_string(&list("pin bank")).unwrap();
+        assert!(!json.contains("8271") && !json.contains("hunter2"));
+        // Without a search, nothing to explain.
+        assert!(list("").iter().all(|entry| entry.hits.is_none()));
+    }
+
+    #[test]
     fn tags_added_from_the_detail_join_the_entrys_own() {
         let (core, vault, entry, _dir) = with_entry(keefast_core::EntryFields {
             title: "GitHub".into(),
@@ -1108,6 +1402,23 @@ mod tests {
         let gone = EntryId::from(keefast_core::EntryId::from_hex(&"0".repeat(32)).unwrap());
         let error = add_tags_to(&core, vault, &gone, "work").unwrap_err();
         assert_eq!(error.kind, crate::error::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_tag_removed_from_the_detail_leaves_the_others() {
+        let (core, vault, entry, _dir) = with_entry(keefast_core::EntryFields {
+            title: "GitHub".into(),
+            tags: vec!["dev".into(), "work".into(), "ops".into()],
+            ..Default::default()
+        });
+        remove_tag_from(&core, vault, &entry, "work").unwrap();
+        let detail = entry_detail(&core, vault, &entry).unwrap();
+        assert_eq!(detail.summary.tags, ["dev", "ops"]);
+        assert_eq!(detail.history_count, 1);
+
+        // A tag it hasn't got changes nothing, not even its history.
+        remove_tag_from(&core, vault, &entry, "missing").unwrap();
+        assert_eq!(entry_detail(&core, vault, &entry).unwrap().history_count, 1);
     }
 
     #[test]
@@ -1194,6 +1505,7 @@ mod tests {
                 scope: Scope::AllVaults,
                 search: String::new(),
                 sort: SortOrder::Title,
+                reversed: false,
             },
         )
         .unwrap();
@@ -1388,6 +1700,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_address_that_would_read_as_another_is_refused() {
+        // A right-to-left override shows what follows it backwards, a zero-width mark hides.
+        for url in [
+            "https://example.com/\u{202E}moc.knab//:sptth",
+            "https://bank.example\u{2066}.evil.example",
+            "https://example.com/\u{200F}",
+            "https://example.com/\u{7}",
+        ] {
+            assert_eq!(web_address(url), None, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn only_http_addresses_written_in_the_notes_open_from_them() {
+        let notes = "Support: https://help.example/reset and ftp://files.example \
+            or javascript:alert(1), see example.org";
+        assert_eq!(
+            note_link(notes, "https://help.example/reset"),
+            Some("https://help.example/reset".to_owned())
+        );
+        for url in [
+            "ftp://files.example",
+            "javascript:alert(1)",
+            "example.org",
+            // Not in the notes.
+            "https://elsewhere.example",
+        ] {
+            assert_eq!(note_link(notes, url), None, "{url}");
+        }
+    }
+
     /// The command palette's search over a copy of the KeePassXC fixture with a few Entries
     /// added, one of them deleted to the Recycle Bin.
     #[test]
@@ -1474,6 +1818,12 @@ mod tests {
         assert_eq!(found.names[0].as_ref().unwrap().positions, [0, 1, 6]);
         assert_eq!(found.entries[0].entry.title, "Zcopy pass");
         assert_eq!(search("zcopi", &[]).entries[0].entry.title, "Zcopy pass");
+
+        // Past the Entries listed, how many more matched.
+        let found = super::palette_matches(&core, &EntrySearch::new(""), &[]);
+        assert_eq!(found.entries.len(), 5);
+        assert!(found.more > 0);
+        assert_eq!(search("zcopy", &[]).more, 0);
     }
 
     /// A Vault opened from a copy of the KeePassXC fixture, with a Bank Entry holding two

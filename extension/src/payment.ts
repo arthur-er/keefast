@@ -2,8 +2,9 @@
 // their `autocomplete` tokens first, then by their names and labels, but only in a document with
 // a card number field, so a sign-up's name field isn't taken for a cardholder's. The security code
 // is never guessed: it goes only into a field the page marked `cc-csc`. Like forms.ts, this runs
-// in the page only when the user asks to fill it, or to show keefast's icons.
-import { fillable, labels, setValue, shown } from "./forms";
+// in the page only when the user asks to fill it, or to show keefast's icons, and looks into open
+// shadow roots too.
+import { deepQueryAll, fillable, labels, precedes, setValue, shown } from "./forms";
 
 /** The `autocomplete` tokens of a payment form's fields that a Card fills. */
 export const PAYMENT_TOKENS = [
@@ -85,8 +86,9 @@ export function findPaymentFields(
 ): PaymentField[] {
   const view = document.defaultView;
   if (!view) return [];
-  const elements = Array.from(
-    document.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"),
+  const elements = deepQueryAll<HTMLInputElement | HTMLSelectElement>(
+    document,
+    "input, select",
   ).filter(
     (element) =>
       (element instanceof view.HTMLSelectElement || PAYMENT_TYPES.has(element.type)) &&
@@ -114,9 +116,7 @@ export function findPaymentFields(
   }
   const hasNumber = [...marked, ...guessed].some(({ token }) => token === "cc-number");
   const found = hasNumber || guessesAlone ? [...marked, ...guessed] : marked;
-  return found.sort((a, b) =>
-    a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-  );
+  return found.sort((a, b) => (precedes(a.element, b.element) ? -1 : 1));
 }
 
 /**
@@ -224,7 +224,7 @@ function selectNumber(select: HTMLSelectElement, numbers: number[], names: strin
   if (!option) return false;
   select.focus();
   select.value = option.value;
-  select.dispatchEvent(new Event("input", { bubbles: true }));
+  select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   select.dispatchEvent(new Event("change", { bubbles: true }));
   return true;
 }

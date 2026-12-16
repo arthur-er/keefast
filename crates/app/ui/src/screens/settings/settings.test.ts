@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { lastUsed, pairedText, usedText } from "./pairings";
 import { searchSections, type SearchableSection } from "./search";
 import { keySummary } from "./VaultKeySection";
-import { CLIPBOARD_WAITS, describeWait, IDLE_LOCK_WAITS, waitsWith } from "./waits";
+import { renameProblem } from "./RenamePairing";
+import { CLIPBOARD_WAITS, describeWait, IDLE_LOCK_WAITS, parseWait, waitsWith } from "./waits";
 
 describe("waits", () => {
   it("read in the largest whole unit", () => {
@@ -26,6 +27,41 @@ describe("waits", () => {
   it("offer what the GPUI settings offered", () => {
     expect(IDLE_LOCK_WAITS.map(describeWait)).toEqual(["1 min", "5 min", "15 min", "30 min", "1 h", "4 h", "Never"]);
     expect(CLIPBOARD_WAITS.map(describeWait)).toEqual(["10 s", "20 s", "30 s", "1 min", "2 min", "5 min", "Never"]);
+  });
+});
+
+describe("a wait the user types", () => {
+  it("reads seconds, minutes and hours, a bare number in the picker's own unit", () => {
+    expect(parseWait("90 s")).toBe(90);
+    expect(parseWait("90")).toBe(90);
+    expect(parseWait("10", 60)).toBe(600);
+    expect(parseWait("10 min")).toBe(600);
+    expect(parseWait(" 1,5 h ")).toBe(5400);
+    expect(parseWait("2 hours", 60)).toBe(7200);
+  });
+
+  it("refuses what isn't a wait from 1 s to a day", () => {
+    expect(parseWait("")).toBeNull();
+    expect(parseWait("soon")).toBeNull();
+    expect(parseWait("0 s")).toBeNull();
+    expect(parseWait("25 h")).toBeNull();
+    expect(parseWait("-5")).toBeNull();
+  });
+});
+
+describe("renaming a Pairing", () => {
+  const home = { name: "Home", shownName: "Home", created: null, lastUsed: null };
+  const work = { name: "keepassxc-1", shownName: "Work", created: null, lastUsed: null };
+
+  it("takes any name no other browser of the Vault has, its own too", () => {
+    expect(renameProblem("Living room", home, [home, work])).toBeNull();
+    expect(renameProblem(" Home ", home, [home, work])).toBeNull();
+  });
+
+  it("refuses an empty name, or another browser's, as it was paired or renamed", () => {
+    expect(renameProblem("  ", home, [home, work])).toBe("Give this browser a name.");
+    expect(renameProblem("Work", home, [home, work])).toMatch(/already has a browser/);
+    expect(renameProblem("keepassxc-1", home, [home, work])).toMatch(/already has a browser/);
   });
 });
 
@@ -95,7 +131,7 @@ describe("a Pairing", () => {
   });
 
   it("finds when any was last used", () => {
-    const pairing = (lastUsed: number | null) => ({ name: "x", created: null, lastUsed });
+    const pairing = (lastUsed: number | null) => ({ name: "x", shownName: "x", created: null, lastUsed });
     expect(lastUsed([pairing(null), pairing(5), pairing(9), pairing(null)])).toBe(9);
     expect(lastUsed([pairing(null)])).toBeNull();
     expect(lastUsed([])).toBeNull();

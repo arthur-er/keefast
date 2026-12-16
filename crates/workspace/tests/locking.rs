@@ -1,6 +1,7 @@
 //! Locking: on demand, after inactivity and when the OS locks or suspends, with the clock, the
 //! clipboard and storage faked. A locked Vault keeps only where its Vault file is; unlocking
-//! it returns the user to where they were.
+//! it returns the user to where they were. Closing a Vault locks it the same way, then forgets
+//! it rather than keeping it locked.
 
 mod support;
 
@@ -389,7 +390,8 @@ fn locking_clears_what_keefast_copied_from_the_clipboard() {
 
     h.lock_all();
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
     assert_eq!(h.workspace.clipboard_clears_in(), None);
 }
 
@@ -821,4 +823,125 @@ fn a_lock_the_user_asked_for_can_be_cancelled_until_idle_time_makes_it_final() {
     assert!(!h.workspace.can_cancel_lock(h.personal));
     h.workspace.answer_lock(h.personal, UnsavedLock::Cancel);
     assert!(h.workspace.vault(h.personal).unwrap().is_locking());
+}
+
+impl Harness {
+    fn close(&mut self, vault: VaultId) {
+        let saves = self.workspace.close_vault(vault, &mut self.clipboard);
+        run(&mut self.workspace, saves);
+    }
+
+    fn is_gone(&self, vault: VaultId) -> bool {
+        self.workspace.vault(vault).is_none() && self.workspace.locked_vault(vault).is_none()
+    }
+}
+
+#[test]
+fn closing_an_unlocked_vault_forgets_it_and_offers_its_vault_file_again() {
+    let mut h = harness();
+    h.workspace.show(View::from(EntryScope::Vault(h.work)));
+
+    h.close(h.work);
+
+    assert!(h.is_gone(h.work));
+    assert!(h.workspace.vault(h.personal).is_some());
+    assert_eq!(h.workspace.view(), View::from(EntryScope::AllVaults));
+    let closed: Vec<&VaultLocation> = h.workspace.closed_recent_vaults().collect();
+    assert_eq!(closed, [&work_vault()]);
+}
+
+#[test]
+fn closing_a_locked_vault_forgets_it() {
+    let mut h = harness();
+    h.lock(h.work);
+
+    h.close(h.work);
+
+    assert!(h.is_gone(h.work));
+    assert_eq!(h.workspace.vault_to_unlock(), None);
+}
+
+#[test]
+fn closing_a_vault_with_unsaved_changes_asks_as_locking_does() {
+    let mut h = harness();
+    h.edit_personal();
+
+    h.close(h.personal);
+
+    assert_eq!(h.workspace.pending_lock(), Some(h.personal));
+    assert!(h.workspace.vault(h.personal).unwrap().is_closing());
+    assert!(!h.is_gone(h.personal));
+}
+
+#[test]
+fn saving_before_closing_keeps_the_changes_then_closes() {
+    let mut h = harness();
+    h.edit_personal();
+    h.close(h.personal);
+
+    let save = h.workspace.answer_lock(h.personal, UnsavedLock::Save);
+    run(&mut h.workspace, save.into_iter().collect());
+
+    assert!(h.is_gone(h.personal));
+    assert!(
+        h.personal_file_titles()
+            .contains(&"GitHub (edited)".to_owned())
+    );
+}
+
+#[test]
+fn discarding_before_closing_closes_without_saving() {
+    let mut h = harness();
+    h.edit_personal();
+    h.close(h.personal);
+
+    h.workspace.answer_lock(h.personal, UnsavedLock::Discard);
+
+    assert!(h.is_gone(h.personal));
+    assert!(
+        !h.personal_file_titles()
+            .contains(&"GitHub (edited)".to_owned())
+    );
+}
+
+#[test]
+fn cancelling_a_close_keeps_the_vault_open_and_a_later_lock_only_locks_it() {
+    let mut h = harness();
+    h.edit_personal();
+    h.close(h.personal);
+
+    h.workspace.answer_lock(h.personal, UnsavedLock::Cancel);
+    assert!(
+        h.workspace
+            .vault(h.personal)
+            .is_some_and(|open| !open.is_locking())
+    );
+
+    h.lock(h.personal);
+    h.workspace.answer_lock(h.personal, UnsavedLock::Discard);
+    assert!(h.is_locked(h.personal));
+}
+
+#[test]
+fn closing_clears_what_keefast_copied_as_locking_does() {
+    let mut h = harness();
+    let github = h.entry(h.personal, "GitHub");
+    h.workspace
+        .copy_field(&mut h.clipboard, h.personal, github, CopyField::Password)
+        .unwrap();
+
+    h.close(h.personal);
+
+    assert_eq!(h.clipboard.text(), None);
+}
+
+#[test]
+fn a_closed_vault_opens_again_as_a_new_vault() {
+    let mut h = harness();
+    h.close(h.work);
+
+    let reopened = h.unlock(&work_vault()).unwrap();
+
+    assert!(h.workspace.vault(reopened).is_some());
+    assert!(h.workspace.locked_vault(h.work).is_none());
 }

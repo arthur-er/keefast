@@ -1,4 +1,5 @@
-// The password generator's preview and controls, as plain data.
+// The password generator's preview and controls, as plain data, shared by the generator's popover
+// and General Settings' generator section so both offer the same choices over the same ranges.
 
 import type { GeneratorLimits, GeneratorOptions } from "@/bindings";
 
@@ -47,6 +48,52 @@ export function toggleClass(options: GeneratorOptions, key: "lowercase" | "upper
   const min = classCount(next);
   if (characters.length < min) characters.length = min;
   return next;
+}
+
+/** The character classes, as their chips are labelled. */
+export const CLASSES = [
+  ["lowercase", "a–z"],
+  ["uppercase", "A–Z"],
+  ["digits", "0–9"],
+  ["symbols", "!@#$"],
+] as const;
+
+export type Preset = "strong" | "alphanumeric" | "pin" | "passphrase";
+
+export const PRESETS: readonly { value: Preset; label: string; title: string }[] = [
+  { value: "strong", label: "Strong", title: "20 characters of every kind" },
+  { value: "alphanumeric", label: "Alphanumeric", title: "20 letters and digits, for sites that refuse symbols" },
+  { value: "pin", label: "PIN", title: "6 digits" },
+  { value: "passphrase", label: "Passphrase", title: "Random words, easy to type" },
+];
+
+/** `options` set as a preset says. A passphrase keeps the passphrase settings chosen. */
+export function applyPreset(options: GeneratorOptions, preset: Preset): GeneratorOptions {
+  const plain = { lowercase: true, uppercase: true, digits: true, excludeLookalikes: false, exclude: "" };
+  switch (preset) {
+    case "strong":
+      return { ...options, mode: "characters", characters: { ...plain, length: 20, symbols: true } };
+    case "alphanumeric":
+      return { ...options, mode: "characters", characters: { ...plain, length: 20, symbols: false } };
+    case "pin":
+      return { ...options, mode: "characters", characters: { ...plain, length: 6, lowercase: false, uppercase: false, symbols: false } };
+    case "passphrase":
+      return { ...options, mode: "passphrase" };
+  }
+}
+
+/** The preset `options` are, if they are one, for its chip to show it chosen. */
+export function presetOf(options: GeneratorOptions): Preset | null {
+  if (options.mode === "passphrase") return "passphrase";
+  for (const preset of ["strong", "alphanumeric", "pin"] as const) {
+    if (sameOptions(applyPreset(options, preset), options)) return preset;
+  }
+  return null;
+}
+
+/** Whether two sets of options make the same passwords. */
+export function sameOptions(a: GeneratorOptions, b: GeneratorOptions): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** The separators offered as one-click chips; `␣` is a space. */

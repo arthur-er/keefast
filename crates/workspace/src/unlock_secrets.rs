@@ -79,6 +79,17 @@ impl UnlockSecrets {
         }
     }
 
+    /// What these secrets say about the Key file to remember for the Vault file they unlock:
+    /// `Some(path)` for a Key file read from disk, `Some(None)` for none at all, and `None` for a
+    /// Key file given as its contents, whose place on disk keefast doesn't know.
+    pub(crate) fn key_file_to_remember(&self) -> Option<Option<PathBuf>> {
+        match &self.key_file {
+            None => Some(None),
+            Some(KeyFile::Path(path)) => Some(Some(path.clone())),
+            Some(KeyFile::Contents(_)) => None,
+        }
+    }
+
     pub fn password(password: impl Into<String>) -> Self {
         Self::new(SecretString::from(password.into()), None)
     }

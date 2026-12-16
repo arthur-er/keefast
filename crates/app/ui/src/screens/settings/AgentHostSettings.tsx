@@ -16,7 +16,7 @@ import { Badge, Button, Dialog, Field, Input, Popover, PopoverTrigger, Segmented
 import { ConfirmPop } from "./ConfirmPop";
 import { type ActivityFilter, claimText, describeActivity, filterActivity, NO_FILTER, type OutcomeFilter, pairingsIn, ruleText } from "./activity";
 
-import { CrumbSep, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
+import { CrumbSep, SettingsCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
 
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 
@@ -76,7 +76,7 @@ export function AgentHostSettings({ section }: { section?: string }) {
       <SettingsLayout
         crumbs={
           <>
-            Settings <CrumbSep /> <b>Agent hosts</b>
+            <SettingsCrumb /> <CrumbSep /> <b>Agent hosts</b>
           </>
         }
         searchLabel="Search Agent hosts"

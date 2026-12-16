@@ -7,6 +7,8 @@ import {
   findLoginFields,
   findNewPasswordFields,
   findTotpFields,
+  isPaymentShortcut,
+  MAX_SHADOW_ROOTS,
   pageFields,
 } from "../src/forms";
 
@@ -63,6 +65,25 @@ describe("findLoginFields", () => {
       </form>`);
 
     expect(findLoginFields(document)?.username).toBe(byId("user"));
+  });
+
+  it("recognises autocomplete tokens with webauthn and section prefixes", () => {
+    page(`
+      <form>
+        <input id="user" type="text" name="f1" autocomplete="username webauthn">
+        <input id="other" type="text">
+        <input id="new" type="password" autocomplete="section-signup new-password">
+        <input id="current" type="password" autocomplete="section-login current-password">
+      </form>`);
+
+    const fields = findLoginFields(document);
+
+    expect(fields?.username).toBe(byId("user"));
+    expect(fields?.password).toBe(byId("current"));
+
+    page(`<form><input id="passkey" type="text" name="f1" autocomplete="section-signin username webauthn"></form>`);
+
+    expect(findLoginFields(document)?.username).toBe(byId("passkey"));
   });
 
   it("finds fields outside any form", () => {
@@ -237,6 +258,27 @@ describe("fillLogin", () => {
 
     expect(fillLogin(document, location.origin, alice)).toBe(false);
   });
+
+  it("keeps pre-filled fields intact when the Entry's username or password is empty", () => {
+    page(`<form><input id="user" type="text" value="prefilled@example.com"><input id="pass" type="password"></form>`);
+    const userEvents: string[] = [];
+    byId("user").addEventListener("input", () => userEvents.push("input"));
+    byId("user").addEventListener("change", () => userEvents.push("change"));
+
+    expect(fillLogin(document, location.origin, { username: "", password: "s3cret" })).toBe(true);
+    expect(byId("user").value).toBe("prefilled@example.com");
+    expect(byId("pass").value).toBe("s3cret");
+    expect(userEvents).toEqual([]);
+
+    page(`<form><input id="user" type="text"><input id="pass" type="password" value="existing"></form>`);
+    expect(fillLogin(document, location.origin, { username: "alice", password: "" })).toBe(true);
+    expect(byId("user").value).toBe("alice");
+    expect(byId("pass").value).toBe("existing");
+
+    page(`<form><input id="email" type="email" value="prefilled@example.com"></form>`);
+    expect(fillLogin(document, location.origin, { username: "", password: "s3cret" })).toBe(false);
+    expect(byId("email").value).toBe("prefilled@example.com");
+  });
 });
 
 /** A 6-digit code's fields, one for each digit. */
@@ -249,6 +291,21 @@ describe("findTotpFields", () => {
     page(`<form><input id="code" type="text" autocomplete="one-time-code"></form>`);
 
     expect(findTotpFields(document)).toEqual([byId("code")]);
+  });
+
+  it("finds a 2FA field with a section-prefixed one-time-code autocomplete token", () => {
+    page(`<form><input id="code" type="text" autocomplete="section-2fa one-time-code"></form>`);
+
+    expect(findTotpFields(document)).toEqual([byId("code")]);
+  });
+
+  it("finds a password-typed field marked autocomplete=one-time-code without treating it as a login password", () => {
+    page(`<form><input id="code" type="password" autocomplete="one-time-code"></form>`);
+
+    expect(findTotpFields(document)).toEqual([byId("code")]);
+    expect(findLoginFields(document)).toBeUndefined();
+    expect(findNewPasswordFields(document)).toEqual([]);
+    expect(pageFields(document)).toMatchObject({ login: false, totp: true, newPassword: false });
   });
 
   it.each([
@@ -304,6 +361,47 @@ describe("findTotpFields", () => {
 
     page(`<form>Enter the promo code ${digits}</form>`);
     expect(findTotpFields(document)).toEqual([]);
+
+    page(`
+      <form>
+        <h1>Gift code</h1>
+        <p>Enter the 6 characters below</p>
+        <div>${digits}</div>
+      </form>`);
+    expect(findTotpFields(document)).toEqual([]);
+
+    page(`
+      <form>
+        <p>Enter the code</p>
+        <div role="group" aria-label="Invite code">${digits}</div>
+      </form>`);
+    expect(findTotpFields(document)).toEqual([]);
+  });
+
+  it("finds split-digit 2FA fields even when unrelated country, gift, captcha, area or invite text appears elsewhere", () => {
+    page(`
+      <header><nav>Gift cards · Invite friends · Member area</nav></header>
+      <main>
+        <section>
+          <p>Enter your 6-digit verification code</p>
+          <div class="digits">${digits}</div>
+        </section>
+      </main>
+      <footer>Country: United States · Protected by reCAPTCHA</footer>`);
+
+    expect(findTotpFields(document)).toEqual([0, 1, 2, 3, 4, 5].map((i) => byId(`d${i}`)));
+
+    page(`
+      <form>
+        <label for="country">Country</label>
+        <select id="country"><option>US</option></select>
+        <p>Enter the 6-digit verification code</p>
+        <div class="digits">${digits}</div>
+        <button type="submit">Verify</button>
+        <p>Protected by reCAPTCHA</p>
+      </form>`);
+
+    expect(findTotpFields(document)).toEqual([0, 1, 2, 3, 4, 5].map((i) => byId(`d${i}`)));
   });
 
   it("prefers the marked field over digit fields", () => {
@@ -359,6 +457,21 @@ describe("findNewPasswordFields", () => {
       </form>`);
 
     expect(findNewPasswordFields(document)).toEqual([byId("new"), byId("again")]);
+  });
+
+  it("finds new password fields with section-prefixed autocomplete tokens", () => {
+    page(`
+      <form>
+        <input id="current" type="password" autocomplete="section-change current-password">
+        <input id="new" type="password" autocomplete="section-change new-password">
+        <input id="again" type="password" autocomplete="section-change new-password">
+      </form>`);
+
+    expect(findNewPasswordFields(document)).toEqual([byId("new"), byId("again")]);
+
+    page(`<form><input id="lone" type="password" autocomplete="section-signup new-password"></form>`);
+
+    expect(findNewPasswordFields(document)).toEqual([byId("lone")]);
   });
 
   it("finds a sign-up's password and its confirmation, unmarked", () => {
@@ -430,14 +543,17 @@ describe("pageFields", () => {
     page(`<form><input type="text" autocomplete="one-time-code"></form>`);
     expect(pageFields(document)).toEqual({
       login: false,
+      password: false,
       totp: true,
       newPassword: false,
       payment: false,
     });
 
+    // A sign-up's: no login to fill there.
     page(`<form><input type="email"><input type="password" autocomplete="new-password"></form>`);
     expect(pageFields(document)).toEqual({
-      login: true,
+      login: false,
+      password: false,
       totp: false,
       newPassword: true,
       payment: false,
@@ -445,5 +561,195 @@ describe("pageFields", () => {
 
     page(`<form><input autocomplete="cc-number"><input autocomplete="cc-csc"></form>`);
     expect(pageFields(document).payment).toBe(true);
+  });
+
+  it("treats a guest checkout with an email field as a payment shortcut target, not a sign-in", () => {
+    page(`
+      <form>
+        <input type="email" name="email" autocomplete="email">
+        <input autocomplete="cc-number">
+        <input autocomplete="cc-csc">
+      </form>`);
+    const guestCheckout = pageFields(document);
+    expect(guestCheckout).toEqual({
+      login: true,
+      password: false,
+      totp: false,
+      newPassword: false,
+      payment: true,
+    });
+    expect(isPaymentShortcut(guestCheckout)).toBe(true);
+
+    page(`
+      <form>
+        <input type="email" name="email">
+        <input type="password">
+        <input autocomplete="cc-number">
+      </form>`);
+    expect(isPaymentShortcut(pageFields(document))).toBe(false);
+  });
+});
+
+/** Puts `html` in an open shadow root of a `<sign-in-form>` web component on the page. */
+function component(html: string, around = ""): ShadowRoot {
+  document.body.innerHTML = around || "<sign-in-form></sign-in-form>";
+  const host = document.querySelector("sign-in-form")!;
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = html;
+  return root;
+}
+
+describe("sign-in forms in web components", () => {
+  it("finds a login form in an open shadow root", () => {
+    const root = component(`
+      <form>
+        <input id="user" type="email" autocomplete="username">
+        <input id="pass" type="password">
+      </form>`);
+
+    const fields = findLoginFields(document);
+
+    expect(fields?.username).toBe(root.getElementById("user"));
+    expect(fields?.password).toBe(root.getElementById("pass"));
+  });
+
+  it("finds a login form in shadow roots nested in shadow roots", () => {
+    const outer = component(`<div><login-box></login-box></div>`);
+    const inner = outer.querySelector("login-box")!.attachShadow({ mode: "open" });
+    inner.innerHTML = `<input id="user" type="text"><input id="pass" type="password">`;
+
+    const fields = findLoginFields(document);
+
+    expect(fields?.username).toBe(inner.getElementById("user"));
+    expect(fields?.password).toBe(inner.getElementById("pass"));
+  });
+
+  it("takes a username in the page before a password in a shadow root after it", () => {
+    const root = component(
+      `<input id="pass" type="password">`,
+      `<input id="user" type="text"><sign-in-form></sign-in-form>`,
+    );
+    // Each in a shadow root of its own, as design systems wrap every field.
+    const fields = findLoginFields(document);
+
+    expect(fields?.username).toBe(byId("user"));
+    expect(fields?.password).toBe(root.getElementById("pass"));
+  });
+
+  it("can't see into a closed shadow root", () => {
+    document.body.innerHTML = "<sign-in-form></sign-in-form>";
+    const closed = document.querySelector("sign-in-form")!.attachShadow({ mode: "closed" });
+    closed.innerHTML = `<input type="text"><input type="password">`;
+
+    expect(findLoginFields(document)).toBeUndefined();
+  });
+
+  it("fills a login form in a shadow root, and the web component hears it", () => {
+    const root = component(`<input id="user" type="text"><input id="pass" type="password">`);
+    const heard: string[] = [];
+    document
+      .querySelector("sign-in-form")!
+      .addEventListener("input", (event) => heard.push((event.composedPath()[0] as HTMLInputElement).id));
+
+    expect(fillLogin(document, location.origin, alice)).toBe(true);
+
+    expect((root.getElementById("user") as HTMLInputElement).value).toBe("alice");
+    expect((root.getElementById("pass") as HTMLInputElement).value).toBe("s3cret");
+    expect(heard).toEqual(["user", "pass"]);
+  });
+
+  it("finds a 2FA field and new password fields in shadow roots", () => {
+    const root = component(`<input id="code" type="text" autocomplete="one-time-code">`);
+    expect(findTotpFields(document)).toEqual([root.getElementById("code")]);
+
+    const signUp = component(`
+      <form>
+        <input type="email">
+        <input id="new" type="password" autocomplete="new-password">
+      </form>`);
+    expect(findNewPasswordFields(document)).toEqual([signUp.getElementById("new")]);
+  });
+
+  it("looks into a bounded number of shadow roots, so a huge page doesn't stall", () => {
+    document.body.innerHTML = Array.from({ length: MAX_SHADOW_ROOTS + 5 }, () => "<x-box></x-box>").join("");
+    const hosts = document.querySelectorAll("x-box");
+    hosts.forEach((host) => (host.attachShadow({ mode: "open" }).innerHTML = "<span></span>"));
+    hosts[hosts.length - 1]!.shadowRoot!.innerHTML = `<input type="text"><input type="password">`;
+
+    expect(findLoginFields(document)).toBeUndefined();
+  });
+});
+
+describe("the login form the user is in", () => {
+  const twoForms = `
+    <form id="header"><input id="h-user" type="text"><input id="h-pass" type="password"></form>
+    <form id="main"><input id="m-user" type="email"><input id="m-pass" type="password"></form>`;
+
+  it("is the first on the page when the user is in none", () => {
+    page(twoForms);
+
+    expect(findLoginFields(document)?.password).toBe(byId("h-pass"));
+  });
+
+  it("is the form of the field the user clicked, not the first on the page", () => {
+    page(twoForms);
+
+    expect(findLoginFields(document, byId("m-user"))).toMatchObject({
+      username: byId("m-user"),
+      password: byId("m-pass"),
+    });
+    expect(findLoginFields(document, byId("m-pass"))?.username).toBe(byId("m-user"));
+  });
+
+  it("is filled there, leaving the first form alone", () => {
+    page(twoForms);
+
+    expect(fillLogin(document, location.origin, alice, byId("m-pass"))).toBe(true);
+
+    expect(byId("m-user").value).toBe("alice");
+    expect(byId("h-user").value).toBe("");
+    expect(byId("h-pass").value).toBe("");
+  });
+
+  it("is the first step of a sign-in the user is in, though another form has a password", () => {
+    page(`
+      <form><input id="h-user" type="text"><input id="h-pass" type="password"></form>
+      <form><input id="email" type="email" name="identifier"></form>`);
+
+    expect(findLoginFields(document, byId("email"))).toEqual({
+      username: byId("email"),
+      submitUrl: expect.any(String),
+    });
+  });
+
+  it("is a form marked as signing in before an unmarked one", () => {
+    page(`
+      <form><input id="a" type="password"></form>
+      <form><input id="b" type="password" autocomplete="current-password"></form>`);
+
+    expect(findLoginFields(document)?.password).toBe(byId("b"));
+  });
+
+  it("is none on a sign-up page, rather than its new password fields", () => {
+    page(`
+      <form>
+        <input id="email" type="email" autocomplete="username">
+        <input id="new" type="password" autocomplete="new-password">
+      </form>`);
+
+    expect(findLoginFields(document)).toBeUndefined();
+    expect(findLoginFields(document, byId("email"))).toBeUndefined();
+    expect(fillLogin(document, location.origin, alice)).toBe(false);
+    expect(byId("new").value).toBe("");
+  });
+
+  it("is still a password change form's current password", () => {
+    page(`
+      <form>
+        <input id="current" type="password" autocomplete="current-password">
+        <input id="new" type="password" autocomplete="new-password">
+      </form>`);
+
+    expect(findLoginFields(document)?.password).toBe(byId("current"));
   });
 });

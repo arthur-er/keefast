@@ -32,7 +32,7 @@ export function HistoryTab({ entry }: { entry: EntryDetail }) {
           {entry.historyCount} earlier version{entry.historyCount === 1 ? "" : "s"}
         </span>
         <span className="spacer" />
-        <Button variant="ghost" size="sm" shortcut="Ctrl H" onClick={() => openHistory(actions)}>
+        <Button variant="ghost" size="sm" shortcut="history" onClick={() => openHistory(actions)}>
           <History />
           Compare versions
         </Button>

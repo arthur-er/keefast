@@ -2,8 +2,9 @@
 
 ## Linux
 
-Each release has an AppImage, a tarball and the Companion extension as a zip. keefast runs on
-Wayland and X11, and draws its window with WebKitGTK 4.1.
+Each release has an AppImage, a tarball and the Companion extension as two zips: one for
+Chromium-family browsers, and one for Firefox-family browsers ending in `-firefox.zip`. keefast
+runs on Wayland and X11, and draws its window with WebKitGTK 4.1.
 
 - **AppImage**: `chmod +x keefast-*.AppImage` and run it.
 - **Tarball**: unpack it and run `bin/keefast`, or install it for your user with

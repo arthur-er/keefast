@@ -480,9 +480,14 @@ mod recipe {
                     digits,
                     symbols,
                     exclude_lookalikes,
+                    ..CharacterRecipe::default()
                 }),
                 Recipe::Passphrase { words, separator } => {
-                    PasswordRecipe::Passphrase(PassphraseRecipe { words, separator })
+                    PasswordRecipe::Passphrase(PassphraseRecipe {
+                        words,
+                        separator,
+                        ..PassphraseRecipe::default()
+                    })
                 }
             }),
         )

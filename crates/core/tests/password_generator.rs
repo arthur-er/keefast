@@ -34,6 +34,7 @@ fn only(lowercase: bool, uppercase: bool, digits: bool, symbols: bool) -> Charac
         digits,
         symbols,
         exclude_lookalikes: false,
+        exclude: String::new(),
     }
 }
 
@@ -190,6 +191,7 @@ fn a_passphrase_has_the_word_count_and_separator_asked_for() {
         let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
             words,
             separator: separator.to_owned(),
+            ..PassphraseRecipe::default()
         });
         let passphrase = generate(&recipe);
         let parts: Vec<&str> = passphrase.split(separator).collect();
@@ -208,6 +210,7 @@ fn a_passphrase_can_run_its_words_together() {
     let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
         words: 5,
         separator: String::new(),
+        ..PassphraseRecipe::default()
     });
     let passphrase = generate(&recipe);
     assert!(passphrase.chars().all(|c| c.is_ascii_lowercase()));
@@ -219,6 +222,7 @@ fn passphrase_words_come_from_a_large_word_list() {
     let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
         words: 1,
         separator: " ".to_owned(),
+        ..PassphraseRecipe::default()
     });
     let words: HashSet<String> = (0..SAMPLES).map(|_| generate(&recipe)).collect();
     // Drawn from thousands of words, 200 picks barely repeat.
@@ -231,6 +235,7 @@ fn a_passphrase_needs_a_word_count_in_range() {
         let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
             words,
             separator: "-".to_owned(),
+            ..PassphraseRecipe::default()
         });
         assert_eq!(
             recipe.generate().err(),
@@ -279,6 +284,7 @@ fn a_generated_passphrase_is_estimated_as_its_recipe_says() {
     let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
         words: 5,
         separator: ".".to_owned(),
+        ..PassphraseRecipe::default()
     });
     for _ in 0..20 {
         assert_eq!(
@@ -286,4 +292,85 @@ fn a_generated_passphrase_is_estimated_as_its_recipe_says() {
             recipe.strength().unwrap()
         );
     }
+}
+
+#[test]
+fn a_password_leaves_out_the_characters_asked_for() {
+    let recipe = characters(CharacterRecipe {
+        length: 40,
+        exclude: "\"'`\\<>{}[]".to_owned(),
+        ..CharacterRecipe::default()
+    });
+    for _ in 0..SAMPLES {
+        let password = generate(&recipe);
+        assert!(
+            !password.chars().any(|c| "\"'`\\<>{}[]".contains(c)),
+            "{password}"
+        );
+        // The other symbols still come.
+        assert!(password.chars().any(|c| SYMBOLS.contains(c)), "{password}");
+    }
+}
+
+#[test]
+fn a_class_left_with_no_characters_is_dropped_rather_than_refused() {
+    let recipe = characters(CharacterRecipe {
+        length: 12,
+        exclude: "0123456789".to_owned(),
+        ..CharacterRecipe::default()
+    });
+    let password = generate(&recipe);
+    assert!(!password.chars().any(|c| c.is_ascii_digit()), "{password}");
+
+    let nothing_left = characters(CharacterRecipe {
+        exclude: "0123456789".to_owned(),
+        ..only(false, false, true, false)
+    });
+    assert_eq!(
+        nothing_left.generate().err(),
+        Some(GeneratorError::NoCharacterClasses)
+    );
+}
+
+#[test]
+fn a_passphrase_can_capitalize_its_words_and_carry_a_digit() {
+    let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
+        words: 4,
+        separator: "-".to_owned(),
+        capitalize: true,
+        digit: true,
+    });
+    for _ in 0..SAMPLES {
+        let passphrase = generate(&recipe);
+        let words: Vec<&str> = passphrase.split('-').collect();
+        assert_eq!(words.len(), 4, "{passphrase}");
+        assert!(
+            words
+                .iter()
+                .all(|word| word.starts_with(|c: char| c.is_ascii_uppercase())),
+            "{passphrase}"
+        );
+        assert_eq!(
+            passphrase.chars().filter(char::is_ascii_digit).count(),
+            1,
+            "{passphrase}"
+        );
+    }
+}
+
+#[test]
+fn a_digit_makes_a_passphrase_stronger_and_capitals_do_not() {
+    let bits = |capitalize, digit| {
+        PasswordRecipe::Passphrase(PassphraseRecipe {
+            words: 4,
+            separator: "-".to_owned(),
+            capitalize,
+            digit,
+        })
+        .strength()
+        .unwrap()
+        .bits()
+    };
+    assert_eq!(bits(true, false), bits(false, false));
+    assert!(bits(false, true) > bits(false, false));
 }

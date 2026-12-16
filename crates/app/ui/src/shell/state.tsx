@@ -12,16 +12,21 @@
 //   hosts, which replace them and keep the sidebar. `openSettings(section)`, `openVaultSettings(vault)` and `openPlugins()`
 //   go there; `showBrowser()` comes back.
 // - **Overlays.** `overlay` floats over the shell, one at a time: the command palette A (4/7),
-//   confirmations (`delete` for deleting for good), an attachment's preview. Add a kind to
+//   confirmations (`delete` for deleting for good), moving Entries or a Group (`move`), an
+//   attachment's preview. Add a kind to
 //   `Overlay` and render it in `shell/Overlays.tsx`. Browser requests and the lock prompt are
 //   separate (`screens/dialogs/RequestDialogs.tsx`): the backend asks for them, and they show
 //   over everything. Popovers (generator, menus) anchor to their trigger instead.
 // - **Open a Vault.** `openVault` replaces the whole window with Open a Vault B; `new` is its
 //   New Vault state (5/7).
+// - **Leaving the Entry editor.** While Entry editor A is open it guards leaving it
+//   (`guardLeaving`): every action that would close it (the Sidebar, a settings page, Open a
+//   Vault, the palette's and the shortcuts' commands) goes through `leave`, which asks before
+//   unsaved changes are dropped.
 
-import { createContext, type ReactNode, useContext, useMemo, useReducer } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useReducer, useRef } from "react";
 
-import type { EntryId, GroupId, MergeNotice, PluginOffer, SortOrder, VaultId } from "@/bindings";
+import type { EntryId, EntryKey, GroupId, MergeNotice, PluginOffer, SortOrder, VaultId } from "@/bindings";
 
 export type Page =
   | { kind: "browser" }
@@ -37,6 +42,8 @@ export interface ConfirmOverlay {
   title: string;
   description: string;
   confirmLabel: string;
+  /** What Cancel says; "Cancel" when not given. */
+  cancelLabel?: string;
   danger?: boolean;
   onConfirm: () => void | Promise<void>;
 }
@@ -47,6 +54,8 @@ export interface AttachmentOverlay {
   entry: string;
   index: number;
   name: string;
+  /** For an attachment of an earlier version of the Entry: that version's index in its history. */
+  version?: number;
 }
 
 /** Confirms A's delete dialog, for an Entry or Group that deleting would delete for good
@@ -54,7 +63,20 @@ export interface AttachmentOverlay {
 export interface DeleteOverlay {
   kind: "delete";
   vault: VaultId;
-  item: { kind: "entry"; entry: EntryId } | { kind: "group"; group: GroupId };
+  item:
+    | { kind: "entry"; entry: EntryId }
+    | { kind: "group"; group: GroupId }
+    /** Several selected Entries, of any Vaults (`vault` is the first's), `forGood` of which
+     * deleting deletes for good. */
+    | { kind: "entries"; entries: EntryKey[]; forGood: number };
+}
+
+/** Moving Entries, or a Group, into another Group of their Vault: Move to Group… and Move
+ * Group… (`screens/dialogs/MoveDialog.tsx`). */
+export interface MoveOverlay {
+  kind: "move";
+  vault: VaultId;
+  item: { kind: "entries"; entries: EntryKey[] } | { kind: "group"; group: GroupId };
 }
 
 /** Installing a Plugin: what its package asks for, to agree to before anything is installed, or
@@ -63,9 +85,11 @@ export type PluginOverlay =
   | { kind: "installPlugin"; offer: PluginOffer }
   | { kind: "pluginRefused"; message: string; detail: string | null };
 
-export type Overlay = { kind: "palette" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | PluginOverlay;
+/** The standalone Password Generator (`screens/password-generator/GeneratorDialog.tsx`). */
+export type Overlay = { kind: "palette" } | { kind: "generator" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
 
-export type OpenVaultMode = "unlock" | "new";
+/** Open a Vault's main area: unlocking a Vault file, a New Vault, or General Settings before any Vault is unlocked. */
+export type OpenVaultMode = "unlock" | "new" | "settings";
 
 export interface ShellState {
   page: Page;
@@ -76,6 +100,10 @@ export interface ShellState {
   openVault: OpenVaultMode | null;
   search: string;
   sort: SortOrder;
+  /** Whether the sort goes the other way round: Z to A, oldest first. */
+  reversed: boolean;
+  /** Whether the Entry list is under a heading per Group, or one flat list. */
+  grouped: boolean;
   /** The last Merge notice, until dismissed. */
   merge: (MergeNotice & { at: number }) | null;
   /** The Vault the switcher shows while the list shows a tag, a colour or every Vault. */
@@ -92,6 +120,7 @@ type Action =
   | { type: "openVault"; mode: OpenVaultMode | null }
   | { type: "search"; search: string }
   | { type: "sort"; sort: SortOrder }
+  | { type: "order"; order: Partial<EntryListOrder> }
   | { type: "merge"; merge: ShellState["merge"] }
   | { type: "lastVault"; vault: VaultId }
   | { type: "renameGroup"; group: string | null };
@@ -103,6 +132,8 @@ const initial: ShellState = {
   openVault: null,
   search: "",
   sort: "title",
+  reversed: false,
+  grouped: true,
   merge: null,
   lastVault: null,
   renamingGroup: null,
@@ -124,6 +155,8 @@ export function shellReducer(state: ShellState, action: Action): ShellState {
       return { ...state, search: action.search };
     case "sort":
       return { ...state, sort: action.sort };
+    case "order":
+      return { ...state, ...action.order };
     case "merge":
       return { ...state, merge: action.merge };
     case "lastVault":
@@ -151,24 +184,46 @@ export interface ShellActions {
   closeOpenVault(): void;
   setSearch(search: string): void;
   setSort(sort: SortOrder): void;
+  /** Changes how the Entry list is ordered: by what, which way round, under Group headings or
+   * not. */
+  setOrder(order: Partial<EntryListOrder>): void;
   showMerge(notice: MergeNotice): void;
   dismissMerge(): void;
   rememberVault(vault: VaultId): void;
   /** Starts renaming a Group in the sidebar (`<vault>:<group>`), or stops. */
   renameGroup(group: string | null): void;
+  /** Runs `proceed`, which takes the user away from what they are editing, once the Entry
+   * editor's guard lets it: at once when nothing is unsaved, after asking otherwise. */
+  leave(proceed: () => void): void;
+  /** Sets the guard `leave` asks while the Entry editor is open, and clears it with `null`. */
+  guardLeaving(guard: LeaveGuard | null): void;
 }
+
+/** How the Entry list is ordered. */
+export interface EntryListOrder {
+  sort: SortOrder;
+  reversed: boolean;
+  grouped: boolean;
+}
+
+/** Runs `proceed` when leaving may drop nothing, or once the user agrees to drop it. */
+export type LeaveGuard = (proceed: () => void) => void;
 
 const ShellContext = createContext<{ state: ShellState; actions: ShellActions } | null>(null);
 
 export function ShellProvider({ children, initialState }: { children: ReactNode; initialState?: Partial<ShellState> }) {
   const [state, dispatch] = useReducer(shellReducer, { ...initial, ...initialState });
-  const actions = useMemo<ShellActions>(
-    () => ({
-      showBrowser: () => dispatch({ type: "page", page: { kind: "browser" } }),
-      openSettings: (section) => dispatch({ type: "page", page: { kind: "settings", section } }),
-      openVaultSettings: (vault, section) => dispatch({ type: "page", page: { kind: "vaultSettings", vault, section } }),
-      openPlugins: (section) => dispatch({ type: "page", page: { kind: "plugins", section } }),
-      openAgentHosts: (section) => dispatch({ type: "page", page: { kind: "agentHosts", section } }),
+  const guard = useRef<LeaveGuard | null>(null);
+  const actions = useMemo<ShellActions>(() => {
+    const leave = (proceed: () => void) => (guard.current ? guard.current(proceed) : proceed());
+    /** A page replaces the Entry editor, so going to one asks first. */
+    const page = (page: Page) => leave(() => dispatch({ type: "page", page }));
+    return {
+      showBrowser: () => page({ kind: "browser" }),
+      openSettings: (section) => page({ kind: "settings", section }),
+      openVaultSettings: (vault, section) => page({ kind: "vaultSettings", vault, section }),
+      openPlugins: (section) => page({ kind: "plugins", section }),
+      openAgentHosts: (section) => page({ kind: "agentHosts", section }),
       showEntry: () => dispatch({ type: "detail", mode: "view" }),
       editEntry: () => dispatch({ type: "detail", mode: "edit" }),
       showHistory: () => dispatch({ type: "detail", mode: "history" }),
@@ -176,17 +231,22 @@ export function ShellProvider({ children, initialState }: { children: ReactNode;
       closeOverlay: () => dispatch({ type: "overlay", overlay: null }),
       togglePalette: () => dispatch({ type: "togglePalette" }),
       confirm: (options) => dispatch({ type: "overlay", overlay: { kind: "confirm", ...options } }),
-      showOpenVault: (mode = "unlock") => dispatch({ type: "openVault", mode }),
+      // Open a Vault replaces the whole window, the Entry editor with it.
+      showOpenVault: (mode = "unlock") => leave(() => dispatch({ type: "openVault", mode })),
       closeOpenVault: () => dispatch({ type: "openVault", mode: null }),
       setSearch: (search) => dispatch({ type: "search", search }),
       setSort: (sort) => dispatch({ type: "sort", sort }),
+      setOrder: (order) => dispatch({ type: "order", order }),
       showMerge: (notice) => dispatch({ type: "merge", merge: { ...notice, at: Date.now() } }),
       dismissMerge: () => dispatch({ type: "merge", merge: null }),
       rememberVault: (vault) => dispatch({ type: "lastVault", vault }),
       renameGroup: (group) => dispatch({ type: "renameGroup", group }),
-    }),
-    [],
-  );
+      leave,
+      guardLeaving: (next) => {
+        guard.current = next;
+      },
+    };
+  }, []);
   const value = useMemo(() => ({ state, actions }), [state, actions]);
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
 }

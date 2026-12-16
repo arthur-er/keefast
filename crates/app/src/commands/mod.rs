@@ -8,6 +8,7 @@ pub mod agent_hosts;
 pub mod agents;
 pub mod attachments;
 pub mod browser;
+pub mod bulk;
 pub mod clipboard;
 pub mod dropbox;
 pub mod entries;
