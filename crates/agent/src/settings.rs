@@ -1,5 +1,6 @@
-//! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012): its Agent group,
-//! its Default agent policy, its Agent pairings and its Agent access decisions.
+//! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
+//! group, its Default agent policy, its Agent pairings, its Agent access decisions, and the marks
+//! and lists the Entry editor's Agents section sets on each Entry.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -42,6 +43,9 @@ const HOSTS_PREFIX: &str = "keefast_AGENT_HOSTS_";
 /// Each Entry's "Agents may reveal" mark, under this prefix plus its UUID: `true`, or `false`
 /// once taken off. One item per Entry, so the newest wins a Merge.
 const REVEAL_PREFIX: &str = "keefast_AGENT_REVEAL_";
+/// Each Entry's Always ask mark, under this prefix plus its UUID: `true`, or `false` once taken
+/// off. One item per Entry, so the newest wins a Merge.
+const ALWAYS_ASK_PREFIX: &str = "keefast_AGENT_ALWAYS_ASK_";
 
 /// What an Agent uses an Entry with: the program `keefast-agent run` starts, by its
 /// executable's name, or the host an `http_request` goes to.
@@ -418,6 +422,7 @@ pub struct AgentSettings {
     decisions: Vec<AgentAccessDecision>,
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
+    always_ask: Vec<EntryId>,
 }
 
 impl AgentSettings {
@@ -469,6 +474,11 @@ impl AgentSettings {
                 .filter(|(_, value)| value.as_str() == "true")
                 .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(REVEAL_PREFIX)?))
                 .collect(),
+            always_ask: items
+                .iter()
+                .filter(|(_, value)| value.as_str() == "true")
+                .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(ALWAYS_ASK_PREFIX)?))
+                .collect(),
         }
     }
 
@@ -507,6 +517,12 @@ impl AgentSettings {
     /// values to a model, each time the user allows it.
     pub fn agents_may_reveal(&self, entry: EntryId) -> bool {
         self.revealable.contains(&entry)
+    }
+
+    /// Whether `entry` is marked Always ask: whether every use of it by any pairing asks the
+    /// user, whatever a remembered Agent access decision or the Default agent policy would say.
+    pub fn always_ask(&self, entry: EntryId) -> bool {
+        self.always_ask.contains(&entry)
     }
 
     /// The Agent pairings, revoked ones left out, by name.
@@ -660,6 +676,14 @@ pub trait AgentSettingsExt {
         vault: VaultId,
         entry: EntryId,
         may_reveal: bool,
+    ) -> Result<(), AgentSettingsError>;
+
+    /// Marks `entry` Always ask, or takes the mark off.
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
     ) -> Result<(), AgentSettingsError>;
 
     /// Forgets the decision for `pairing` using `entry` with `agent_use`, so it asks again,
@@ -846,6 +870,23 @@ impl AgentSettingsExt for Workspace {
         if settings.agents_may_reveal(entry) != may_reveal {
             let key = format!("{REVEAL_PREFIX}{}", entry.to_hex());
             self.set_vault_custom_data(vault, &[item(key, may_reveal.to_string())])?;
+        }
+        Ok(())
+    }
+
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        // Never marked and still not: nothing to write.
+        if settings.always_ask(entry) != always_ask {
+            let key = format!("{ALWAYS_ASK_PREFIX}{}", entry.to_hex());
+            self.set_vault_custom_data(vault, &[item(key, always_ask.to_string())])?;
         }
         Ok(())
     }

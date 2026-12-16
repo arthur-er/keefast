@@ -6,13 +6,16 @@
 //! of rules answers for both kinds of pairing, and the audit log can say which rule it was. The
 //! rules are tried in turn, and the first that answers decides:
 //!
-//! 1. An Agent access decision remembered for the Entry, the pairing and the program or host.
+//! 1. Always ask, a mark on the Entry: the user is asked, every time, and their answer is never
+//!    remembered. It wins over everything after it, the Default agent policy included, and
+//!    applies to a shell or an interpreter, and to a gateway's resolve, as to any other use.
+//! 2. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
-//! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 3. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//! 3. A Gateway pairing's Groups, which are its approval to resolve their Entries.
+//! 4. The Default agent policy, which can't allow a shell or an interpreter: those ask.
 //!
-//! ADR 0016 puts Always ask before all of these, and Standing approvals, which a gateway's
-//! Groups become, before the Default agent policy; each is one more rule in [`decide`]'s chain.
+//! ADR 0016 puts Standing approvals, which a gateway's Groups become, before the Default agent
+//! policy: one more rule in [`decide`]'s chain.
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
 
@@ -60,9 +63,21 @@ pub(crate) struct Decision {
 /// Decides `used` of the Entry `entry` by the pairing whose scope is `scope`, as the Vault is
 /// now.
 pub(crate) fn decide(scope: &PairingScope<'_>, entry: EntryId, used: &Use<'_>) -> Decision {
-    remembered_decision(scope, entry, used)
+    always_ask(scope, entry)
+        .or_else(|| remembered_decision(scope, entry, used))
         .or_else(|| gateway_groups(used))
         .unwrap_or_else(|| default_agent_policy(scope, used))
+}
+
+/// Always ask, for an Entry marked so: the user is asked, and the prompt doesn't offer to
+/// remember the answer, since the next use must ask again.
+fn always_ask(scope: &PairingScope<'_>, entry: EntryId) -> Option<Decision> {
+    scope.settings().always_ask(entry).then_some(Decision {
+        verdict: Verdict::Ask {
+            can_remember: false,
+        },
+        by: DecidingRule::AlwaysAsk,
+    })
 }
 
 /// The Agent access decision remembered for this use, if there is one.

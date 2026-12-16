@@ -643,3 +643,65 @@ fn a_gateway_pairing_shares_the_names_of_agent_pairings() {
         AgentSettingsError::PairingNameTaken("agentes".to_owned())
     );
 }
+
+#[test]
+fn always_ask_is_read_back_after_a_save_and_a_mark_made_on_either_copy_survives_a_merge() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, entry) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let other = workspace
+        .create_entry(
+            vault,
+            pairing.group(),
+            &EntryFields {
+                title: "other".to_owned(),
+                ..EntryFields::default()
+            },
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    let (mut desktop, vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(!desktop.agent_settings(vault).unwrap().always_ask(entry));
+
+    // Each copy marks one Entry. The host's save merges in the desktop's mark, and the
+    // desktop's next save, over the host's, merges in the host's.
+    clock.advance(Duration::from_secs(60));
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_always_ask(host_vault, other, true).unwrap();
+    host.save_vault(host_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_default_agent_policy(vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.always_ask(entry));
+    assert!(settings.always_ask(other));
+}
+
+#[test]
+fn always_ask_taken_off_stays_off_through_a_merge_with_a_copy_that_still_has_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(host.agent_settings(host_vault).unwrap().always_ask(entry));
+
+    clock.advance(Duration::from_secs(60));
+    desktop.set_always_ask(vault, entry, false).unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    assert!(!reopened.agent_settings(vault).unwrap().always_ask(entry));
+}

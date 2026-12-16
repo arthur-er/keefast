@@ -13,11 +13,12 @@
 //! request reads the pairing afresh from the Vault, so revoking one takes effect at once.
 //!
 //! A use (`keefast-agent run`) names its secrets by Secret reference, and each Entry it uses is
-//! decided by the one decision Agent and Gateway pairings share ([`crate::decision`]): the
-//! Agent access decisions for the pairing, the Entry and the program, then the Default agent
-//! policy. When neither answers, or the program is a shell or interpreter, the session's
-//! [`Approver`] is asked, without holding the Workspace, for up to a minute; with nobody to ask,
-//! the use is refused at once, saying how to allow it ahead of time in the desktop app. Every
+//! decided by the one decision Agent and Gateway pairings share ([`crate::decision`]): Always
+//! ask, then the Agent access decisions for the pairing, the Entry and the program, then the
+//! Default agent policy. When the Entry is marked Always ask, when neither of the others
+//! answers, or when the program is a shell or interpreter, the session's [`Approver`] is asked,
+//! without holding the Workspace, for up to a minute; with nobody to ask, the use is refused at
+//! once, saying how to allow it ahead of time in the desktop app where that can be done. Every
 //! list and use goes to the audit log, with the rule that decided it and never with a value.
 //!
 //! A pairing with the create right also writes, only directly in its own subgroup: see
@@ -189,6 +190,12 @@ pub enum AgentError {
          try again"
     )]
     NotAllowed { reference: String, program: String },
+    #[error(
+        "the user marked the Entry {reference} names Always ask, so each use with {program} needs \
+         their say, and there is no Approver to ask them now: ask them to open keefast on their \
+         desktop, paired with this host as an Approver, then try again"
+    )]
+    AlwaysAskWithNoApprover { reference: String, program: String },
     #[error(
         "the user didn't answer within 60 seconds whether this Agent pairing may use {reference} \
          with {program}, so it was denied: ask them to watch for keefast's prompt, then try again"
@@ -558,6 +565,7 @@ impl AgentSession {
                         can_remember,
                         host: None,
                         reveal: false,
+                        always_ask: by == DecidingRule::AlwaysAsk,
                     },
                     entry: entry.id(),
                     by,
@@ -700,6 +708,13 @@ impl AgentSession {
                     Some(match used_for {
                         // Nothing allows a reveal ahead of time, so the user can only be asked.
                         UseFor::Reveal { .. } => AgentError::NoApproverToReveal(reference),
+                        // Nor a use of an Entry marked Always ask.
+                        _ if asking.by == DecidingRule::AlwaysAsk => {
+                            AgentError::AlwaysAskWithNoApprover {
+                                reference,
+                                program: name.clone(),
+                            }
+                        }
                         _ => AgentError::NotAllowed {
                             reference,
                             program: name.clone(),
@@ -813,6 +828,7 @@ impl AgentSession {
                         can_remember,
                         host: Some(host.clone()),
                         reveal: false,
+                        always_ask: by == DecidingRule::AlwaysAsk,
                     },
                     entry: used.id,
                     by,
@@ -1207,6 +1223,7 @@ impl AgentSession {
                 can_remember: false,
                 host: None,
                 reveal: true,
+                always_ask: false,
             },
             entry: entry.id(),
             by: DecidingRule::Prompt,
