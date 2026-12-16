@@ -866,6 +866,10 @@ describe("the popup on any tab, the palette's modes and the keyboard commands", 
     });
     expect(await fromPalette(1, { type: "generate" })).toBe("G3nerated!");
     expect(await fromPalette(1, { type: "copy-generated", password: "G3nerated!" })).toBe(true);
+    expect(await fromPalette(1, { type: "generate", length: 12, symbols: false })).toBe(
+      "G3neratedxxx",
+    );
+    expect(await fromPalette(1, { type: "copy-generated", password: "G3neratedxxx" })).toBe(true);
     expect(await fromPalette(1, { type: "switch", mode: "payment" })).toMatchObject({
       mode: "payment",
     });

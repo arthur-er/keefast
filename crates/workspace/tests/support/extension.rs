@@ -271,6 +271,19 @@ impl FakeExtension {
         )
     }
 
+    /// Asks keefast for a password from its generator, of `length` and with or without
+    /// `symbols` when given, as the palette's generator does.
+    pub fn generate_password_with(&self, length: Option<u32>, symbols: Option<bool>) -> Sent {
+        let mut message = json!({ "action": "keefast-generate-password" });
+        if let Some(length) = length {
+            message["length"] = length.into();
+        }
+        if let Some(symbols) = symbols {
+            message["symbols"] = symbols.into();
+        }
+        self.encrypted("keefast-generate-password", message)
+    }
+
     /// Asks keefast to copy `password`, one its generator made, as the popup's Copy does.
     pub fn copy_generated(&self, password: &str) -> Sent {
         self.encrypted(

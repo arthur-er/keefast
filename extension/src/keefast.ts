@@ -68,6 +68,12 @@ export interface FoundEntry {
 /** The kinds of form other than logins that keefast's Plugins fill (ADR 0010). */
 export type FormKind = "payment";
 
+/** What the palette's generator overrides of the user's generator settings, for one password. */
+export interface GeneratorOverrides {
+  length?: number;
+  symbols?: boolean;
+}
+
 /** The fields of an Entry keefast copies to the clipboard for the context menu. */
 export type CopyableField = "username" | "password" | "totp";
 
@@ -517,6 +523,19 @@ export class KeefastClient {
     // KeePassXC answered in an Entry, before it answered with the password alone.
     const [entry] = Array.isArray(reply.entries) ? (reply.entries as Message[]) : [];
     const password = reply.password ?? entry?.password;
+    if (typeof password !== "string" || password === "") throw unanswered();
+    return password;
+  }
+
+  /**
+   * A new password from keefast's generator with the user's settings, but for a `length` or
+   * whether it has `symbols`, as the palette's generator asks for one password: keefast's own
+   * protocol extension (`keefast-generate-password`), which changes none of the settings. Fails
+   * as denied when keefast can't make such a password.
+   */
+  async generatePasswordWith(overrides: GeneratorOverrides): Promise<string> {
+    const reply = await this.sendEncrypted("keefast-generate-password", { ...overrides });
+    const password = reply.password;
     if (typeof password !== "string" || password === "") throw unanswered();
     return password;
   }

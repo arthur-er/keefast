@@ -951,6 +951,18 @@ describe("the popup's search, quick-copy and generator", () => {
     expect(keefast.copiedGenerated).toEqual(["G3nerated!"]);
   });
 
+  it("asks keefast for a password of the length and symbols the palette chose, to fill it", async () => {
+    tabs.pages.set(1, at("https://example.com/sign-up", signUp));
+
+    const password = await companion.generate(1, { length: 16, symbols: false });
+
+    expect(password).toBe("G3neratedxxxxxxx");
+    const asked = keefast.received.find(({ action }) => action === "keefast-generate-password");
+    expect(asked).toMatchObject({ length: 16, symbols: false });
+    expect(await companion.fillGenerated(1)).toBe(true);
+    expect(tabs.newPasswords.at(-1)?.password).toBe("G3neratedxxxxxxx");
+  });
+
   it("keeps a password made on a page it can fill, to fill it", async () => {
     tabs.pages.set(1, at("https://example.com/sign-up", signUp));
 

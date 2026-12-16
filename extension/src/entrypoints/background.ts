@@ -470,7 +470,10 @@ async function answerPalette(
       return null;
     }
     case "generate": {
-      const password = await companion.generate(tab);
+      const password = await companion.generate(tab, {
+        ...(typeof request.length === "number" ? { length: request.length } : {}),
+        ...(typeof request.symbols === "boolean" ? { symbols: request.symbols } : {}),
+      });
       if (password === undefined) throw new KeefastError("failed", "The page can't be filled");
       return password;
     }

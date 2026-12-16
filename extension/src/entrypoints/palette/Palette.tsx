@@ -654,31 +654,55 @@ function Generator({ site }: { site: string }) {
   const fillButton = useRef<HTMLButtonElement>(null);
   /** How many passwords keefast made, so Fill takes focus after each. */
   const [made, setMade] = useState(0);
+  /** Whether Fill takes the focus after the next password: not while the user changes a length. */
+  const focusFill = useRef(true);
+  /** The length the user typed, applied once they pause; empty for keefast's own. */
+  const [lengthText, setLengthText] = useState("");
+  const [length, setLength] = useState<number>();
+  /** Symbols or none for this password; undefined for what keefast's settings say. */
+  const [symbols, setSymbols] = useState<boolean>();
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const typed = Number.parseInt(lengthText, 10);
+      setLength(Number.isFinite(typed) && typed > 0 ? typed : undefined);
+    }, SEARCH_DELAY_MS * 2);
+    return () => clearTimeout(timer);
+  }, [lengthText]);
 
   const generate = useCallback(async () => {
     setBusy(true);
     setNotice(undefined);
-    const answer = await ask({ type: "generate" });
+    const answer = await ask({
+      type: "generate",
+      ...(length !== undefined ? { length } : {}),
+      ...(symbols !== undefined ? { symbols } : {}),
+    });
     setBusy(false);
     if (answer.ok) {
       setPassword(answer.value);
       setMade((made) => made + 1);
     } else if (answer.reason === "denied") {
-      setNotice({
-        title: "keefast's generator settings can't make a password.",
-        detail: "Change them in keefast.",
-      });
+      setPassword(undefined);
+      setNotice(
+        length !== undefined || symbols !== undefined
+          ? { title: "keefast can't make a password like that.", detail: "Try another length." }
+          : {
+              title: "keefast's generator settings can't make a password.",
+              detail: "Change them in keefast.",
+            },
+      );
     } else {
       setNotice(problem(answer.reason));
     }
-  }, []);
+  }, [length, symbols]);
 
   useEffect(() => void generate(), [generate]);
 
   // Only once React has rendered Fill enabled: a disabled button doesn't take focus, and Enter
   // then wouldn't fill.
   useEffect(() => {
-    if (made > 0) fillButton.current?.focus();
+    if (made > 0 && focusFill.current) fillButton.current?.focus();
   }, [made]);
 
   const copy = async () => {
@@ -725,6 +749,40 @@ function Generator({ site }: { site: string }) {
         className="font-mono"
         onFocus={(event) => event.currentTarget.select()}
       />
+      <div className="flex items-center gap-4 text-xs text-muted-foreground">
+        <label className="flex items-center gap-2">
+          Length
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            value={lengthText}
+            placeholder="keefast's"
+            aria-label="Length"
+            className="h-7 w-24 text-xs"
+            onFocus={() => (focusFill.current = false)}
+            onChange={(event) => setLengthText(event.currentTarget.value)}
+          />
+        </label>
+        <label className="flex items-center gap-2">
+          Symbols
+          <select
+            aria-label="Symbols"
+            className="h-7 rounded-md border bg-transparent px-1 text-xs text-foreground"
+            value={symbols === undefined ? "settings" : symbols ? "with" : "without"}
+            onFocus={() => (focusFill.current = false)}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setSymbols(value === "settings" ? undefined : value === "with");
+            }}
+          >
+            <option value="settings">As in keefast</option>
+            <option value="with">With symbols</option>
+            <option value="without">Without symbols</option>
+          </select>
+        </label>
+        <span>Only for this password.</span>
+      </div>
       {notice && (
         <div role="status">
           <p className="font-medium">{notice.title}</p>
@@ -739,7 +797,14 @@ function Generator({ site }: { site: string }) {
           <Copy />
           Copy
         </Button>
-        <Button variant="secondary" disabled={busy} onClick={() => void generate()}>
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() => {
+            focusFill.current = true;
+            void generate();
+          }}
+        >
           <RefreshCw />
           Another
         </Button>

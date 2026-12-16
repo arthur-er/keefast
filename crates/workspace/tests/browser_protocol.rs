@@ -349,6 +349,7 @@ fn a_message_naming_another_action_is_refused() {
         "keefast-fill-form",
         "keefast-copy-field",
         "keefast-copy-generated",
+        "keefast-generate-password",
     ] {
         let message = if action == "get-logins" {
             json!({ "action": "set-login", "url": "https://example.com" })

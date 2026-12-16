@@ -11,7 +11,8 @@
 //! palette (ADR 0007), `keefast-fill-form` fills a form other than a login, such as a payment
 //! form, from the Entry picked there (ADR 0010), and `keefast-copy-field` copies an Entry's field
 //! to the clipboard on keefast's side for the extension's context menu and popup (ADR 0007), as
-//! `keefast-copy-generated` copies a password keefast's generator made for the extension.
+//! `keefast-copy-generated` copies a password keefast's generator made for the extension, which
+//! `keefast-generate-password` makes with the length or symbols the palette asks for.
 //! `lock-database` locks every Vault and `keefast-focus-app` brings keefast's window to the
 //! front, both when the user clicks for it in the extension (ADR 0003).
 
@@ -401,6 +402,7 @@ impl BrowserSession {
             "set-login" => self.set_login(workspace, &request),
             "get-totp" => self.get_totp(workspace, &request),
             "generate-password" => self.generate_password(workspace, &request),
+            "keefast-generate-password" => self.generate_password_with(workspace, &request),
             "keefast-search-entries" => self.search_entries(workspace, &request),
             "keefast-pick-entry" => self.pick_entry(workspace, &request),
             "keefast-fill-form" => self.fill_form(workspace, &request),

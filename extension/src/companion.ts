@@ -21,6 +21,7 @@ import {
   type CopyableField,
   type Entry,
   type FoundEntry,
+  type GeneratorOverrides,
   type KeefastClient,
 } from "./keefast";
 import { type CardValues, type PaymentToken, valuesFor } from "./payment";
@@ -417,12 +418,16 @@ export class Companion {
 
   /**
    * A new password from keefast's generator, for the page in `tab`, or none if the extension
-   * can't fill the page. It is kept for a while for {@link fillGenerated} to fill.
+   * can't fill the page. It is kept for a while for {@link fillGenerated} to fill. With
+   * `overrides`, its length or symbols differ from the user's settings for this password.
    */
-  async generate(tab: number): Promise<string | undefined> {
+  async generate(tab: number, overrides?: GeneratorOverrides): Promise<string | undefined> {
     const page = await this.tabs.inspect(tab);
     if (!page) return undefined;
-    const password = await this.client.generatePassword();
+    const password =
+      overrides && (overrides.length !== undefined || overrides.symbols !== undefined)
+        ? await this.client.generatePasswordWith(overrides)
+        : await this.client.generatePassword();
     drop(this.generated, tab);
     this.generated.set(tab, {
       origin: page.origin,

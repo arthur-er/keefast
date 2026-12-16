@@ -93,7 +93,8 @@ export type PaletteRequest =
   | { type: "switch"; mode: SwitchableMode }
   /** Pins `uuid` as the site's Main Entry, or clears it when `null`. */
   | { type: "set-main"; uuid: string | null }
-  | { type: "generate" }
+  /** A new password, with the length or symbols the user chose in the palette, if they did. */
+  | { type: "generate"; length?: number; symbols?: boolean }
   | { type: "fill-generated" }
   /** Has keefast copy a password its generator just made, and clear it after its wait. */
   | { type: "copy-generated"; password: string }

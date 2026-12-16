@@ -406,6 +406,19 @@ export class FakeKeefast {
               : encrypted(request, { password: this.generated }),
           );
           return;
+        case "keefast-generate-password": {
+          // A password that says what it was asked for.
+          if (this.generated === undefined) {
+            reply(error(request, 6));
+            return;
+          }
+          const length = typeof message.length === "number" ? message.length : undefined;
+          const symbols = message.symbols === false ? "" : "!";
+          const password = `${this.generated.replace("!", "")}${symbols}`.padEnd(length ?? 0, "x");
+          generatedHere.add(password);
+          reply(encrypted(request, { password }));
+          return;
+        }
         case "keefast-copy-generated": {
           // Only a password made here, for an extension that proved a Pairing here.
           const password = message.password as string;

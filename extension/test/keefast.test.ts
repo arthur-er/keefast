@@ -559,6 +559,25 @@ describe("searchWithoutSite and copyFieldWithoutSite", () => {
   });
 });
 
+describe("generatePasswordWith", () => {
+  it("asks keefast for a password overriding its settings' length and symbols", async () => {
+    const password = await client.generatePasswordWith({ length: 14, symbols: false });
+
+    expect(password).toBe("G3neratedxxxxx");
+    expect(keefast.received.find(({ action }) => action === "keefast-generate-password")).toMatchObject(
+      { length: 14, symbols: false },
+    );
+  });
+
+  it("fails as denied when keefast can't make such a password", async () => {
+    keefast.generated = undefined;
+
+    await expect(client.generatePasswordWith({ length: 0 })).rejects.toMatchObject({
+      reason: "denied",
+    });
+  });
+});
+
 describe("copyGenerated", () => {
   beforeEach(async () => {
     await client.pair();

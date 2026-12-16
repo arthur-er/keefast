@@ -289,3 +289,67 @@ describe("the palette's Entries, modes and copies", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("keefast copied the password."));
   });
 });
+
+describe("the palette generator's overrides", () => {
+  it("asks for a password of the length and symbols the user chose, keeping their focus", async () => {
+    const asked: PaletteMessage["request"][] = [];
+    sendMessage.mockImplementation(async ({ request }: PaletteMessage) => {
+      asked.push(request);
+      if (request.type === "open") return { ok: true, value: start };
+      if (request.type === "generate") return { ok: true, value: `made-${asked.length}` };
+      return { ok: true, value: null };
+    });
+    await act(async () => root.render(<Palette />));
+    await vi.waitFor(() => expect(asked).toContainEqual({ type: "generate" }));
+    const length = container.querySelector<HTMLInputElement>("input[aria-label='Length']")!;
+    const symbols = container.querySelector<HTMLSelectElement>("select[aria-label='Symbols']")!;
+
+    await act(async () => length.focus());
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(length, "12");
+      length.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await vi.waitFor(() => expect(asked).toContainEqual({ type: "generate", length: 12 }));
+    expect(document.activeElement).toBe(length);
+
+    await act(async () => {
+      symbols.value = "without";
+      symbols.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    await vi.waitFor(() =>
+      expect(asked).toContainEqual({ type: "generate", length: 12, symbols: false }),
+    );
+  });
+
+  it("says when keefast can't make a password of that length", async () => {
+    sendMessage.mockImplementation(async ({ request }: PaletteMessage) => {
+      if (request.type === "open") return { ok: true, value: start };
+      if (request.type === "generate") {
+        return "length" in request
+          ? { ok: false, reason: "denied" }
+          : { ok: true, value: "G3nerated!" };
+      }
+      return { ok: true, value: null };
+    });
+    await act(async () => root.render(<Palette />));
+    const length = await vi.waitFor(() => {
+      const input = container.querySelector<HTMLInputElement>("input[aria-label='Length']");
+      expect(input).not.toBeNull();
+      return input!;
+    });
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+
+    await act(async () => {
+      setValue.call(length, "9999");
+      length.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("keefast can't make a password like that."),
+    );
+    expect(button("Fill")?.disabled).toBe(true);
+  });
+});
