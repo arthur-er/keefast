@@ -13,12 +13,13 @@
 //! they are where prompt injection would hide, and they often hold secrets themselves. Each
 //! request reads the pairing afresh from the Vault, so revoking one takes effect at once.
 //!
-//! A use (`keefast-agent run`) names its secrets by Secret reference, and is checked against
-//! the Agent access decisions for the pairing, each Entry and the program, then the Default
-//! agent policy. When neither answers, or the program is a shell or interpreter, the session's
+//! A use (`keefast-agent run`) names its secrets by Secret reference, and each Entry it uses is
+//! decided by the one decision Agent and Gateway pairings share ([`crate::decision`]): the
+//! Agent access decisions for the pairing, the Entry and the program, then the Default agent
+//! policy. When neither answers, or the program is a shell or interpreter, the session's
 //! [`Approver`] is asked, without holding the Workspace, for up to a minute; with nobody to ask,
 //! the use is refused at once, saying how to allow it ahead of time in the desktop app. Every
-//! list and use goes to the audit log, never with a value.
+//! list and use goes to the audit log, with the rule that decided it and never with a value.
 //!
 //! A pairing with the create right also writes, only directly in its own subgroup: see
 //! [`writes`].
@@ -34,13 +35,14 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::approver::{AgentPrompt, Approval, Approver, NoApprover};
-use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink};
+use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, DecidingRule};
+use crate::decision::{self, Decision, Verdict};
 use crate::hosts::{Allowed, allows, is_private_address, url_host};
 use crate::http::{
     Hop, HttpRequest, HttpResponse, HttpTransport, MAX_REDIRECTS, MAX_REQUEST_BODY,
     NetworkTransport, Template, basic_auth, body_text, expand, is_redirect, percent_encode,
 };
-use crate::programs::{is_shell_or_interpreter, program_name};
+use crate::programs::program_name;
 use crate::run::Redactor;
 use crate::scope::{PairingScope, ReferenceError, ScopeError};
 pub use writes::{CreateEntry, StoreSecret, WrittenEntry};
@@ -388,14 +390,27 @@ impl UseFor<'_> {
     }
 }
 
-/// An Entry an `http_request` uses a secret of.
+/// An Entry a use or an `http_request` uses a secret of.
 struct UsedEntry {
     id: EntryId,
     uuid: String,
     title: String,
     /// The first Secret reference the request names it by.
     reference: String,
+    /// The hosts an `http_request` may send its secrets to; a `run` doesn't read them.
     allowed_hosts: Vec<String>,
+}
+
+impl UsedEntry {
+    fn of(entry: &Entry, reference: &str) -> Self {
+        Self {
+            id: entry.id(),
+            uuid: entry.id().to_hex(),
+            title: entry.title().to_owned(),
+            reference: reference.to_owned(),
+            allowed_hosts: Vec::new(),
+        }
+    }
 }
 
 /// An `http_request` with its placeholders filled in, from one look at the Vault.
@@ -413,6 +428,8 @@ struct Prepared {
 struct Asking {
     prompt: AgentPrompt,
     entry: EntryId,
+    /// The rule the answer is logged under.
+    by: DecidingRule,
 }
 
 impl AgentSession {
@@ -501,9 +518,8 @@ impl AgentSession {
             .unwrap_or(Err(AgentError::Locked))
     }
 
-    /// Checks each Entry a use names against its Agent access decisions and the Default agent
-    /// policy, auditing what they answer, and returns those the Approver must be asked about,
-    /// with the time it was checked.
+    /// Decides each Entry a use names, auditing what the decision answers, and returns those
+    /// the Approver must be asked about, with the time it was checked.
     fn decide_use(
         &self,
         workspace: &Workspace,
@@ -512,11 +528,12 @@ impl AgentSession {
         program: &str,
     ) -> Result<(Vec<Asking>, i64), AgentError> {
         let scope = PairingScope::open(workspace, id, &self.pairing, PairingKind::Agent)?;
-        let (settings, pairing) = (scope.settings(), scope.pairing());
+        let pairing = scope.pairing();
         let mut resolved = Vec::with_capacity(request.references.len());
         for reference in &request.references {
             resolved.push(scope.resolve(reference)?.0);
         }
+        let used_for = UseFor::Program(program);
         // Each Entry is checked, and audited, once, however many of its fields are used.
         let mut checked: Vec<EntryId> = Vec::new();
         let mut asking = Vec::new();
@@ -525,53 +542,68 @@ impl AgentSession {
                 continue;
             }
             checked.push(entry.id());
-            let agent_use = AgentUse::Program(program.to_owned());
-            let refused = match decide(settings, entry.id(), pairing.id(), &agent_use) {
-                Outcome::Allow => false,
-                Outcome::Deny => true,
-                Outcome::Ask => {
-                    asking.push(Asking {
-                        prompt: AgentPrompt {
-                            pairing: pairing.name().to_owned(),
-                            entry_uuid: entry.id().to_hex(),
-                            entry_title: entry.title().to_owned(),
-                            reference: reference.clone(),
-                            program: program.to_owned(),
-                            command: request.command.clone(),
-                            can_remember: !is_shell_or_interpreter(program),
-                            host: None,
-                            reveal: false,
-                        },
-                        entry: entry.id(),
-                    });
-                    continue;
-                }
-            };
-            let outcome = if refused {
-                AuditOutcome::Denied
-            } else {
-                AuditOutcome::Allowed
-            };
-            let mut record = UseFor::Program(program).audited(self.record(
-                workspace,
-                pairing,
-                AuditAction::Use,
-                outcome,
-            ));
-            record.entry = Some(AuditEntry {
-                uuid: entry.id().to_hex(),
-                title: entry.title().to_owned(),
-            });
-            record.reason = refused.then(|| "denied".to_owned());
-            self.audit.record(record);
-            if refused {
-                return Err(AgentError::Denied {
-                    reference: reference.clone(),
-                    program: program.to_owned(),
+            let used = UsedEntry::of(entry, reference);
+            if let Some(Decision {
+                verdict: Verdict::Ask { can_remember },
+                by,
+            }) = self.decide_entry(workspace, &scope, &used_for, &used)?
+            {
+                asking.push(Asking {
+                    prompt: AgentPrompt {
+                        pairing: pairing.name().to_owned(),
+                        entry_uuid: used.uuid,
+                        entry_title: used.title,
+                        reference: reference.clone(),
+                        program: program.to_owned(),
+                        command: request.command.clone(),
+                        can_remember,
+                        host: None,
+                        reveal: false,
+                    },
+                    entry: entry.id(),
+                    by,
                 });
             }
         }
         Ok((asking, workspace.now().unix_seconds()))
+    }
+
+    /// Decides `used_for` of the Entry `used` through the one decision. An allow or a deny is
+    /// audited with the rule that decided it, and a deny refuses the use; an ask is returned,
+    /// for the Approver to answer.
+    fn decide_entry(
+        &self,
+        workspace: &Workspace,
+        scope: &PairingScope<'_>,
+        used_for: &UseFor<'_>,
+        used: &UsedEntry,
+    ) -> Result<Option<Decision>, AgentError> {
+        let agent_use = used_for
+            .agent_use()
+            .expect("a use with a program or at a host is decided by them");
+        let decision = decision::decide(scope, used.id, &decision::Use::Agent(&agent_use));
+        let outcome = match decision.verdict {
+            Verdict::Allow => AuditOutcome::Allowed,
+            Verdict::Deny => AuditOutcome::Denied,
+            Verdict::Ask { .. } => return Ok(Some(decision)),
+        };
+        let mut record =
+            used_for.audited(self.record(workspace, scope.pairing(), used_for.action(), outcome));
+        record.entry = Some(AuditEntry {
+            uuid: used.uuid.clone(),
+            title: used.title.clone(),
+        });
+        record.decided_by = Some(decision.by);
+        if outcome == AuditOutcome::Denied {
+            record.reason = Some("denied".to_owned());
+            self.audit.record(record);
+            return Err(AgentError::Denied {
+                reference: used.reference.clone(),
+                program: used_for.name().to_owned(),
+            });
+        }
+        self.audit.record(record);
+        Ok(None)
     }
 
     /// Saves answers the user asked to remember as Agent access decisions, so they reach every
@@ -699,6 +731,7 @@ impl AgentSession {
                     AuditOutcome::Allowed
                 },
                 reason: Some(reason.to_owned()),
+                decided_by: Some(asking.by),
                 claimed_for: None,
             }));
             if refusal.is_some() {
@@ -735,8 +768,9 @@ impl AgentSession {
         // The values are read afresh: the Vault may have changed while the user was asked.
         let prepared = vault
             .read(|workspace, id| {
-                let (prepared, pairing) = self.prepare(workspace, id, &template)?;
-                self.check_first_host(workspace, &pairing, &prepared, &template.method)?;
+                let scope = PairingScope::open(workspace, id, &self.pairing, PairingKind::Agent)?;
+                let prepared = self.prepare(&scope, &template)?;
+                self.check_first_host(workspace, scope.pairing(), &prepared, &template.method)?;
                 Ok::<_, AgentError>(prepared)
             })
             .unwrap_or(Err(AgentError::Locked))?;
@@ -744,70 +778,45 @@ impl AgentSession {
             .map(AgentReply::Http)
     }
 
-    /// Checks the request's host against each used Entry's allowed hosts, then its decisions
-    /// and the Default agent policy, auditing what they answer, and returns the Entries the
-    /// Approver must be asked about, the time, and the host.
+    /// Checks the request's host against each used Entry's allowed hosts, then decides each
+    /// Entry, auditing what the decision answers, and returns the Entries the Approver must be
+    /// asked about, the time, and the host.
     fn decide_http(
         &self,
         workspace: &Workspace,
         id: VaultId,
         template: &Template,
     ) -> Result<(Vec<Asking>, i64, String), AgentError> {
-        let (prepared, pairing) = self.prepare(workspace, id, template)?;
-        self.check_first_host(workspace, &pairing, &prepared, &template.method)?;
-        let vault = workspace
-            .readable_vault(id)
-            .ok_or(AgentError::Locked)?
-            .vault();
-        let settings = AgentSettings::of(vault);
+        let scope = PairingScope::open(workspace, id, &self.pairing, PairingKind::Agent)?;
+        let pairing = scope.pairing();
+        let prepared = self.prepare(&scope, template)?;
+        self.check_first_host(workspace, pairing, &prepared, &template.method)?;
         let host = prepared.host.clone();
         let used_for = UseFor::Http {
             method: &template.method,
             host: &host,
         };
-        let agent_use = used_for
-            .agent_use()
-            .expect("an http_request is remembered by its host");
         let mut asking = Vec::new();
         for used in &prepared.used {
-            let refused = match decide(&settings, used.id, pairing.id(), &agent_use) {
-                Outcome::Allow => false,
-                Outcome::Deny => true,
-                Outcome::Ask => {
-                    asking.push(Asking {
-                        prompt: AgentPrompt {
-                            pairing: pairing.name().to_owned(),
-                            entry_uuid: used.uuid.clone(),
-                            entry_title: used.title.clone(),
-                            reference: used.reference.clone(),
-                            program: host.clone(),
-                            command: vec![template.method.clone(), template.request.url.clone()],
-                            can_remember: true,
-                            host: Some(host.clone()),
-                            reveal: false,
-                        },
-                        entry: used.id,
-                    });
-                    continue;
-                }
-            };
-            let outcome = if refused {
-                AuditOutcome::Denied
-            } else {
-                AuditOutcome::Allowed
-            };
-            let mut record =
-                used_for.audited(self.record(workspace, &pairing, used_for.action(), outcome));
-            record.entry = Some(AuditEntry {
-                uuid: used.uuid.clone(),
-                title: used.title.clone(),
-            });
-            record.reason = refused.then(|| "denied".to_owned());
-            self.audit.record(record);
-            if refused {
-                return Err(AgentError::Denied {
-                    reference: used.reference.clone(),
-                    program: host,
+            if let Some(Decision {
+                verdict: Verdict::Ask { can_remember },
+                by,
+            }) = self.decide_entry(workspace, &scope, &used_for, used)?
+            {
+                asking.push(Asking {
+                    prompt: AgentPrompt {
+                        pairing: pairing.name().to_owned(),
+                        entry_uuid: used.uuid.clone(),
+                        entry_title: used.title.clone(),
+                        reference: used.reference.clone(),
+                        program: host.clone(),
+                        command: vec![template.method.clone(), template.request.url.clone()],
+                        can_remember,
+                        host: Some(host.clone()),
+                        reveal: false,
+                    },
+                    entry: used.id,
+                    by,
                 });
             }
         }
@@ -855,25 +864,19 @@ impl AgentSession {
     /// The request with its placeholders filled in from the Entries the pairing reads now.
     fn prepare(
         &self,
-        workspace: &Workspace,
-        id: VaultId,
+        scope: &PairingScope<'_>,
         template: &Template,
-    ) -> Result<(Prepared, AgentPairing), AgentError> {
+    ) -> Result<Prepared, AgentError> {
         let bad = |message: &str| AgentError::BadHttpRequest(message.to_owned());
-        let scope = PairingScope::open(workspace, id, &self.pairing, PairingKind::Agent)?;
         let mut values: HashMap<&str, Zeroizing<String>> = HashMap::new();
         let mut used: Vec<UsedEntry> = Vec::new();
         for reference in &template.references {
             let (entry, value) = scope.resolve(reference)?;
             values.insert(reference, value);
             if !used.iter().any(|known| known.id == entry.id()) {
-                used.push(UsedEntry {
-                    id: entry.id(),
-                    uuid: entry.id().to_hex(),
-                    title: entry.title().to_owned(),
-                    reference: reference.clone(),
-                    allowed_hosts: scope.settings().allowed_hosts(entry.id()).to_vec(),
-                });
+                let mut first = UsedEntry::of(entry, reference);
+                first.allowed_hosts = scope.settings().allowed_hosts(entry.id()).to_vec();
+                used.push(first);
             }
         }
         let value = |reference: &str| values.get(reference).cloned();
@@ -926,17 +929,14 @@ impl AgentSession {
             }
             None => None,
         };
-        Ok((
-            Prepared {
-                url,
-                host,
-                headers,
-                body,
-                secrets,
-                used,
-            },
-            scope.pairing().clone(),
-        ))
+        Ok(Prepared {
+            url,
+            host,
+            headers,
+            body,
+            secrets,
+            used,
+        })
     }
 
     /// Sends the request, following redirects by hand so that each hop's host and addresses
@@ -1165,11 +1165,13 @@ impl AgentSession {
         let refusal = if !settings.agents_may_reveal(entry.id()) {
             Some((
                 "not marked Agents may reveal",
+                None,
                 AgentError::NotRevealable(reference.to_owned()),
             ))
         } else if settings.default_agent_policy() == DefaultAgentPolicy::Deny {
             Some((
                 "denied",
+                Some(DecidingRule::DefaultAgentPolicy),
                 AgentError::Denied {
                     reference: reference.to_owned(),
                     program: REVEAL.to_owned(),
@@ -1178,7 +1180,7 @@ impl AgentSession {
         } else {
             None
         };
-        if let Some((reason, error)) = refusal {
+        if let Some((reason, decided_by, error)) = refusal {
             let field = reference.rsplit_once('#').map_or("", |(_, field)| field);
             let mut record = UseFor::Reveal { field }.audited(self.record(
                 workspace,
@@ -1191,6 +1193,7 @@ impl AgentSession {
                 title: entry.title().to_owned(),
             });
             record.reason = Some(reason.to_owned());
+            record.decided_by = decided_by;
             self.audit.record(record);
             return Err(error);
         }
@@ -1207,6 +1210,7 @@ impl AgentSession {
                 reveal: true,
             },
             entry: entry.id(),
+            by: DecidingRule::Prompt,
         };
         Ok((asking, workspace.now().unix_seconds()))
     }
@@ -1218,41 +1222,6 @@ fn redact(secrets: &[Zeroizing<Vec<u8>>], text: &str) -> String {
     let mut out = redactor.push(text.as_bytes());
     out.extend(redactor.finish());
     String::from_utf8_lossy(&out).into_owned()
-}
-
-enum Outcome {
-    Allow,
-    Deny,
-    Ask,
-}
-
-/// What the Vault answers `pairing` using `entry` with a program or host: its Agent access decision, or
-/// else its Default agent policy. Shells and interpreters ask every time, whatever was
-/// remembered or the policy allows, unless the policy denies everything.
-fn decide(
-    settings: &AgentSettings,
-    entry: EntryId,
-    pairing: &AgentPairingId,
-    agent_use: &AgentUse,
-) -> Outcome {
-    let policy = settings.default_agent_policy();
-    if let AgentUse::Program(program) = agent_use
-        && is_shell_or_interpreter(program)
-    {
-        return match policy {
-            DefaultAgentPolicy::Deny => Outcome::Deny,
-            _ => Outcome::Ask,
-        };
-    }
-    match settings.decision(entry, pairing, agent_use) {
-        Some(AgentDecision::Allow) => Outcome::Allow,
-        Some(AgentDecision::Deny) => Outcome::Deny,
-        None => match policy {
-            DefaultAgentPolicy::Allow => Outcome::Allow,
-            DefaultAgentPolicy::Deny => Outcome::Deny,
-            DefaultAgentPolicy::Ask => Outcome::Ask,
-        },
-    }
 }
 
 /// The Agent pairings that can use `entry`: those whose own subgroup, or a subgroup they read,

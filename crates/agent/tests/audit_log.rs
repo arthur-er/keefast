@@ -1,7 +1,9 @@
 //! The Headless host's audit log file: append-only JSON lines, rotated by size so it never
 //! fills the disk, and read back newest last across the rotated files (ADR 0012 "Audit").
 
-use keefast_agent::{AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink};
+use keefast_agent::{
+    AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, DecidingRule,
+};
 
 fn record(n: i64) -> AuditRecord {
     AuditRecord {
@@ -20,6 +22,7 @@ fn record(n: i64) -> AuditRecord {
         program: Some("gh".to_owned()),
         outcome: AuditOutcome::Allowed,
         reason: None,
+        decided_by: Some(DecidingRule::AgentAccessDecision),
         claimed_for: None,
     }
 }
