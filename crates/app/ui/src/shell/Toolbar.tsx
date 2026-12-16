@@ -178,10 +178,12 @@ export function MergeNotice() {
       <Button
         variant="ghost"
         size="sm"
-        onClick={() => {
-          actions.showBrowser();
-          showView({ scope: { kind: "vault", vault: merge.vault }, entry: null });
-        }}
+        onClick={() =>
+          actions.leave(() => {
+            actions.showBrowser();
+            showView({ scope: { kind: "vault", vault: merge.vault }, entry: null });
+          })
+        }
       >
         Show {merge.vaultName}
       </Button>
