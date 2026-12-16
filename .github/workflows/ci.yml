@@ -251,7 +251,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: keefast-companion
-          path: extension/.output/keefast-companion-*.zip
+          path: |
+            extension/.output/keefast-companion-*.zip
+            !extension/.output/keefast-companion-*-firefox.zip
           if-no-files-found: error
           # .output is hidden, and upload-artifact skips hidden paths unless told otherwise.
+          include-hidden-files: true
+
+      # Load it as a temporary add-on from about:debugging to try a change in Firefox.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keefast-companion-firefox
+          path: extension/.output/keefast-companion-*-firefox.zip
+          if-no-files-found: error
           include-hidden-files: true
