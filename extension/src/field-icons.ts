@@ -2,7 +2,8 @@
 // username field and a 2FA code field, a key in password fields, and the logo in a payment
 // form's fields (ADR 0010). Clicking it fills the site's only Entry, or opens the command
 // palette, which a payment field's always opens, to pick a Card; when keefast isn't ready, a tooltip says why, and
-// offers to connect the browser when it isn't paired. The icons show nothing secret, and are
+// offers to connect the browser when it isn't paired, to try again, and to open keefast when it
+// is locked, carrying on by itself once keefast unlocks. The icons show nothing secret, and are
 // drawn in a closed shadow root over the page, which they leave as it is (ADR 0007). An icon
 // keeps clear of the site's own icons at the field's end, sits at its start in a right-to-left
 // field, and hides where the field is scrolled out of its box or under a sticky header; with
@@ -225,9 +226,15 @@ button.icon svg { display: block; width: 100%; height: 100%; }
 .tooltip button:hover { background: #a21caf; }
 .tooltip button:focus-visible { outline: 2px solid #c026d3; outline-offset: 2px; }
 .tooltip button[disabled] { opacity: 0.6; cursor: progress; }
+.tooltip .actions { display: flex; gap: 6px; margin-top: 8px; }
+.tooltip .actions button { margin-top: 0; }
+.tooltip button.secondary { background: #f4f4f5; color: #18181b; }
+.tooltip button.secondary:hover { background: #e4e4e7; }
 @media (prefers-color-scheme: dark) {
   .tooltip { background: #18181b; color: #fafafa; border-color: #27272a; }
   .tooltip .detail { color: #a1a1aa; }
+  .tooltip button.secondary { background: #27272a; color: #fafafa; }
+  .tooltip button.secondary:hover { background: #3f3f46; }
 }
 @keyframes in { from { opacity: 0; transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) {
@@ -239,6 +246,8 @@ button.icon svg { display: block; width: 100%; height: 100%; }
 export interface FieldHandlers {
   click(field: FieldKind, choose: boolean): Promise<FieldClickAnswer>;
   connect(): Promise<{ ok: true } | { ok: false; reason: FailureReason }>;
+  /** Brings keefast's window to the front, for the user to unlock it there. */
+  openApp(): Promise<{ ok: true } | { ok: false; reason: FailureReason }>;
 }
 
 type Unavailable = Exclude<Status, "paired"> | FailureReason;
@@ -251,7 +260,7 @@ function explain(status: Unavailable): [title: string, detail?: string] {
     case "not-running":
       return ["keefast isn't running.", "Start keefast and unlock it."];
     case "locked":
-      return ["keefast is locked.", "Unlock it, then try again."];
+      return ["keefast is locked.", "Unlock it in keefast, and this carries on."];
     case "denied":
       return ["Turned down in keefast."];
     case "failed":
@@ -263,7 +272,13 @@ export class FieldIcons {
   private host?: HTMLElement;
   private shadow?: ShadowRoot;
   private icons = new Map<HTMLInputElement, { button: HTMLButtonElement; field: MarkedField }>();
-  private tooltip?: { element: HTMLElement; anchor: HTMLButtonElement };
+  private tooltip?: {
+    element: HTMLElement;
+    anchor: HTMLButtonElement;
+    field: MarkedField;
+    status: Unavailable;
+    choose: boolean;
+  };
   private observer?: MutationObserver;
   /** Moves the icons when their fields move or resize without the page changing. */
   private resizes?: ResizeObserver;
@@ -447,9 +462,60 @@ export class FieldIcons {
       });
       element.append(connect);
     }
+    if (status === "locked" || status === "not-running") {
+      const actions = this.document.createElement("div");
+      actions.className = "actions";
+      if (status === "locked") actions.append(this.openAppButton(field, anchor, choose));
+      const retry = this.document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Try again";
+      if (status === "locked") retry.className = "secondary";
+      retry.addEventListener("click", (event) => {
+        if (!this.byUser(event)) return;
+        this.closeTooltip();
+        void this.clicked(field, anchor, choose);
+      });
+      actions.append(retry);
+      element.append(actions);
+    }
     this.shadow?.append(element);
-    this.tooltip = { element, anchor };
+    this.tooltip = { element, anchor, field, status, choose };
     this.placeTooltip();
+  }
+
+  /**
+   * Open keefast: brings keefast's window to the front, from the Tray, for the user to unlock it
+   * there. Only on the user's click; it never starts keefast (ADR 0001).
+   */
+  private openAppButton(
+    field: MarkedField,
+    anchor: HTMLButtonElement,
+    choose: boolean,
+  ): HTMLButtonElement {
+    const open = this.document.createElement("button");
+    open.type = "button";
+    open.textContent = "Open keefast";
+    open.addEventListener("click", async (event) => {
+      if (!this.byUser(event)) return;
+      open.disabled = true;
+      const opened = await this.handlers
+        .openApp()
+        .catch(() => ({ ok: false, reason: "failed" }) as const);
+      if (opened.ok) open.disabled = false;
+      else this.showTooltip(field, anchor, opened.reason, choose);
+    });
+    return open;
+  }
+
+  /**
+   * keefast unlocked: if the tooltip still says it is locked, does again what the user clicked
+   * the icon for.
+   */
+  retryLocked(): void {
+    const tooltip = this.tooltip;
+    if (tooltip?.status !== "locked") return;
+    this.closeTooltip();
+    void this.clicked(tooltip.field, tooltip.anchor, tooltip.choose);
   }
 
   private closeTooltip(): void {

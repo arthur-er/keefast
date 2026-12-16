@@ -751,6 +751,15 @@ export class Companion {
   private forget(tab: number): void {
     drop(this.listed, tab);
   }
+
+  /**
+   * Drops at once, for every tab, the Entries keefast gave and the passwords its generator made,
+   * rather than when they would expire: keefast locked, or the connection to it ended.
+   */
+  forgetAll(): void {
+    for (const tab of [...this.listed.keys()]) drop(this.listed, tab);
+    for (const tab of [...this.generated.keys()]) drop(this.generated, tab);
+  }
 }
 
 /** Moves `mainUuid` to the top of `entries`, preserving the relative order of the others. */

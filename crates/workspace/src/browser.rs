@@ -11,11 +11,15 @@
 //! palette (ADR 0007), `keefast-fill-form` fills a form other than a login, such as a payment
 //! form, from the Entry picked there (ADR 0010), and `keefast-copy-field` copies an Entry's field
 //! to the clipboard on keefast's side for the extension's context menu (ADR 0007).
+//! `lock-database` locks every Vault and `keefast-focus-app` brings keefast's window to the
+//! front, both when the user clicks for it in the extension (ADR 0003).
 
 mod copy_field;
 mod fill_form;
+mod focus_app;
 mod generate_password;
 mod get_totp;
+mod lock_database;
 mod search_entries;
 
 pub use copy_field::CopyRequest;
@@ -44,6 +48,14 @@ pub const KEEPASSXC_VERSION: &str = "2.7.10";
 
 const NONCE_SIZE: usize = 24;
 const KEY_SIZE: usize = 32;
+
+/// keefast's own request to bring its window to the front, the one request answered while every
+/// Vault is locked.
+const FOCUS_APP: &str = "keefast-focus-app";
+
+/// How long after bringing keefast to the front for an extension it ignores the next such
+/// request, so no extension can keep taking the focus from what the user is doing.
+const FOCUS_APP_EVERY_SECONDS: i64 = 2;
 
 /// The protocol's error codes that keefast replies with, as KeePassXC numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +116,10 @@ pub enum BrowserReply {
     FillForm(FormPick),
     /// Copy a field of an Entry the site may have to the clipboard, in keefast.
     CopyField(CopyRequest),
+    /// Send this reply, then lock every Vault (`lock-database`).
+    LockVaults(String),
+    /// Send this reply, then bring keefast's window to the front (`keefast-focus-app`).
+    BringToFront(String),
 }
 
 /// What handling a browser request did, for the app to follow up on once it lets go of the
@@ -116,6 +132,12 @@ pub struct BrowserHandled {
     pub edited: bool,
     /// Whether it copied to the clipboard, so the clipboard should be cleared when it is due.
     pub copied: bool,
+    /// Whether the extension asked to lock every Vault (`lock-database`), which the caller does
+    /// after sending the reply, as the Tray's Lock all Vaults would, saving or asking first.
+    pub lock_vaults: bool,
+    /// Whether to bring keefast's window to the front (`keefast-focus-app`), from the Tray if it
+    /// is hidden there.
+    pub bring_to_front: bool,
 }
 
 /// An extension asking to be paired with a Vault, waiting for the user's answer.
@@ -362,7 +384,11 @@ impl BrowserSession {
         if action.is_empty() {
             return fail(ProtocolError::IncorrectAction);
         }
-        if action != "change-public-keys" && workspace.readable_vaults().next().is_none() {
+        // Bringing keefast to the front is how the user gets to unlock it.
+        if action != "change-public-keys"
+            && action != FOCUS_APP
+            && workspace.readable_vaults().next().is_none()
+        {
             return fail(match self.keys {
                 None => ProtocolError::ClientPublicKeyNotReceived,
                 Some(_) => ProtocolError::DatabaseNotOpened,
@@ -381,6 +407,8 @@ impl BrowserSession {
             "keefast-pick-entry" => self.pick_entry(workspace, &request),
             "keefast-fill-form" => self.fill_form(workspace, &request),
             "keefast-copy-field" => self.copy_field(workspace, &request),
+            "lock-database" => self.lock_database(workspace, &request),
+            FOCUS_APP => self.focus_app(&request),
             _ => Err(ProtocolError::IncorrectAction),
         };
         reply.unwrap_or_else(fail)
@@ -938,6 +966,8 @@ pub(crate) struct BrowserConnections {
     /// When each Vault's Pairings were last used, by name, to the second. The Vaults record
     /// it only to the hour.
     used: HashMap<(VaultId, String), Timestamp>,
+    /// When keefast last came to the front because an extension asked (`keefast-focus-app`).
+    brought_to_front: Option<Timestamp>,
 }
 
 impl Workspace {
@@ -1020,7 +1050,7 @@ impl Workspace {
                 BrowserHandled {
                     reply: Some(reply),
                     edited,
-                    copied: false,
+                    ..BrowserHandled::default()
                 }
             }
             BrowserReply::FillForm(pick) => {
@@ -1034,7 +1064,7 @@ impl Workspace {
                 BrowserHandled {
                     reply: Some(reply),
                     edited,
-                    copied: false,
+                    ..BrowserHandled::default()
                 }
             }
             BrowserReply::CopyField(copy) => {
@@ -1047,8 +1077,28 @@ impl Workspace {
                 self.browser.sessions.insert(connection, session);
                 BrowserHandled {
                     reply: Some(reply),
-                    edited: false,
                     copied,
+                    ..BrowserHandled::default()
+                }
+            }
+            BrowserReply::LockVaults(reply) => BrowserHandled {
+                reply: Some(reply),
+                lock_vaults: true,
+                ..BrowserHandled::default()
+            },
+            BrowserReply::BringToFront(reply) => {
+                let now = self.now();
+                let recently = self.browser.brought_to_front.is_some_and(|last| {
+                    (0..FOCUS_APP_EVERY_SECONDS)
+                        .contains(&(now.unix_seconds() - last.unix_seconds()))
+                });
+                if !recently {
+                    self.browser.brought_to_front = Some(now);
+                }
+                BrowserHandled {
+                    reply: Some(reply),
+                    bring_to_front: !recently,
+                    ..BrowserHandled::default()
                 }
             }
         }

@@ -12,6 +12,7 @@ function createBrowserMock(keefast: FakeKeefast) {
     onPermissionsAdded: [] as (() => void | Promise<void>)[],
     onPermissionsRemoved: [] as (() => void | Promise<void>)[],
     onTabRemoved: [] as ((tabId: number) => void)[],
+    onTabActivated: [] as (() => void)[],
     onTabUpdated: [] as ((
       tabId: number,
       change: { url?: string; status?: string },
@@ -48,7 +49,11 @@ function createBrowserMock(keefast: FakeKeefast) {
   }[] = [];
   let popupOpened = 0;
   const contextMenuItems: { id: string; title?: string }[] = [];
-  const badges = new Map<number, string>();
+  /** The toolbar button's badge text: by tab, and for every tab under `undefined`. */
+  const badges = new Map<number | undefined, string | null>();
+  const titles = new Map<number | undefined, string>();
+  /** What the service worker told the extension's own pages, such as the popup. */
+  const sentRuntimeMessages: unknown[] = [];
 
   const browser = {
     runtime: {
@@ -71,6 +76,9 @@ function createBrowserMock(keefast: FakeKeefast) {
         addListener: (fn: () => void) => listeners.onInstalled.push(fn),
       },
       onStartup: { addListener: () => {} },
+      sendMessage: vi.fn(async (message: unknown) => {
+        sentRuntimeMessages.push(message);
+      }),
     },
     storage: {
       local: {
@@ -168,6 +176,9 @@ function createBrowserMock(keefast: FakeKeefast) {
       onRemoved: {
         addListener: (fn: (tabId: number) => void) => listeners.onTabRemoved.push(fn),
       },
+      onActivated: {
+        addListener: (fn: () => void) => listeners.onTabActivated.push(fn),
+      },
       onUpdated: {
         addListener: (fn: (typeof listeners.onTabUpdated)[number]) =>
           listeners.onTabUpdated.push(fn),
@@ -182,10 +193,13 @@ function createBrowserMock(keefast: FakeKeefast) {
       openPopup: vi.fn(async () => {
         popupOpened += 1;
       }),
-      setBadgeText: vi.fn(async ({ tabId, text }: { tabId: number; text: string }) => {
+      setBadgeText: vi.fn(async ({ tabId, text }: { tabId?: number; text: string | null }) => {
         badges.set(tabId, text);
       }),
       setBadgeBackgroundColor: vi.fn(async () => {}),
+      setTitle: vi.fn(async ({ tabId, title }: { tabId?: number; title: string }) => {
+        titles.set(tabId, title);
+      }),
     },
     contextMenus: {
       removeAll: vi.fn(async () => {
@@ -223,6 +237,8 @@ function createBrowserMock(keefast: FakeKeefast) {
     registeredScripts,
     contextMenuItems,
     badges,
+    titles,
+    sentRuntimeMessages,
     sendRuntimeMessage,
     get popupOpened() {
       return popupOpened;
@@ -237,9 +253,11 @@ let keefast: FakeKeefast;
 let mock: ReturnType<typeof createBrowserMock>;
 let storageState: Map<string, unknown>;
 
-async function loadBackground() {
+/** Starts the service worker, as the browser does, with keefast as `setUp` leaves it. */
+async function loadBackground(setUp: (keefast: FakeKeefast) => void = () => {}) {
   vi.resetModules();
   keefast = new FakeKeefast();
+  setUp(keefast);
   mock = createBrowserMock(keefast);
   storageState = new Map<string, unknown>();
 
@@ -689,6 +707,182 @@ describe("Main Entry, Shift+click and the context menu", () => {
     });
     expect(await fromPalette(1, { type: "copy", uuid: "0022" })).toBe(true);
     expect(keefast.copied).toEqual([{ uuid: "0022", field: "username", value: "bob@example.com" }]);
+  });
+});
+
+describe("keefast's status, live", () => {
+  const alice = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+
+  function openSignIn(tabId: number) {
+    mock.openTabs.set(tabId, {
+      id: tabId,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", signIn),
+    });
+  }
+
+  /** A message from the page script in `frameId` of tab 1. */
+  const fromPage = <T,>(message: unknown, frameId = 0) =>
+    mock.sendRuntimeMessage<T>(message, {
+      id: "ext-id",
+      tab: { id: 1, url: "https://shop.test/login" },
+      url: "https://shop.test/login",
+      frameId,
+    });
+
+  /** The toolbar button's badge text in every tab. */
+  const badge = () => mock.badges.get(undefined);
+
+  it("shows keefast's status on the toolbar button once the service worker starts", async () => {
+    await vi.waitFor(() => expect(badge()).toBe("!"));
+    expect(mock.titles.get(undefined)).toBe("keefast: pair this browser to fill sign-in forms");
+  });
+
+  it("shows it again after the browser restarts the service worker, without any news", async () => {
+    await loadBackground((keefast) => {
+      keefast.locked = true;
+    });
+
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    expect(mock.titles.get(undefined)).toBe("keefast is locked: unlock it in keefast");
+  });
+
+  it("shows keefast locking and unlocking at once, and tells the popup", async () => {
+    await pairExtension();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    expect(mock.sentRuntimeMessages).toContainEqual({ type: "status-changed", status: "locked" });
+
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(mock.sentRuntimeMessages.at(-1)).toEqual({ type: "status-changed", status: "paired" });
+  });
+
+  it("shows keefast isn't running once its native host goes", async () => {
+    await pairExtension();
+
+    keefast.disconnectAll();
+
+    await vi.waitFor(() => expect(badge()).toBe("off"));
+  });
+
+  it("drops the Entries it kept the moment keefast locks: nothing fills from them after", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    await mock.sendRuntimeMessage({ type: "entries", tab: 1 });
+
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    const filled = await mock.sendRuntimeMessage<{ ok: boolean; value: boolean }>({
+      type: "fill",
+      tab: 1,
+      uuid: "0011",
+    });
+    expect(filled).toEqual({ ok: true, value: false });
+    expect(mock.filledTabs).toEqual([]);
+  });
+
+  it("retries a Field icon click keefast was locked for once it unlocks, in that frame only", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+
+    const answer = await fromPage({ type: "field-click", field: "payment" }, 3);
+    expect(answer).toEqual({ kind: "unavailable", status: "locked" });
+    expect(retries()).toEqual([]);
+
+    keefast.unlock();
+
+    await vi.waitFor(() =>
+      expect(retries()).toEqual([
+        { tabId: 1, message: { type: "retry-field" }, options: { frameId: 3 } },
+      ]),
+    );
+    // Once: a later unlock retries nothing more.
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(retries()).toHaveLength(1);
+  });
+
+  const retries = () =>
+    mock.sentTabMessages.filter(
+      ({ message }) => (message as { type?: string }).type === "retry-field",
+    );
+
+  it("tells no page when keefast unlocks unless its tooltip waited for it", async () => {
+    await pairExtension();
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+
+    keefast.unlock();
+
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(retries()).toEqual([]);
+  });
+
+  it("brings keefast to the front from the popup and from a tooltip, while locked", async () => {
+    keefast.locked = true;
+
+    expect(await mock.sendRuntimeMessage({ type: "open-app" })).toEqual({ ok: true, value: null });
+    expect(await fromPage({ type: "open-app" }, 3)).toEqual({ ok: true, value: null });
+
+    expect(keefast.focused).toBe(2);
+  });
+
+  it("locks keefast from the popup's Lock Vaults once paired", async () => {
+    await pairExtension();
+
+    expect(await mock.sendRuntimeMessage({ type: "lock" })).toEqual({ ok: true, value: null });
+
+    expect(keefast.locked).toBe(true);
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+  });
+
+  it("asks keefast to lock or come to the front only when asked", async () => {
+    await pairExtension();
+    keefast.lock();
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    const actions = keefast.received.map(({ action }) => action);
+    expect(actions).not.toContain("lock-database");
+    expect(actions).not.toContain("keefast-focus-app");
+    expect(keefast.focused).toBe(0);
+  });
+
+  it("asks again on a tab switch while keefast wasn't running", async () => {
+    await loadBackground((keefast) => {
+      keefast.running = false;
+    });
+    await vi.waitFor(() => expect(badge()).toBe("off"));
+    keefast.running = true;
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      mock.listeners.onTabActivated.forEach((listener) => listener());
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await vi.waitFor(() => expect(badge()).toBe("!"));
   });
 });
 
