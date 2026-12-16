@@ -204,6 +204,9 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 .toolbar { display: flex; align-items: center; gap: 8px; height: var(--toolbar-h); padding: 0 12px; border-bottom: 1px solid var(--border); flex: none; }
 .crumbs { display: flex; align-items: center; gap: 6px; font-size: var(--text-md); color: var(--fg-1); }
 .crumbs b { color: var(--fg-0); font-weight: 500; }
+.crumbs .crumb { all: unset; cursor: default; border-radius: var(--r-sm); padding: 0 3px; margin: 0 -3px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumbs .crumb:hover { color: var(--fg-0); background: var(--bg-hover); }
+.crumbs .crumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Kv detail */
 .kv { display: grid; grid-template-columns: 112px 1fr; align-items: center; column-gap: 12px; min-height: 36px; }

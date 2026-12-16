@@ -589,6 +589,9 @@ const KEYS: readonly [string, readonly KeyRow[]][] = [
     ["Delete Entry", "deleteEntry"],
     ["Duplicate Entry", "duplicateEntry"],
   ]],
+  ["Groups", [
+    ["Rename Group", "renameGroup"],
+  ]],
 ];
 
 const KEYS_DESC = "Click a shortcut's keys to give it others.";

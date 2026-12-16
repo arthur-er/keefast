@@ -12,6 +12,7 @@
   "lastEntry": ["End"],
   "deleteEntry": ["Delete"],
   "duplicateEntry": ["Ctrl D"],
+  "renameGroup": ["F2"],
   "save": ["Ctrl S"],
   "lockAll": ["Ctrl L"],
   "quit": ["Ctrl Q"],
