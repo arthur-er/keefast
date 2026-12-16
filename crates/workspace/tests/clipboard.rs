@@ -477,3 +477,73 @@ fn empty_text_is_not_copied() {
     assert_eq!(h.clipboard.text(), Some("a shopping list"));
     assert_eq!(h.workspace.clipboard_clears_in(), None);
 }
+
+#[test]
+fn copying_the_notes_keeps_them_out_of_clipboard_history_and_clears_them() {
+    let mut h = harness();
+    let mut fields = EntryFields::from(h.workspace.entry(h.vault, h.github).unwrap());
+    fields.notes = "Recovery codes: 1234 5678".to_owned();
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+
+    h.copy(CopyField::Notes);
+    assert_eq!(h.clipboard.text(), Some("Recovery codes: 1234 5678"));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+
+    h.wait(30);
+    assert_eq!(h.clipboard.text(), None);
+}
+
+#[test]
+fn copying_another_url_copies_that_one() {
+    let mut h = harness();
+    let mut fields = EntryFields::from(h.workspace.entry(h.vault, h.github).unwrap());
+    fields.custom_fields = vec![
+        CustomField {
+            name: "KP2A_URL".to_owned(),
+            value: "https://gist.github.com".to_owned().into(),
+            protected: false,
+        },
+        CustomField {
+            name: "KP2A_URL_1".to_owned(),
+            value: "https://api.github.com".to_owned().into(),
+            protected: false,
+        },
+    ];
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+
+    h.copy(CopyField::AdditionalUrl(1));
+    assert_eq!(h.clipboard.text(), Some("https://api.github.com"));
+    assert_eq!(h.clipboard.sensitive(), Some(false));
+
+    let missing = h.workspace.copy_field(
+        &mut h.clipboard,
+        h.vault,
+        h.github,
+        CopyField::AdditionalUrl(2),
+    );
+    assert_eq!(missing, Err(CopyError::Empty));
+}
+
+#[test]
+fn the_next_totp_code_is_copied_as_sensitive_as_the_one_now() {
+    let mut h = harness();
+    let totp = Totp::new("JBSWY3DPEHPK3PXP", TotpAlgorithm::Sha1, 6, 30).unwrap();
+    h.workspace
+        .set_totp(h.vault, h.github, Some(&totp))
+        .unwrap();
+    let code = h.workspace.totp_code(h.vault, h.github).unwrap().unwrap();
+    assert_ne!(code.next(), code.code());
+
+    h.copy(CopyField::NextTotpCode);
+
+    assert_eq!(h.clipboard.text(), Some(code.next()));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+    assert_eq!(
+        h.workspace.clipboard_clears_in(),
+        Some(Duration::from_secs(30))
+    );
+}
