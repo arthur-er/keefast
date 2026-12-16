@@ -199,7 +199,10 @@ export function GeneralSettings({ section }: { section?: string }) {
         cards: [[{ id: "account", search: "Dropbox account connect disconnect sync cloud", render: () => <DropboxAccount /> }]],
       });
     }
-    list.push(
+    // Before a Vault is unlocked (General Settings shows in Open a Vault), Plugins and Agent hosts
+    // can't be reached yet.
+    const anyUnlocked = snapshot?.vaults.some((vault) => vault.state === "unlocked") ?? false;
+    if (anyUnlocked) list.push(
       {
         id: "plugins",
         name: "Plugins",
@@ -212,6 +215,8 @@ export function GeneralSettings({ section }: { section?: string }) {
         desc: "Answer the prompts of keefast Headless hosts that serve your Vaults to AI Agents.",
         cards: [[{ id: "agentHosts", search: "Agent hosts Approver Headless host prompts pair keefast-agent", render: () => <AgentHostsLink onManage={() => actions.openAgentHosts()} /> }]],
       },
+    );
+    list.push(
       {
         id: "network",
         name: "Network",

@@ -88,7 +88,7 @@ function Root() {
   useAppCommand({ id: "saveAll", title: "Save all Vaults", section: "Vaults", icon: Save, shortcut: SHORTCUTS.save, enabled: anyUnlocked, run: () => void api.saveAll().catch(fail) }, keysActive);
   useAppCommand({ id: "openVault", title: "Open Vault file…", section: "Vaults", icon: FolderOpen, shortcut: SHORTCUTS.openVault, run: () => actions.showOpenVault() }, keysActive && !openVaultShown);
   useAppCommand({ id: "newVault", title: "New Vault…", section: "Vaults", icon: Plus, shortcut: SHORTCUTS.newVault, run: () => actions.showOpenVault("new") }, keysActive);
-  useAppCommand({ id: "settings", title: "Settings", section: "Go to", icon: Settings, shortcut: SHORTCUTS.settings, enabled: anyUnlocked, run: () => actions.openSettings() }, keysActive);
+  useAppCommand({ id: "settings", title: "Settings", section: "Go to", icon: Settings, shortcut: SHORTCUTS.settings, run: () => (anyUnlocked ? actions.openSettings() : actions.showOpenVault("settings")) }, keysActive);
   useAppCommand({ id: "plugins", title: "Plugins", section: "Go to", icon: Puzzle, enabled: anyUnlocked, run: () => actions.openPlugins() }, keysActive);
   useAppCommand({ id: "agentHosts", title: "Agent hosts", section: "Go to", icon: Bot, enabled: anyUnlocked, run: () => actions.openAgentHosts() }, keysActive);
   useQuitCommand(keysActive);

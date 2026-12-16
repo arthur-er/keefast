@@ -9,7 +9,7 @@ import { TooltipProvider } from "@/kit";
 import { type OpenVaultMode, ShellProvider } from "@/shell/state";
 
 import { NewVault } from "./NewVault";
-import { OpenVault } from "./OpenVault";
+import { OpenVault, railStep } from "./OpenVault";
 
 // Open a Vault and New Vault over the mock backend: the Caps Lock warning is wired to their master
 // password (the warning itself is tested in kit/MasterPassword.test.tsx), and Open a Vault offers
@@ -73,6 +73,51 @@ describe("Open a Vault", () => {
 
     expect(await screen.findByText("Remembered")).toBeTruthy();
     expect(screen.getByText(/Personal\.keyx|Old\.keyx/)).toBeTruthy();
+  });
+});
+
+describe("the rail of Vault files", () => {
+  it("moves with the arrow keys, Home and End, and stays within it", () => {
+    expect(railStep("ArrowDown", -1, 3)).toBe(0);
+    expect(railStep("ArrowDown", 0, 3)).toBe(1);
+    expect(railStep("ArrowDown", 2, 3)).toBe(2);
+    expect(railStep("ArrowUp", 1, 3)).toBe(0);
+    expect(railStep("ArrowUp", 0, 3)).toBe(0);
+    expect(railStep("Home", 2, 3)).toBe(0);
+    expect(railStep("End", 0, 3)).toBe(2);
+    expect(railStep("Enter", 0, 3)).toBeNull();
+    expect(railStep("ArrowDown", -1, 0)).toBeNull();
+  });
+
+  it("takes the focus from one Vault file to the next with the arrow keys", async () => {
+    await openVault();
+    const [first, second] = screen.getAllByRole("option");
+    first!.focus();
+
+    fireEvent.keyDown(first!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(first);
+  });
+});
+
+describe("Settings before unlocking", () => {
+  it("are a click away with no Vault unlocked", async () => {
+    const modes: OpenVaultMode[] = [];
+    await openVault("unlock", (mode) => modes.push(mode));
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(modes).toEqual(["settings"]);
+  });
+
+  it("show General Settings without Plugins or Agent hosts, which need an unlocked Vault", async () => {
+    (backend as unknown as { simulate(scene: string): void }).simulate("unlocked-none");
+    await openVault("settings");
+
+    expect(await screen.findByRole("heading", { name: "General Settings" })).toBeTruthy();
+    expect(await screen.findByRole("switch", { name: "Remember Key files" })).toBeTruthy();
+    expect(screen.queryByText("Agent hosts")).toBeNull();
   });
 });
 

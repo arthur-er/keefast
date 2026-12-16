@@ -1,6 +1,7 @@
 // Open a Vault B: the Vault files on a rail (locked Vaults, recent Vault files), and the chosen
-// one's unlock pane, or its New Vault state (`NewVault.tsx`). A Vault file in Dropbox is chosen
-// in Open from Dropbox A, a dialog over it.
+// one's unlock pane, or its New Vault state (`NewVault.tsx`), or General Settings before any
+// Vault is unlocked. A Vault file in Dropbox is chosen in Open from Dropbox A, a dialog over it.
+// The arrow keys, Home and End move along the rail; Enter or Space chooses.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -16,6 +17,7 @@ import { Badge, Button, CapsLockHint, Kbd, Tooltip, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DropboxDialog } from "@/screens/dropbox/DropboxDialog";
+import { SettingsPage } from "@/screens/settings/SettingsPage";
 import type { OpenVaultMode } from "@/shell/state";
 
 import { NewVault } from "./NewVault";
@@ -53,9 +55,10 @@ export function OpenVault({
   onDone: () => void;
   /** Back to the open Vaults; none when no Vault is unlocked. */
   onClose?: () => void;
-  /** To the settings, which show in the shell: none when no Vault is unlocked. */
+  /** To the settings, which show in the shell; none when no Vault is unlocked, when they show here. */
   onSettings?: () => void;
 }) {
+  const showSettings = onSettings ?? (() => onModeChange("settings"));
   const launch = useLaunch().data;
   const locked: Choice[] = snapshot.vaults.filter((vault) => vault.state === "locked").map((vault) => ({ ...vault.location, locked: true }));
   const recents: Choice[] = snapshot.recentVaults.map((recent) => ({ ...recent, locked: false }));
@@ -92,8 +95,8 @@ export function OpenVault({
   };
   useShortcut("Ctrl O", () => void chooseFile(), { enabled: !dropboxOpen });
   useShortcut("Ctrl N", () => onModeChange("new"), { enabled: !dropboxOpen });
-  useShortcut("Escape", () => (mode === "new" ? onModeChange("unlock") : onClose?.()), {
-    enabled: !dropboxOpen && (mode === "new" || !!onClose),
+  useShortcut("Escape", () => (mode !== "unlock" ? onModeChange("unlock") : onClose?.()), {
+    enabled: !dropboxOpen && (mode !== "unlock" || !!onClose),
   });
 
   const item = (choice: Choice) => (
@@ -152,7 +155,18 @@ export function OpenVault({
           </span>
           keefast
         </div>
-        <div className="b-rail-scroll" role="listbox" aria-label="Vault files">
+        <div
+          className="b-rail-scroll"
+          role="listbox"
+          aria-label="Vault files"
+          onKeyDown={(event) => {
+            const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')];
+            const next = railStep(event.key, options.findIndex((option) => option.contains(document.activeElement)), options.length);
+            if (next === null) return;
+            event.preventDefault();
+            options[next]?.focus();
+          }}
+        >
           {locked.length > 0 && (
             <div className="b-sec">
               <div className="nav-head">Locked Vaults</div>
@@ -182,19 +196,22 @@ export function OpenVault({
           </button>
         </div>
       </aside>
+      {mode === "settings" ? (
+        <main className="b-main">
+          <SettingsPage page={{ kind: "settings" }} />
+        </main>
+      ) : (
       <main className="b-main">
         <div className="toolbar">
           <div className="crumbs">
             <b>{mode === "new" ? "New Vault" : "Open a Vault"}</b>
           </div>
           <div className="hstack gap-0.5">
-            {onSettings && (
-              <Tooltip content="Settings" shortcut="Ctrl ,">
-                <button type="button" className="btn ghost icon sm" aria-label="Settings" onClick={onSettings}>
-                  <Settings />
-                </button>
-              </Tooltip>
-            )}
+            <Tooltip content="Settings" shortcut="Ctrl ,">
+              <button type="button" className="btn ghost icon sm" aria-label="Settings" onClick={showSettings}>
+                <Settings />
+              </button>
+            </Tooltip>
             {onClose && (
               <Tooltip content="Back to the open Vaults" shortcut="Escape">
                 <button type="button" className="btn ghost icon sm" aria-label="Back to the open Vaults" onClick={onClose}>
@@ -229,6 +246,7 @@ export function OpenVault({
           </div>
         )}
       </main>
+      )}
       {dropboxOpen && (
         <DropboxDialog
           onClose={() => setDropboxOpen(false)}
@@ -242,6 +260,23 @@ export function OpenVault({
       )}
     </div>
   );
+}
+
+/** Where an arrow key, Home or End moves the focus along the rail's `count` options from `at` (-1: none). */
+export function railStep(key: string, at: number, count: number): number | null {
+  if (count === 0) return null;
+  switch (key) {
+    case "ArrowDown":
+      return Math.min(at + 1, count - 1);
+    case "ArrowUp":
+      return Math.max(at - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
 }
 
 function VaultTile({ location, locked, xl }: { location: LocationView; locked: boolean; xl?: boolean }) {
