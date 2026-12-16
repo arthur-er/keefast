@@ -34,6 +34,10 @@ _Avoid_: Item, record, login
 A file kept with an Entry, such as recovery codes or a key file. Its contents live once in the Vault file's binary pool, shared by every Entry and history version that has it.
 _Avoid_: Binary, file (for the stored copy)
 
+**Staged attachment**:
+A file added to a new Entry before it is saved. keefast holds it on this machine until the Entry is saved, then attaches it, or drops it if the Entry is discarded.
+_Avoid_: Pending upload, draft file
+
 **Group**:
 A folder-like container in a Vault that holds Entries and other Groups.
 _Avoid_: Folder, category
@@ -66,6 +70,10 @@ _Avoid_: Offline copy, mirror
 Where a Dropbox Vault stands with its Vault file in Dropbox: synced, syncing, offline or error.
 _Avoid_: Connection state
 
+**Save trouble**:
+Why a Vault's last save or sync didn't go through, in keefast's own words for the kind of failure, such as "Dropbox no longer lets keefast in". It never carries a provider's message. It clears once a save or sync goes through.
+_Avoid_: Sync error message, error detail
+
 ### Browser integration
 
 **Companion extension**:
@@ -75,6 +83,10 @@ _Avoid_: Plugin, add-on
 **Pairing**:
 The trust relationship between one browser profile's Companion extension and one Vault, created by the user and stored in that Vault.
 _Avoid_: Association, connection, link
+
+**Hidden from browsers**:
+A mark on an Entry, or on a Group for everything in it, that keeps it from ever being offered to a site or picked in the browser's Command palette: KeePassXC's `BrowserHideEntry`.
+_Avoid_: Excluded, browser-disabled
 
 **Access decision**:
 The user's allow or deny answer to a site asking for a specific Entry, remembered on that Entry. It always overrides the Vault's Default access policy.

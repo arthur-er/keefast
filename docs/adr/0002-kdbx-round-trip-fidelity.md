@@ -19,3 +19,7 @@ One thing a save does not keep verbatim: characters XML 1.0 doesn't allow (an es
 ## Update 2026-10-08: unreferenced attachments go with the next edit
 
 A plain open and save keeps the binary pool exactly as read. An edit that can drop attachment references (changing an Entry's attachments, trimming history, deleting for good) also drops pool contents nothing refers to any more, and references to contents the pool doesn't have, renumbering the rest. KeePass and KeePassXC do the same on every save. Without it, removed attachments would stay in the file for good, and a dangling reference would point at the next attachment added to the pool.
+
+## Update 2026-12-16: Deleting versions from an Entry's history
+
+The user can delete versions from an Entry's history, one or every version older than one. The Entry itself, and its modification time, stay as they are, and attachments only those versions had leave the Vault file with them. Since the Entry's time doesn't change, a Merge with a copy of the Vault file that still has those versions can bring them back, as KeePassXC's Merge would.

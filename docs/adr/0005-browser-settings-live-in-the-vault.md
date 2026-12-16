@@ -26,3 +26,9 @@ Agent access decisions are "on each Entry" as far as the user sees them, but the
 ## Update 2026-11-17: Gateway pairings live there too
 
 Agent pairings gain a kind, `agent` or `gateway` (ADR 0015). Gateway pairings are stored beside Agent pairings, with their token hash, for the same reason: one made on a desktop must reach the Headless host that serves the Vault. A pairing stored before kinds existed is an Agent pairing.
+
+## Update 2026-12-16: Renamed Pairings and Entries hidden from browsers
+
+A Pairing can be renamed. The Companion extension keeps saying who it is by the name it was paired with, so the new name is a label, kept beside the Pairing in the Vault's custom data (`keefast_PAIRING_LABEL_<name>`): the extension keeps working, and the Pairing keeps its key, when it was made and when it was last used. Names and labels stay unique within a Vault. KeePassXC shows the name it was paired with.
+
+An Entry can be hidden from browsers in keefast, as KeePassXC's `BrowserHideEntry` custom data has it. Showing it again writes `false` rather than removing the item, as a Merge never removes custom data. Hiding an Entry takes back a login a page was given from it.
