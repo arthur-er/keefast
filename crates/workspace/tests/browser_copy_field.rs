@@ -249,7 +249,7 @@ fn what_keefast_copied_is_cleared_after_the_configured_wait() {
         .workspace
         .clear_clipboard_if_due(&mut browser.clipboard);
 
-    assert_eq!(browser.clipboard.text(), Some(""));
+    assert_eq!(browser.clipboard.text(), None);
 }
 
 #[test]
