@@ -16,7 +16,11 @@ export type Request =
   /** Shows keefast in the sign-in fields of the tab's site again, after the user hid it. */
   | { type: "show-on-site"; tab: number }
   /** Pins `uuid` as the tab's site's Main Entry, or clears it when `null`. */
-  | { type: "set-main"; tab: number; uuid: string | null };
+  | { type: "set-main"; tab: number; uuid: string | null }
+  /** Has keefast lock every Vault: the user clicked Lock Vaults. */
+  | { type: "lock" }
+  /** Brings keefast's window to the front: the user clicked Open keefast. */
+  | { type: "open-app" };
 
 export type Answer<T> = { ok: true; value: T } | { ok: false; reason: FailureReason };
 
@@ -31,7 +35,15 @@ export interface Answers {
   "fill-generated": boolean;
   "show-on-site": null;
   "set-main": null;
+  lock: null;
+  "open-app": null;
 }
+
+/**
+ * What the service worker tells the popup, if it is open, unasked: keefast's status changed. Sent
+ * to the extension's own pages only, never to a page's scripts.
+ */
+export type PopupMessage = { type: "status-changed"; status: Status };
 
 /** What the command palette is open for: Entries, a new password, a Card, or copying a field. */
 export type PaletteMode = "entries" | "generate" | "payment" | "copy";
@@ -122,13 +134,16 @@ export type PageMessage =
   /** The user clicked keefast's icon in a field; `choose` opens the Command palette directly. */
   | { type: "field-click"; field: FieldKind; choose?: boolean }
   /** The user asked, from a field's icon, to connect the browser to keefast. */
-  | { type: "connect" };
+  | { type: "connect" }
+  /** The user clicked Open keefast in a field icon's tooltip, keefast being locked. */
+  | { type: "open-app" };
 
 export interface PageAnswers {
   submitted: null;
   "fields-start": boolean;
   "field-click": FieldClickAnswer;
   connect: Answer<null>;
+  "open-app": Answer<null>;
 }
 
 /** What the service worker tells a page's top frame. */
@@ -137,4 +152,9 @@ export type TabMessage =
   | { type: "open-palette"; url: string }
   | { type: "close-palette" }
   /** Removes keefast's icons from the page's fields: the user hid keefast on the site. */
-  | { type: "hide-fields" };
+  | { type: "hide-fields" }
+  /**
+   * keefast unlocked: the frame's Field icon tooltip that said it was locked does again what the
+   * user clicked the icon for. Sent only to the frame the tooltip was shown in.
+   */
+  | { type: "retry-field" };

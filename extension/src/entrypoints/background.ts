@@ -1,7 +1,8 @@
 // The service worker: it holds the connection to keefast, answers the popup, the command
 // palette, keefast's icons in sign-in and payment fields and the shortcut, and offers keefast the
 // logins submitted in pages. Pages get keefast's icons only once the user turns them on (ADR 0007);
-// otherwise nothing runs in pages until the user asks to fill one.
+// otherwise nothing runs in pages until the user asks to fill one. keefast's status shows on the
+// toolbar button, kept live by keefast's news of Vaults locking and unlocking.
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
@@ -11,6 +12,7 @@ import {
   type SiteDefaultsStore,
   type Tabs,
 } from "../companion";
+import { showCopied as showCopiedOn, showStatus } from "../badge";
 import {
   CONTEXT_MENU_ITEMS,
   type OpenPaletteOptions,
@@ -24,6 +26,7 @@ import {
   KeefastError,
   type NativePort,
 } from "../keefast";
+import { LiveStatus } from "../live-status";
 import type { CardValues } from "../payment";
 import type {
   Answer,
@@ -36,6 +39,7 @@ import type {
   PaletteMessage,
   PaletteMode,
   PaletteRequest,
+  PopupMessage,
   Request,
   TabMessage,
 } from "../messages";
@@ -199,17 +203,38 @@ async function captureTarget(tab: number): Promise<void> {
 /** How long the toolbar button shows whether keefast copied. */
 const SHOW_COPIED_MS = 2000;
 
-/** Shows on the toolbar button in `tab`, for a moment, whether keefast copied what was asked. */
-async function showCopied(tab: number, copied: boolean): Promise<void> {
-  const badge = { tabId: tab, text: copied ? "✓" : "✕" };
-  await browser.action
-    .setBadgeBackgroundColor({ tabId: tab, color: copied ? "#15803d" : "#b91c1c" })
-    .catch(() => {});
-  await browser.action.setBadgeText(badge).catch(() => {});
-  setTimeout(() => {
-    browser.action.setBadgeText({ tabId: tab, text: "" }).catch(() => {});
-  }, SHOW_COPIED_MS);
+/**
+ * Shows on the toolbar button in `tab`, for a moment, whether keefast copied what was asked, then
+ * keefast's status again.
+ */
+function showCopied(tab: number, copied: boolean): Promise<void> {
+  return showCopiedOn(browser.action, tab, copied, SHOW_COPIED_MS);
 }
+
+/**
+ * The frames of each tab whose Field icon tooltip says keefast is locked, to retry what the user
+ * clicked the icon for once it unlocks.
+ */
+const waitingForUnlock = new Map<number, Set<number>>();
+
+const liveStatus = new LiveStatus(client, {
+  show(status) {
+    void showStatus(browser.action, status);
+    // The popup, if open, refreshes; with none open, there is no one to tell.
+    const message: PopupMessage = { type: "status-changed", status };
+    browser.runtime.sendMessage(message).catch(() => {});
+  },
+  forget: () => companion.forgetAll(),
+  ready() {
+    for (const [tab, frames] of waitingForUnlock) {
+      for (const frameId of frames) {
+        const message: TabMessage = { type: "retry-field" };
+        browser.tabs.sendMessage(tab, message, { frameId }).catch(() => {});
+      }
+    }
+    waitingForUnlock.clear();
+  },
+});
 
 /** A command palette open in a tab, which only its token opens to. */
 interface OpenPalette {
@@ -289,6 +314,12 @@ async function answer(request: Request): Promise<Answers[Request["type"]]> {
       return null;
     case "set-main":
       await companion.setMainEntry(request.tab, request.uuid);
+      return null;
+    case "lock":
+      await client.lockVaults();
+      return null;
+    case "open-app":
+      await client.focusApp();
       return null;
   }
 }
@@ -465,6 +496,7 @@ async function answerPage(
   tab: number,
   url: URL,
   top: string | undefined,
+  frameId = 0,
 ): Promise<PageAnswers[PageMessage["type"]]> {
   switch (message.type) {
     case "submitted": {
@@ -479,13 +511,25 @@ async function answerPage(
       const hidden = await hiddenSites.getValue();
       return !hidden.includes(url.origin) && (top === undefined || !hidden.includes(top));
     }
-    case "field-click":
-      return fieldClick(
+    case "field-click": {
+      const answer = await fieldClick(
         tab,
         message.field,
         { url: url.href, origin: url.origin },
         message.choose === true,
       );
+      if (answer.kind === "unavailable" && answer.status === "locked") {
+        waitingForUnlock.set(tab, (waitingForUnlock.get(tab) ?? new Set()).add(frameId));
+      }
+      return answer;
+    }
+    case "open-app":
+      try {
+        await client.focusApp();
+        return { ok: true, value: null };
+      } catch (error) {
+        return { ok: false, reason: error instanceof KeefastError ? error.reason : "failed" };
+      }
     case "connect":
       try {
         await client.pair();
@@ -520,6 +564,7 @@ function isPageMessage(message: unknown): message is PageMessage {
     }
     case "fields-start":
     case "connect":
+    case "open-app":
       return true;
     default:
       return false;
@@ -531,6 +576,7 @@ function fromFrame(message: PageMessage): boolean {
   return (
     message.type === "fields-start" ||
     message.type === "connect" ||
+    message.type === "open-app" ||
     (message.type === "field-click" && message.field === "payment")
   );
 }
@@ -580,7 +626,7 @@ function onMessage(
   const url = new URL(sender.url);
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
   const top = sender.tab?.url ? new URL(sender.tab.url).origin : undefined;
-  answerPage(message, tab, url, top).then(respond, () => respond(null));
+  answerPage(message, tab, url, top, sender.frameId ?? 0).then(respond, () => respond(null));
   return true;
 }
 
@@ -649,6 +695,13 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onRemoved.addListener((tab) => palettes.delete(tab));
+  browser.tabs.onRemoved.addListener((tab) => waitingForUnlock.delete(tab));
+
+  // The toolbar button shows keefast's status from the start, and again after the browser
+  // stopped and restarted the service worker, which forgets it. Asking connects to keefast, whose
+  // news keeps it right from then on; a tab switch asks again while keefast couldn't say.
+  void liveStatus.check();
+  browser.tabs.onActivated.addListener(() => liveStatus.checkIfUnheard());
 
   browser.contextMenus.onClicked.addListener((info, tab) => {
     if (tab?.id === undefined || typeof info.menuItemId !== "string") return;
