@@ -425,3 +425,26 @@ fn a_locked_keefast_fills_nothing() {
     assert_eq!(reply["errorCode"], "1");
     assert!(reply.get("message").is_none());
 }
+
+#[test]
+fn filling_a_card_tells_the_app_it_edited_the_vault_so_autosave_saves_the_access_decision() {
+    let mut browser = Browser::paired();
+    browser.workspace.save_vault(browser.vault).unwrap();
+    browser.workspace.set_autosave(true);
+
+    let sent = browser.fill("Company Visa", None);
+    let handled = browser.workspace.handle_browser_request_with_clipboard(
+        CONNECTION,
+        &sent.json,
+        &mut FakeClipboard::default(),
+    );
+    assert!(handled.edited);
+    let mut saves = browser.workspace.begin_autosaves();
+    assert_eq!(saves.len(), 1);
+    let finished = saves.pop().unwrap().run();
+    browser.workspace.finish_save(finished).unwrap();
+    assert_eq!(
+        browser.workspace.save_status(),
+        keefast_workspace::SaveStatus::Saved
+    );
+}

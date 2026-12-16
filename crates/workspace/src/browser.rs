@@ -8,14 +8,17 @@
 //! Entries the user hasn't decided on for that site waits for an Access decision, and a
 //! `set-login` request waits for the user to say where the login goes. keefast's own
 //! `keefast-search-entries` and `keefast-pick-entry` serve the Companion extension's command
-//! palette (ADR 0007), and `keefast-fill-form` fills a form other than a login, such as a payment
-//! form, from the Entry picked there (ADR 0010).
+//! palette (ADR 0007), `keefast-fill-form` fills a form other than a login, such as a payment
+//! form, from the Entry picked there (ADR 0010), and `keefast-copy-field` copies an Entry's field
+//! to the clipboard on keefast's side for the extension's context menu (ADR 0007).
 
+mod copy_field;
 mod fill_form;
 mod generate_password;
 mod get_totp;
 mod search_entries;
 
+pub use copy_field::CopyRequest;
 pub use fill_form::{FormFill, FormPick};
 pub use search_entries::PickRequest;
 
@@ -33,7 +36,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroize;
 
-use crate::{EditVaultError, VaultId, Workspace};
+use crate::{Clipboard, EditVaultError, VaultId, Workspace};
 
 /// The KeePassXC version keefast answers as. The extension enables protocol features by
 /// KeePassXC version, and refuses versions it considers too old.
@@ -99,6 +102,20 @@ pub enum BrowserReply {
     Pick(PickRequest),
     /// Fill a form from the Entry the user picked in the command palette.
     FillForm(FormPick),
+    /// Copy a field of an Entry the site may have to the clipboard, in keefast.
+    CopyField(CopyRequest),
+}
+
+/// What handling a browser request did, for the app to follow up on once it lets go of the
+/// Workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserHandled {
+    /// The reply to send now, if any.
+    pub reply: Option<String>,
+    /// Whether it edited a Vault, as a pick in the command palette does, so autosave should run.
+    pub edited: bool,
+    /// Whether it copied to the clipboard, so the clipboard should be cleared when it is due.
+    pub copied: bool,
 }
 
 /// An extension asking to be paired with a Vault, waiting for the user's answer.
@@ -198,6 +215,36 @@ struct SiteQuery {
 }
 
 impl SiteQuery {
+    /// The site a request's message names by its `url` and `submitUrl`, with the Pairings it
+    /// holds keys for.
+    fn from_message(message: &Map<String, Value>) -> Result<Self, ProtocolError> {
+        let url = text(message, "url");
+        if url.is_empty() {
+            return Err(ProtocolError::NoUrlProvided);
+        }
+        let site = Site::parse(url).ok_or(ProtocolError::NoLoginsFound)?;
+        let site_host = site.host();
+        let form = Site::parse(text(message, "submitUrl")).filter(|form| form.host() != site_host);
+        let form_host = form.as_ref().map(Site::host);
+        let form_origin = form.as_ref().map(Site::origin);
+        let keys = match message.get("keys") {
+            Some(Value::Array(keys)) => keys
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|key| (text(key, "id").to_owned(), text(key, "key").to_owned()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        Ok(SiteQuery {
+            site,
+            site_host,
+            form_host,
+            form_origin,
+            keys,
+            id: text(message, "id").to_owned(),
+        })
+    }
+
     /// The hosts an Access decision is for.
     fn hosts(&self) -> Vec<String> {
         std::iter::once(self.site_host.clone())
@@ -244,6 +291,32 @@ struct Request {
     request_id: Option<Value>,
 }
 
+/// How an Entry was given to the extension on this connection, so `get-totp` and
+/// `keefast-copy-field` can tell whether the site still may have it.
+enum Allowed {
+    /// Offered to the site by `get-logins`.
+    Site(SiteQuery),
+    /// Picked for the site in the command palette (`keefast-pick-entry`). Without `addUrl` the
+    /// Entry isn't the site's by its URLs, so `get-logins` wouldn't offer it: the Access
+    /// decision the pick remembered on it is what lets the site have it.
+    Pick {
+        /// The hosts the pick was remembered as allowed for.
+        hosts: Vec<String>,
+        /// The Pairings the extension picked with, as name and key.
+        keys: Vec<(String, String)>,
+    },
+}
+
+impl Allowed {
+    /// The hosts the Entry was given for.
+    fn hosts(&self) -> Vec<String> {
+        match self {
+            Allowed::Site(query) => query.hosts(),
+            Allowed::Pick { hosts, .. } => hosts.clone(),
+        }
+    }
+}
+
 /// One extension's conversation with keefast, from its key exchange on.
 #[derive(Default)]
 pub struct BrowserSession {
@@ -252,9 +325,9 @@ pub struct BrowserSession {
     connected_ids: Vec<String>,
     /// The Pairings the extension proved it holds, as name and key.
     proven: Vec<(String, String)>,
-    /// The Entries the extension was last given for a site, each with that site. A site
+    /// The Entries the extension was last given for a site, each with how it was given. A site
     /// turning an Entry down takes it back, and a one-time Allow ends when its Vault locks.
-    allowed: HashMap<(VaultId, EntryId), SiteQuery>,
+    allowed: HashMap<(VaultId, EntryId), Allowed>,
 }
 
 struct SessionKeys {
@@ -297,6 +370,7 @@ impl BrowserSession {
             "keefast-search-entries" => self.search_entries(workspace, &request),
             "keefast-pick-entry" => self.pick_entry(workspace, &request),
             "keefast-fill-form" => self.fill_form(workspace, &request),
+            "keefast-copy-field" => self.copy_field(workspace, &request),
             _ => Err(ProtocolError::IncorrectAction),
         };
         reply.unwrap_or_else(fail)
@@ -467,31 +541,7 @@ impl BrowserSession {
         request: &Map<String, Value>,
     ) -> Result<BrowserReply, ProtocolError> {
         let (request, message) = self.decrypt(request)?;
-        let url = text(&message, "url");
-        if url.is_empty() {
-            return Err(ProtocolError::NoUrlProvided);
-        }
-        let site = Site::parse(url).ok_or(ProtocolError::NoLoginsFound)?;
-        let site_host = site.host();
-        let form = Site::parse(text(&message, "submitUrl")).filter(|form| form.host() != site_host);
-        let form_host = form.as_ref().map(Site::host);
-        let form_origin = form.as_ref().map(Site::origin);
-        let keys = match message.get("keys") {
-            Some(Value::Array(keys)) => keys
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|key| (text(key, "id").to_owned(), text(key, "key").to_owned()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let query = SiteQuery {
-            site,
-            site_host,
-            form_host,
-            form_origin,
-            keys,
-            id: text(&message, "id").to_owned(),
-        };
+        let query = SiteQuery::from_message(&message)?;
         let candidates = candidates(workspace, &query);
         if candidates.is_empty() {
             return Err(ProtocolError::NoLoginsFound);
@@ -594,7 +644,8 @@ impl BrowserSession {
             self.allowed.remove(&candidate.id());
         }
         for candidate in &allowed {
-            self.allowed.insert(candidate.id(), query.clone());
+            self.allowed
+                .insert(candidate.id(), Allowed::Site(query.clone()));
         }
         let entries: Vec<Value> = allowed
             .iter()
@@ -679,6 +730,16 @@ impl BrowserSession {
         Value::Object(reply).to_string()
     }
 
+    /// The Entry `uuid` (hex, in either case) given to the extension on this connection, if
+    /// the site it was given for may still have it.
+    fn allowed_entry(&self, workspace: &Workspace, uuid: &str) -> Option<(VaultId, EntryId)> {
+        self.allowed
+            .iter()
+            .filter(|((_, entry), _)| entry.to_hex().eq_ignore_ascii_case(uuid))
+            .find(|(id, allowed)| still_offered(workspace, **id, allowed))
+            .map(|(&id, _)| id)
+    }
+
     fn error(&self, request: &Request, error: ProtocolError) -> String {
         error_reply(&request.action, request.request_id.clone(), error)
     }
@@ -713,6 +774,28 @@ fn candidates<'a>(workspace: &'a Workspace, query: &SiteQuery) -> Vec<Candidate<
                 })
         })
         .collect()
+}
+
+/// Whether the site the Entry `id` was given for may still have it: `get-logins` still offers
+/// it there, or, for a pick, its Vault may still be searched by the extension and the Entry is
+/// still remembered as allowed for the site. Forgetting the decision, revoking the Pairing or
+/// locking the Vault takes it back.
+fn still_offered(workspace: &Workspace, id: (VaultId, EntryId), allowed: &Allowed) -> bool {
+    match allowed {
+        Allowed::Site(query) => candidates(workspace, query)
+            .iter()
+            .any(|candidate| candidate.id() == id),
+        Allowed::Pick { hosts, keys } => {
+            let (vault, entry) = id;
+            search_entries::searchable(workspace, keys).any(|open| {
+                open.id == vault
+                    && open.vault.entries_for_browsers().iter().any(|found| {
+                        found.entry.id() == entry
+                            && found.entry.access_decision(hosts) == Some(AccessDecision::Allow)
+                    })
+            })
+        }
+    }
 }
 
 /// Wipes every string in a JSON value, best effort, before it is dropped.
@@ -849,8 +932,34 @@ impl Workspace {
         connection: ConnectionId,
         request: &str,
     ) -> Option<String> {
+        self.handle_browser_request_inner(connection, request, None)
+            .reply
+    }
+
+    /// Handles a request from the extension on `connection`, as
+    /// [`Self::handle_browser_request`] does, copying to `clipboard` when the extension asks
+    /// keefast to (`keefast-copy-field`), and says what it did besides replying. Without a
+    /// clipboard, [`Self::handle_browser_request`] answers that request that nothing was copied.
+    pub fn handle_browser_request_with_clipboard(
+        &mut self,
+        connection: ConnectionId,
+        request: &str,
+        clipboard: &mut dyn Clipboard,
+    ) -> BrowserHandled {
+        self.handle_browser_request_inner(connection, request, Some(clipboard))
+    }
+
+    fn handle_browser_request_inner(
+        &mut self,
+        connection: ConnectionId,
+        request: &str,
+        clipboard: Option<&mut dyn Clipboard>,
+    ) -> BrowserHandled {
         if !self.browser_integration() {
-            return Some(not_running_reply(request));
+            return BrowserHandled {
+                reply: Some(not_running_reply(request)),
+                ..BrowserHandled::default()
+            };
         }
         let mut session = self
             .browser
@@ -861,34 +970,41 @@ impl Workspace {
         self.note_pairings_used(&session.proven);
         self.browser.sessions.insert(connection, session);
         match reply {
-            BrowserReply::Send(reply) => Some(reply),
+            BrowserReply::Send(reply) => BrowserHandled {
+                reply: Some(reply),
+                ..BrowserHandled::default()
+            },
             BrowserReply::AskPairing(request) => {
                 let id = PairingId(self.browser.next_pairing);
                 self.browser.next_pairing += 1;
                 self.browser.pairings.push_back((id, connection, request));
-                None
+                BrowserHandled::default()
             }
             BrowserReply::AskAccess(request) => {
                 let id = AccessId(self.browser.next_access);
                 self.browser.next_access += 1;
                 self.browser.accesses.push_back((id, connection, request));
-                None
+                BrowserHandled::default()
             }
             BrowserReply::AskLogin(request) => {
                 let id = LoginId(self.browser.next_login);
                 self.browser.next_login += 1;
                 self.browser.logins.push_back((id, connection, request));
-                None
+                BrowserHandled::default()
             }
             BrowserReply::Pick(pick) => {
-                let session = self
+                let mut session = self
                     .browser
                     .sessions
                     .remove(&connection)
                     .unwrap_or_default();
-                let reply = self.give_picked_entry(&session, &pick);
+                let (reply, edited) = self.give_picked_entry(&mut session, &pick);
                 self.browser.sessions.insert(connection, session);
-                Some(reply)
+                BrowserHandled {
+                    reply: Some(reply),
+                    edited,
+                    copied: false,
+                }
             }
             BrowserReply::FillForm(pick) => {
                 let session = self
@@ -896,9 +1012,27 @@ impl Workspace {
                     .sessions
                     .remove(&connection)
                     .unwrap_or_default();
-                let reply = self.give_form(&session, &pick);
+                let (reply, edited) = self.give_form(&session, &pick);
                 self.browser.sessions.insert(connection, session);
-                Some(reply)
+                BrowserHandled {
+                    reply: Some(reply),
+                    edited,
+                    copied: false,
+                }
+            }
+            BrowserReply::CopyField(copy) => {
+                let session = self
+                    .browser
+                    .sessions
+                    .remove(&connection)
+                    .unwrap_or_default();
+                let (reply, copied) = self.give_copied_field(&session, &copy, clipboard);
+                self.browser.sessions.insert(connection, session);
+                BrowserHandled {
+                    reply: Some(reply),
+                    edited: false,
+                    copied,
+                }
             }
         }
     }
@@ -1326,16 +1460,16 @@ impl Workspace {
     fn end_one_time_allows(&mut self, vault: VaultId) {
         // Found among every open Vault: the Vault is marked as waiting to lock before this runs.
         let open = self.vaults.iter().find(|open| open.id == vault);
-        let still_allowed = |entry: EntryId, query: &SiteQuery| {
+        let still_allowed = |entry: EntryId, allowed: &Allowed| {
             open.and_then(|open| {
                 let entry = open.vault.entry(entry)?;
-                open.vault.access_decision(entry, &query.hosts())
+                open.vault.access_decision(entry, &allowed.hosts())
             }) == Some(AccessDecision::Allow)
         };
         for session in self.browser.sessions.values_mut() {
             session
                 .allowed
-                .retain(|&(of, entry), query| of != vault || still_allowed(entry, query));
+                .retain(|&(of, entry), allowed| of != vault || still_allowed(entry, allowed));
         }
     }
 

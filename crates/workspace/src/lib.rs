@@ -40,9 +40,10 @@ use secrecy::SecretString;
 pub use attachments::{read_attachment, write_attachment};
 pub use background::settled_vault_file_changes;
 pub use browser::{
-    AccessAnswer, AccessId, AccessRequest, BrowserReply, BrowserSession, ConnectionId, FormFill,
-    FormPick, KEEPASSXC_VERSION, LoginId, LoginRequest, LoginTarget, Outgoing, PairingId,
-    PairingRequest, PendingAccess, PendingLogin, PendingPairing, ProtocolError,
+    AccessAnswer, AccessId, AccessRequest, BrowserHandled, BrowserReply, BrowserSession,
+    ConnectionId, FormFill, FormPick, KEEPASSXC_VERSION, LoginId, LoginRequest, LoginTarget,
+    Outgoing, PairingId, PairingRequest, PendingAccess, PendingLogin, PendingPairing,
+    ProtocolError,
 };
 pub use browser_hosts::{
     ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME, NativeMessagingHosts,
