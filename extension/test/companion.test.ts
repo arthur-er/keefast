@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Companion,
   type InspectedPage,
@@ -131,6 +131,10 @@ beforeEach(async () => {
   await client.pair();
   defaults = new FakeSiteDefaults();
   companion = new Companion(client, tabs, defaults);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const getLoginsRequests = () => keefast.received.filter((m) => m.action === "get-logins");
@@ -318,6 +322,47 @@ describe("from the shortcut", () => {
 
     expect(await companion.shortcut(1)).toBe("choose");
     expect(tabs.filled).toEqual([]);
+  });
+});
+
+describe("a sign-in over several steps", () => {
+  it("fills the Entry its first step filled on its password step, not asking again", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    expect(await companion.fill(1, bob.uuid)).toBe(true);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.map(({ credentials }) => credentials)).toEqual([
+      withPassword(bob),
+      withPassword(bob),
+    ]);
+    expect(getLoginsRequests()).toHaveLength(1);
+  });
+
+  it("fills that Entry's code on its 2FA step, over the site's Main Entry", async () => {
+    keefast.entries.set("example.com", [alice, carol, { ...bob, totp: "654321" }]);
+    defaults.byOrigin.set("https://example.com", carol.uuid);
+    await companion.entries(1);
+    await companion.fill(1, bob.uuid);
+    tabs.pages.set(1, at("https://example.com/2fa", twoFactor));
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.at(-1)?.credentials).toMatchObject({ username: "bob", totp: "654321" });
+  });
+
+  it("goes back to the site's Main Entry once that sign-in is long over", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    defaults.byOrigin.set("https://example.com", alice.uuid);
+    await companion.entries(1);
+    await companion.fill(1, bob.uuid);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+
+    expect(await companion.shortcut(1)).toBe("filled");
+
+    expect(tabs.filled.at(-1)?.credentials).toEqual(withPassword(alice));
   });
 });
 
@@ -536,6 +581,79 @@ describe("a submitted login", () => {
     ]);
   });
 
+  it("asks keefast nothing but to save it: never the site's Entries", async () => {
+    await companion.submitted(1, loginPage, { username: "carol", password: "pa55" });
+
+    expect(keefast.received.map(({ action }) => action)).not.toContain("get-logins");
+  });
+
+  it("takes the username a sign-in's first step submitted, on its password step", async () => {
+    companion.usernameStep(1, "https://example.com", "carol@example.com");
+
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "carol@example.com", password: "pa55", uuid: "" }),
+    ]);
+  });
+
+  it("updates the listed Entry with the first step's username on a 2-step password change", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    companion.usernameStep(1, "https://example.com", "bob");
+
+    await companion.submitted(1, loginPage, { username: "", password: "n3w" });
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "bob", password: "n3w", uuid: "0022" }),
+    ]);
+  });
+
+  it("isn't offered on a 2-step sign-in with a listed Entry", async () => {
+    keefast.entries.set("example.com", [alice, bob]);
+    await companion.entries(1);
+    companion.usernameStep(1, "https://example.com", "bob");
+
+    await companion.submitted(1, loginPage, { username: "", password: "hunter2" });
+
+    expect(setLoginRequests()).toEqual([]);
+  });
+
+  it("asks keefast nothing when a first step submits its username", async () => {
+    const before = keefast.received.length;
+
+    companion.usernameStep(1, "https://example.com", "carol@example.com");
+
+    expect(keefast.received).toHaveLength(before);
+  });
+
+  it("doesn't take a first step's username from another site, or once the tab has moved on", async () => {
+    companion.usernameStep(1, "https://elsewhere.example", "mallory");
+    companion.usernameStep(2, "https://example.com", "mallory");
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    companion.usernameStep(1, "https://example.com", "carol");
+    companion.navigated(1, "https://other.example");
+    await companion.submitted(1, loginPage, { username: "", password: "pa56" });
+
+    companion.usernameStep(1, "https://example.com", "carol");
+    companion.navigated(1);
+    await companion.submitted(1, loginPage, { username: "", password: "pa57" });
+
+    expect(keefast.saved.map(({ login }) => login)).toEqual(["", "", ""]);
+  });
+
+  it("forgets a first step's username after a few minutes", async () => {
+    vi.useFakeTimers();
+    companion.usernameStep(1, "https://example.com", "carol");
+    vi.advanceTimersByTime(6 * 60_000);
+    vi.useRealTimers();
+
+    await companion.submitted(1, loginPage, { username: "", password: "pa55" });
+
+    expect(keefast.saved).toEqual([expect.objectContaining({ login: "" })]);
+  });
+
   it("can't be saved while keefast is locked", async () => {
     keefast.locked = true;
 
@@ -704,6 +822,9 @@ describe("a site's Main Entry", () => {
 
     expect(await companion.fill(1, bob.uuid)).toBe(true);
     expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    // Long after this sign-in, whose next steps would fill Bob again.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
     expect(await companion.shortcut(1)).toBe("choose");
 
     // Explicit pin works even with autoSetMainOnPick off.
@@ -715,6 +836,7 @@ describe("a site's Main Entry", () => {
     // Explicit unpin clears the Main Entry, and picking again still does not auto-set it.
     await companion.setMainEntry(1, null);
     expect(defaults.byOrigin.has("https://example.com")).toBe(false);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
     expect(await companion.shortcut(1)).toBe("choose");
     await companion.entries(1);
     await companion.fill(1, alice.uuid);
