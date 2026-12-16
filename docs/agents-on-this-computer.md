@@ -7,7 +7,9 @@ on the network: `keefast-agent` talks to the app over a socket in your runtime d
 open.
 
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
-   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token.
+   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token. To keep
+   a Group out of every pairing's reach whatever its scope says, right-click it in the sidebar
+   and tick **Hidden from Agents**; for one Entry, use the switch in its Agents section.
 2. Add keefast to the Agent as an MCP server that runs `keefast-agent mcp` with the token:
 
    ```sh

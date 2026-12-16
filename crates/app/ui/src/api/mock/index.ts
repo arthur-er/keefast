@@ -1549,6 +1549,9 @@ export function createMockBackend(): Backend & {
         groups: scopeGroups(v),
         pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
         gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
+        hiddenGroups: scopeGroups(v)
+          .map((g) => g.id)
+          .filter((g) => (v.hiddenFromAgents ?? []).includes(g)),
       };
     }),
     setAgentGroup: command((id, groupId) => {
@@ -1581,6 +1584,7 @@ export function createMockBackend(): Backend & {
       const pairings = (v.agentPairings ?? []).filter((p) =>
         !p.gateway &&
         !inBin(v, e.group) &&
+        !hiddenFromAgents(v, e) &&
         [p.group, ...p.scope].some((g) => v.groups.some((x) => x.id === g) && descendants(v, g).has(e.group)),
       );
       const decisions = (v.agentDecisions ?? [])
@@ -1651,6 +1655,21 @@ export function createMockBackend(): Backend & {
       const others = (v.agentsMayReveal ?? []).filter((marked) => marked !== e.id);
       v.agentsMayReveal = mayReveal ? [...others, e.id] : others;
       edited(v);
+      return null;
+    }),
+    getEntryHiddenFromAgents: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      return { marked: (v.hiddenFromAgents ?? []).includes(e.id), byGroup: inHiddenGroup(v, e.group) };
+    }),
+    setEntryHiddenFromAgents: command((id, entryId, hidden) => {
+      const [v, e] = entryOf(id, entryId);
+      markHiddenFromAgents(v, e.id, hidden);
+      return null;
+    }),
+    setGroupHiddenFromAgents: command((id, groupId, hidden) => {
+      const v = vault(id);
+      group(v, groupId);
+      markHiddenFromAgents(v, groupId, hidden);
       return null;
     }),
     dropboxStatus: command(() => ({ available: true, account: state.dropboxAccount, connecting: state.dropboxConnecting !== null })),
@@ -1899,6 +1918,26 @@ export function createMockBackend(): Backend & {
   /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
   function pairingView(pairing: MockAgentPairing) {
     return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
+  }
+
+  /** Whether the Group `groupId`, or one above it, is marked Hidden from Agents. */
+  function inHiddenGroup(v: MockVault, groupId: string): boolean {
+    const marked = v.hiddenFromAgents ?? [];
+    for (let at = v.groups.find((g) => g.id === groupId); at; at = v.groups.find((g) => g.id === at!.parent)) {
+      if (marked.includes(at.id)) return true;
+    }
+    return false;
+  }
+
+  /** Whether the Entry `e` is Hidden from Agents: marked, or in a Group that is. */
+  function hiddenFromAgents(v: MockVault, e: { id: string; group: string }): boolean {
+    return (v.hiddenFromAgents ?? []).includes(e.id) || inHiddenGroup(v, e.group);
+  }
+
+  function markHiddenFromAgents(v: MockVault, id: string, hidden: boolean) {
+    const others = (v.hiddenFromAgents ?? []).filter((marked) => marked !== id);
+    v.hiddenFromAgents = hidden ? [...others, id] : others;
+    edited(v);
   }
 
   /** Every Group outside the Recycle Bin, in tree order from the root Group, with its path from

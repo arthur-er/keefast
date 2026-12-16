@@ -5,12 +5,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, FolderOpen, LayoutGrid, LayoutList, Lock,
-  MousePointerClick, Plus, Settings, Settings2, SlidersHorizontal, Trash2,
+  EyeOff, MousePointerClick, Plus, Settings, Settings2, SlidersHorizontal, Trash2,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Color, GroupNode, Scope, VaultSummary } from "@/bindings";
-import { useEntries, useGroups, useWorkspace } from "@/api/queries";
+import { useAgentSettings, useEntries, useGroups, useWorkspace } from "@/api/queries";
 import {
   ColorDot, colorVar, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
   ContextMenuTrigger, GroupIcon, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, toast, Tooltip,
@@ -283,6 +283,7 @@ function GroupTree({ vault, group, depth }: { vault: number; group: GroupNode; d
 
 function GroupItem({ vault, group, depth }: { vault: number; group: GroupNode; depth: number }) {
   const { state, actions } = useShell();
+  const hiddenFromAgents = useAgentSettings(vault).data?.hiddenGroups.includes(group.id) ?? false;
   const renaming = state.renamingGroup === `${vault}:${group.id}`;
   if (renaming) {
     return (
@@ -305,6 +306,13 @@ function GroupItem({ vault, group, depth }: { vault: number; group: GroupNode; d
       </span>
     </Tooltip>
   ) : null;
+  const hiddenMark = hiddenFromAgents ? (
+    <Tooltip content="Hidden from Agents: no Agent or Gateway pairing reaches this Group or anything in it">
+      <span className="vb-bmark is-hidden" aria-label="Hidden from Agents">
+        <EyeOff />
+      </span>
+    </Tooltip>
+  ) : null;
   return (
     <GroupContextMenu vault={vault} group={group}>
       <div onDoubleClick={() => actions.renameGroup(`${vault}:${group.id}`)}>
@@ -314,7 +322,14 @@ function GroupItem({ vault, group, depth }: { vault: number; group: GroupNode; d
           label={group.name}
           count={group.totalEntries || ""}
           depth={depth}
-          extra={mark}
+          extra={
+            mark || hiddenMark ? (
+              <>
+                {mark}
+                {hiddenMark}
+              </>
+            ) : null
+          }
         />
       </div>
     </GroupContextMenu>

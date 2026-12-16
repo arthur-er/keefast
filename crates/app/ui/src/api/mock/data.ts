@@ -106,6 +106,8 @@ export interface MockVault {
   agentAllowedHosts?: Record<string, string[]>;
   /** The Entries marked "Agents may reveal", by id. */
   agentsMayReveal?: string[];
+  /** The Groups and Entries marked Hidden from Agents, by id. */
+  hiddenFromAgents?: string[];
 }
 
 export interface MockAgentDecision {
@@ -322,6 +324,8 @@ export function fakeVaults(): MockVault[] {
         { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "infra"], canCreate: false },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
+      // The production servers stay out of every pairing's reach, the Whole Vault's included.
+      hiddenFromAgents: ["servers"],
       recycleBin: "bin",
       recycleBinEnabled: true,
       browserGroup: null,

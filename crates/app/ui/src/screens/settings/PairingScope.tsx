@@ -2,13 +2,17 @@
 // subgroup of the Agent group, and any Groups of the Vault the user gives it, up to the Whole
 // Vault, the root Group. A Group inside one given, or inside its own subgroup, is in scope
 // already, so it shows ticked and can't be picked on its own. The own subgroup counts only while
-// it is in the Agent group. The Recycle Bin is never listed.
+// it is in the Agent group. The Recycle Bin is never listed. A Group Hidden from Agents, marked
+// or below one that is, is listed but never shown as reached: it shows unticked, says so, and
+// can't be picked, whatever the scope holds.
 
 import type { AgentSettingsView, GroupId, ScopeGroup } from "@/bindings";
 import { Check } from "@/kit";
 
+import { hiddenGroups } from "./hidden";
+
 /** How a Group stands in a scope being picked. */
-export type ScopeMark = "own" | "given" | "inside" | "out";
+export type ScopeMark = "own" | "given" | "inside" | "out" | "hidden";
 
 /** The root Group: the Whole Vault. */
 export function rootGroup(settings: AgentSettingsView): ScopeGroup | undefined {
@@ -51,14 +55,23 @@ function ownWhileInAgentGroup(settings: AgentSettingsView, own: GroupId | null):
 /** Each Group's mark for a pairing whose own subgroup is `own` and which was given `scope`. */
 export function scopeMarks(settings: AgentSettingsView, ownGroup: GroupId | null, scope: GroupId[]): Map<GroupId, ScopeMark> {
   const own = ownWhileInAgentGroup(settings, ownGroup);
+  const hidden = hiddenGroups(settings);
   const marks = new Map<GroupId, ScopeMark>();
   // The Groups above the one being looked at, by depth, and whether any of them is in scope.
   const covered: boolean[] = [];
   for (const group of settings.groups) {
     const above = covered.slice(0, group.depth).some(Boolean);
-    const mark: ScopeMark = group.id === own ? "own" : scope.includes(group.id) ? "given" : above ? "inside" : "out";
+    const mark: ScopeMark = hidden.has(group.id)
+      ? "hidden"
+      : group.id === own
+        ? "own"
+        : scope.includes(group.id)
+          ? "given"
+          : above
+            ? "inside"
+            : "out";
     marks.set(group.id, mark);
-    covered[group.depth] = mark !== "out";
+    covered[group.depth] = mark !== "out" && mark !== "hidden";
     covered.length = group.depth + 1;
   }
   return marks;
@@ -82,11 +95,14 @@ export function toggleGroup(settings: AgentSettingsView, scope: GroupId[], group
 }
 
 /** The Groups a pairing reaches, as its row says: its own subgroup's path first, then those it
- * was given, or the Whole Vault. */
+ * was given, or the Whole Vault. A Group Hidden from Agents isn't named: the pairing doesn't
+ * reach it. */
 export function scopeSummary(settings: AgentSettingsView, ownGroup: GroupId, scope: GroupId[]): string {
-  if (isWholeVault(settings, scope)) return "Reaches the Whole Vault";
+  const hidden = hiddenGroups(settings);
+  const root = rootGroup(settings);
+  if (isWholeVault(settings, scope) && !(root && hidden.has(root.id))) return "Reaches the Whole Vault";
   const own = ownWhileInAgentGroup(settings, ownGroup);
-  const path = (id: GroupId) => settings.groups.find((group) => group.id === id)?.path;
+  const path = (id: GroupId) => (hidden.has(id) ? undefined : settings.groups.find((group) => group.id === id)?.path);
   const paths = [...(own === null ? [] : [own]), ...scope.filter((id) => id !== own)].map(path).filter((p): p is string => p !== undefined);
   return paths.length > 0 ? `Reaches ${paths.join(", ")}` : "Reaches nothing";
 }
@@ -107,6 +123,7 @@ export function ScopePicker({
   const root = rootGroup(settings);
   const whole = isWholeVault(settings, scope);
   const marks = scopeMarks(settings, own, scope);
+  const hidden = hiddenGroups(settings);
   const groups = settings.groups.filter((group) => group.depth > 0);
   return (
     <div className="flex flex-col gap-2">
@@ -115,7 +132,9 @@ export function ScopePicker({
           <Check checked={whole} onCheckedChange={(on) => onChange(setWholeVault(settings, scope, on))}>
             Whole Vault
           </Check>
-          <div className="hint">Every Group and Entry, never the Recycle Bin.</div>
+          <div className="hint">
+            Every Group and Entry, never the Recycle Bin{hidden.size > 0 ? " or what is Hidden from Agents" : ""}.
+          </div>
         </div>
       )}
       {groups.length === 0 ? (
@@ -123,17 +142,19 @@ export function ScopePicker({
       ) : (
         <div className="scope-groups flex max-h-[220px] flex-col gap-2 overflow-y-auto" role="group" aria-label="Groups">
           {groups.map((group) => {
-            const mark = whole ? "inside" : (marks.get(group.id) ?? "out");
+            const marked = marks.get(group.id) ?? "out";
+            const mark = whole && marked !== "hidden" ? "inside" : marked;
             return (
               <div key={group.id} className="min-w-0" style={{ paddingLeft: (group.depth - 1) * 18 }}>
                 <Check
                   className="min-w-0"
-                  checked={mark !== "out"}
-                  disabled={mark === "own" || mark === "inside"}
+                  checked={mark !== "out" && mark !== "hidden"}
+                  disabled={mark === "own" || mark === "inside" || mark === "hidden"}
                   onCheckedChange={(on) => onChange(toggleGroup(settings, scope, group.id, on))}
                 >
                   <span className="truncate">{group.name}</span>
                   {mark === "own" && <span className="hint flex-none">· its own subgroup</span>}
+                  {mark === "hidden" && <span className="hint flex-none">· Hidden from Agents</span>}
                 </Check>
               </div>
             );

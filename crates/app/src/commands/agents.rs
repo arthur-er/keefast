@@ -94,6 +94,9 @@ pub struct AgentSettingsView {
     pub pairings: Vec<AgentPairingView>,
     /// The Gateway pairings, listed apart: without revoked ones, in the order they were made.
     pub gateways: Vec<AgentPairingView>,
+    /// The Groups marked Hidden from Agents. No pairing reaches them, the Groups below them or
+    /// their Entries, whatever its Pairing scope says.
+    pub hidden_groups: Vec<GroupId>,
 }
 
 /// A pairing just created, with its bearer token: the only time anyone sees it.
@@ -113,7 +116,23 @@ fn view(vault: &Vault) -> AgentSettingsView {
         groups: scope_groups(vault),
         pairings: of_kind(&settings, PairingKind::Agent),
         gateways: of_kind(&settings, PairingKind::Gateway),
+        hidden_groups: hidden_groups(vault, &settings),
     }
+}
+
+/// The Groups marked Hidden from Agents, in tree order from the root Group.
+fn hidden_groups(vault: &Vault, settings: &AgentSettings) -> Vec<GroupId> {
+    fn walk(settings: &AgentSettings, group: &Group, out: &mut Vec<GroupId>) {
+        if settings.group_marked_hidden(group.id()) {
+            out.push(group.id().into());
+        }
+        for child in group.groups() {
+            walk(settings, child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(settings, vault.root(), &mut out);
+    out
 }
 
 /// Every Group outside the Recycle Bin, in tree order from the root Group.
@@ -586,6 +605,28 @@ mod tests {
         assert_eq!(gateway.group, id_of("Agents/agentes"));
         assert_eq!(gateway.scope, [id_of("Agents/shared")]);
         assert!(gateway.can_create);
+    }
+
+    #[test]
+    fn the_groups_marked_hidden_from_agents_are_listed_and_a_cleared_one_is_not() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let root = workspace.vault(vault).unwrap().vault().root().id();
+        let private = workspace.create_group(vault, root, "Private").unwrap();
+        let mail = workspace.create_group(vault, private, "Mail").unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, private, true)
+            .unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, mail, true)
+            .unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, mail, false)
+            .unwrap();
+
+        let shown = view(workspace.readable_vault(vault).unwrap().vault());
+
+        let private: crate::dto::GroupId = private.into();
+        assert_eq!(shown.hidden_groups, [private]);
     }
 
     #[test]

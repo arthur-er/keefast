@@ -34,6 +34,7 @@ const settings: AgentSettingsView = {
   ],
   pairings: [claude],
   gateways: [agentes],
+  hiddenGroups: [],
 };
 
 afterEach(() => {

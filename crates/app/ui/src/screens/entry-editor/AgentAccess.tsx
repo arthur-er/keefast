@@ -5,7 +5,8 @@
 // `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, the
 // "Agents may reveal" mark, which lets `reveal_secret` hand a value to a model, asking each time.
 // All are kept in the Vault, not in the Entry, so each change applies at once and makes no Entry
-// history.
+// history. An Entry Hidden from Agents shows only that mark (HiddenFromAgents.tsx): while it is,
+// no pairing reaches it, so nothing else here applies.
 
 import { useState } from "react";
 import { Bot, Globe, Plus, X } from "lucide-react";
@@ -14,6 +15,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "@/api";
 import type { AgentDecisionView, AgentUseKind, EntryDetail, EntryAgentAccess } from "@/bindings";
 import { Badge, Button, Input, Select, Switch, toast } from "@/kit";
+
+import { HiddenFromAgentsRow, HiddenFromAgentsSection, isHiddenFromAgents, useEntryHiddenFromAgents } from "./HiddenFromAgents";
 
 export const entryAgentAccessKey = (entry: EntryDetail) => ["entryAgentAccess", entry.vault, entry.id] as const;
 
@@ -25,7 +28,9 @@ export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
     queryFn: () => api.getEntryAgentAccess(entry!.vault, entry!.id),
     enabled: entry !== null,
   });
+  const hidden = useEntryHiddenFromAgents(entry);
   if (!entry || !access.data) return null;
+  if (isHiddenFromAgents(hidden.data)) return <HiddenFromAgentsSection entry={entry} />;
   const { pairings, decisions, allowedHosts, agentsMayReveal } = access.data;
   if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) return null;
   return <AgentAccessSection entry={entry} access={access.data} />;
@@ -117,6 +122,7 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
         </div>
         <Switch label="Agents may reveal" checked={access.agentsMayReveal} onCheckedChange={(on) => void setMayReveal(on)} />
       </div>
+      <HiddenFromAgentsRow entry={entry} />
       <div className="ee-agent-note">
         Agents use this Entry with <code>keefast-agent run</code>, or ask keefast to send it in an HTTP request, only to the
         hosts above. Shells and interpreters, such as bash or python, are never remembered: they ask every time.

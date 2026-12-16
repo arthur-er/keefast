@@ -35,6 +35,7 @@
   .vb-tree .nav-item.is-selected svg.lucide { color: var(--fg-1); }
   .vb-bmark { display: inline-grid; place-items: center; color: var(--accent-fg); margin-left: -2px; }
   .vb-bmark svg.lucide { width: 12px !important; height: 12px !important; color: var(--accent-fg) !important; }
+  .vb-bmark.is-hidden svg.lucide { color: var(--fg-2) !important; }
   .vb-colors { display: flex; gap: 2px; padding: 2px 4px; }
   .vb-color { width: 26px; height: 26px; border-radius: var(--r-sm); display: grid; place-items: center; cursor: default; }
   .vb-color:hover { background: var(--bg-hover); }
