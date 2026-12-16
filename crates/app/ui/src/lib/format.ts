@@ -69,6 +69,39 @@ export function formatSize(bytes: number): string {
 }
 
 /** The parts of `text` around the first case-insensitive occurrence of `query`, to mark it. */
+/** The exact date and time, for a tooltip on a short date: "Oct 7, 2026, 14:32:05". */
+export function formatDateTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString("en", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+/** Text split into runs of plain text and the `http://` and `https://` addresses in it, which
+ * stop at whitespace, quotes and angle brackets, and leave out punctuation that ends a sentence
+ * after them. Any other scheme stays text. */
+export function linkRuns(text: string): { text: string; link: boolean }[] {
+  const runs: { text: string; link: boolean }[] = [];
+  const pattern = /https?:\/\/[^\s<>"'`]+/gi;
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    let url = match[0];
+    // "(see https://a.example/x)." ends with ")." that the address hasn't, unless it opened one.
+    while (/[.,;:!?)\]}]$/.test(url) && !(url.endsWith(")") && url.split("(").length > url.split(")").length - 1)) url = url.slice(0, -1);
+    if (!/^https?:\/\/./i.test(url)) continue;
+    if (match.index > at) runs.push({ text: text.slice(at, match.index), link: false });
+    runs.push({ text: url, link: true });
+    at = match.index + url.length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), link: false });
+  return runs;
+}
+
 export function highlight(text: string, query: string): { before: string; match: string; after: string } | null {
   const needle = query.trim().toLowerCase();
   if (!needle) return null;

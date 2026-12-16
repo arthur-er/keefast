@@ -1,20 +1,25 @@
 // Vault browser C's inspector: the Entry's hero, the username / password / TOTP tiles, and its
 // Overview, Fields, Files, History and Access tabs.
+//
+// A revealed password shows whole across the tiles, coloured as the password generator colours
+// one, and in Large Type on request. Links in the notes and the other URLs open through the
+// backend, which opens only `http:` and `https:` addresses; the notes are rendered as text, their
+// links as buttons, never as HTML. Every copy goes through keefast's clipboard.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  ArchiveRestore, ArrowUpRight, Copy, Ellipsis, Eye, EyeOff, FileKey, FileText, Folder, Globe, KeyRound, Pencil, Plus,
-  Settings2, Timer, Trash2, User,
+  ArchiveRestore, ArrowUpRight, Copy, Ellipsis, Eye, EyeOff, FileKey, FileText, Folder, Globe, KeyRound, Maximize2, Pencil, Plus,
+  Settings2, Timer, Trash2, User, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { CopyTarget, EntryDetail as Entry, TotpCodeView } from "@/bindings";
+import type { CopyTarget, EntryDetail as Entry, EntryLink, TotpCodeView } from "@/bindings";
 import { useGroups, useTotpCode } from "@/api/queries";
 import {
   Badge, Button, colorVar, GroupIcon, Kbd, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, StrengthMeter, Tabs,
   TabsContent, TabsList, TabsTrigger, toast,
 } from "@/kit";
-import { describeExpiry, formatDate, formatSize, hostOf } from "@/lib/format";
+import { describeExpiry, formatDate, formatDateTime, formatSize, hostOf, linkRuns } from "@/lib/format";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { HistoryTab } from "@/screens/entry-history/HistoryTab";
@@ -28,11 +33,13 @@ import { useKeysActive } from "@/shell/hooks";
 import { COLOR_NAMES, findGroup } from "@/shell/Sidebar";
 import { useShell } from "@/shell/state";
 import { useTagColor } from "@/shell/tagColors";
+import { showView } from "@/shell/view";
 
 import { copyField, deleteEntry, openUrl, restoreEntries } from "./actions";
 import { EntryAvatar } from "./EntryList";
 import { DROPDOWN_MENU, EntryManageItems } from "./EntryMenuItems";
 import { type CopyHandler, FieldRow, selectsTextIn } from "./FieldRow";
+import { ColouredPassword, LargeType } from "./LargeType";
 
 const MASK = "••••••••••••";
 /** How long a copied field shows "Copied". */
@@ -46,6 +53,8 @@ export function EntryDetail({ entry }: { entry: Entry }) {
   const keysActive = useKeysActive();
   const [tab, setTab] = useState<Tab>("overview");
   const [password, setPassword] = useState<string | null>(null);
+  // The password shown in Large Type, while it is.
+  const [large, setLarge] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [totpSetup, setTotpSetup] = useState(false);
   const flash = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -71,6 +80,13 @@ export function EntryDetail({ entry }: { entry: Entry }) {
   const togglePassword = async () => {
     try {
       setPassword(password === null ? await api.revealPassword(entry.vault, entry.id) : null);
+    } catch (error) {
+      toast(errorMessage(error), { icon: "error" });
+    }
+  };
+  const showLargeType = async () => {
+    try {
+      setLarge(await api.revealPassword(entry.vault, entry.id));
     } catch (error) {
       toast(errorMessage(error), { icon: "error" });
     }
@@ -112,6 +128,19 @@ export function EntryDetail({ entry }: { entry: Entry }) {
     },
     keysActive,
   );
+  useAppCommand(
+    {
+      id: "revealPassword",
+      title: password === null ? "Show password" : "Hide password",
+      section: "Entry",
+      icon: password === null ? Eye : EyeOff,
+      shortcut: SHORTCUTS.revealPassword,
+      enabled: entry.hasPassword,
+      run: () => void togglePassword(),
+    },
+    keysActive,
+  );
+  useAppCommand({ id: "largeType", title: "Show password in Large Type", section: "Entry", icon: Maximize2, enabled: entry.hasPassword, run: () => void showLargeType() }, keysActive);
   useShowHistoryCommand(actions, keysActive);
   useAppCommand({ id: "openUrl", title: "Open URL", section: "Entry", icon: Globe, enabled: !!entry.url, run: () => openUrl(entry.vault, entry.id) }, keysActive);
 
@@ -145,7 +174,7 @@ export function EntryDetail({ entry }: { entry: Entry }) {
                 <ArchiveRestore /> Restore
               </Button>
             )}
-            <Button variant="secondary" size="sm" shortcut="E" onClick={actions.editEntry}>
+            <Button variant="secondary" size="sm" shortcut="edit" onClick={actions.editEntry}>
               <Pencil /> Edit
             </Button>
             <EntryMenu entry={entry} onDelete={() => void deleteEntry(entry.vault, entry.id, actions)} onEdit={actions.editEntry} onHistory={() => openHistory(actions)} />
@@ -154,7 +183,7 @@ export function EntryDetail({ entry }: { entry: Entry }) {
             <QuickTile
               label="Username"
               icon={<User className="ico-sm" />}
-              shortcut="Ctrl B"
+              shortcut="copyUsername"
               copied={copied === "username"}
               onCopy={entry.username ? () => void copy({ kind: "username" }, "Username", "username") : undefined}
             >
@@ -163,20 +192,26 @@ export function EntryDetail({ entry }: { entry: Entry }) {
             <QuickTile
               label="Password"
               icon={<KeyRound className="ico-sm" />}
-              shortcut="Ctrl C"
+              shortcut="copyPassword"
               copied={copied === "password"}
               onCopy={entry.hasPassword ? () => void copy({ kind: "password" }, "Password", "password") : undefined}
+              wide={password !== null}
               extra={
                 entry.hasPassword && (
-                  <button
-                    type="button"
-                    className="btn ghost sm icon eye"
-                    aria-label={password === null ? "Show password" : "Hide password"}
-                    title={password === null ? "Show" : "Hide"}
-                    onClick={() => void togglePassword()}
-                  >
-                    {password === null ? <Eye /> : <EyeOff />}
-                  </button>
+                  <span className="eye vb-pw-acts">
+                    <button type="button" className="btn ghost sm icon" aria-label="Show in Large Type" title="Large Type" onClick={() => void showLargeType()}>
+                      <Maximize2 />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost sm icon"
+                      aria-label={password === null ? "Show password" : "Hide password"}
+                      title={password === null ? "Show" : "Hide"}
+                      onClick={() => void togglePassword()}
+                    >
+                      {password === null ? <Eye /> : <EyeOff />}
+                    </button>
+                  </span>
                 )
               }
             >
@@ -185,18 +220,20 @@ export function EntryDetail({ entry }: { entry: Entry }) {
               ) : password === null ? (
                 <span className="vb-pw masked">{MASK}</span>
               ) : (
-                <span className="mono truncate pr-7 selectable">{password}</span>
+                <span className="vb-pw-shown selectable" aria-label="Password">
+                  <ColouredPassword password={password} />
+                </span>
               )}
             </QuickTile>
             {entry.totp?.status === "ready" ? (
               <QuickTile
                 label="TOTP"
                 icon={<Timer className="ico-sm" />}
-                shortcut="Ctrl T"
+                shortcut="copyTotp"
                 copied={copied === "totp"}
                 onCopy={() => void copy({ kind: "totp" }, "TOTP code", "totp")}
                 open={totpSetup}
-                aside={totp.data && <NextTotpCode code={totp.data.next} />}
+                aside={totp.data && <NextTotpCode code={totp.data.next} copied={copied === "nextTotp"} onCopy={() => void copy({ kind: "nextTotp" }, "Next TOTP code", "nextTotp")} />}
                 extra={
                   <button
                     type="button"
@@ -236,6 +273,7 @@ export function EntryDetail({ entry }: { entry: Entry }) {
               </button>
             )}
           </div>
+          {large !== null && <LargeType title={entry.title} password={large} vault={entry.vault} onClose={() => setLarge(null)} />}
           {totpSetup && (
             <TotpSetupPanel
               title={entry.totp ? "TOTP settings" : "Set up TOTP"}
@@ -305,7 +343,7 @@ function EntryMenu({ entry, onDelete, onEdit, onHistory }: { entry: Entry; onDel
           Copy URL
         </MenuItem>
         <MenuSeparator />
-        <MenuItem icon={<Trash2 />} shortcut="Delete" danger onSelect={onDelete}>
+        <MenuItem icon={<Trash2 />} shortcut="deleteEntry" danger onSelect={onDelete}>
           {entry.deletesForGood ? "Delete for good…" : "Delete"}
         </MenuItem>
       </MenuContent>
@@ -324,10 +362,12 @@ export function QuickTile({
   extra,
   aside,
   open,
+  wide,
   children,
 }: {
   label: string;
   icon: ReactNode;
+  /** The keys that copy it, or the name of their shortcut ("copyPassword"). */
   shortcut: string;
   copied: boolean;
   onCopy?: () => void;
@@ -336,6 +376,8 @@ export function QuickTile({
   aside?: ReactNode;
   /** Its setup is expanded under the tiles. */
   open?: boolean;
+  /** Across the whole row, its value wrapping: a revealed password, shown whole. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   // A div with a button role: the eye inside is a button of its own.
@@ -345,7 +387,7 @@ export function QuickTile({
       tabIndex={onCopy ? 0 : -1}
       aria-label={`Copy ${label.toLowerCase()}`}
       aria-disabled={!onCopy}
-      className={cn("C-qt", copied && "is-copied", open && "is-open")}
+      className={cn("C-qt", copied && "is-copied", open && "is-open", wide && "is-wide")}
       onClick={(event) => {
         if ((event.target as Element).closest(".eye")) return;
         if (selectsTextIn(event.currentTarget)) return;
@@ -388,18 +430,55 @@ function TotpCode({ code, remaining, period }: { code: string; remaining: number
 }
 
 /** The code after the one shown (TOTP B's "Next 771 204"), on the tile's label line: beside the
- * countdown it would crowd the tile's settings button. */
-function NextTotpCode({ code }: Pick<TotpCodeView, "code">) {
+ * countdown it would crowd the tile's settings button. A click copies it, about to be valid. */
+function NextTotpCode({ code, copied, onCopy }: Pick<TotpCodeView, "code"> & { copied: boolean; onCopy: () => void }) {
   return (
-    <span className="vb-totp-next" title="The code after this one">
-      Next <span className="mono">{splitCode(code).join(" ")}</span>
-    </span>
+    <button
+      type="button"
+      className={cn("vb-totp-next", copied && "is-copied")}
+      title="Copy the code after this one"
+      aria-label="Copy the next TOTP code"
+      onClick={(event) => {
+        event.stopPropagation();
+        onCopy();
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      {copied ? "Copied" : <><span className="lbl">Next </span><span className="mono">{splitCode(code).join(" ")}</span></>}
+    </button>
+  );
+}
+
+/** Notes as text, with their `http:` and `https:` addresses as buttons that open them. */
+function Notes({ text, onOpen }: { text: string; onOpen: (url: string) => void }) {
+  return (
+    <>
+      {linkRuns(text).map((run, index) =>
+        run.link ? (
+          <button key={index} type="button" className="vb-note-link" title={`Open ${run.text}`} onClick={() => onOpen(run.text)}>
+            {run.text}
+          </button>
+        ) : (
+          <span key={index}>{run.text}</span>
+        ),
+      )}
+    </>
   );
 }
 
 function Overview({ entry, copied, onCopy }: { entry: Entry; copied: string | null; onCopy: CopyHandler }) {
+  const { actions } = useShell();
   const expiry = describeExpiry(entry.expires, entry.expired);
   const colorOf = useTagColor();
+  const open = (link: EntryLink) => openUrl(entry.vault, entry.id, link);
+  const here = { vault: entry.vault, entry: entry.id };
+  const removeTag = async (tag: string) => {
+    try {
+      await api.removeTag(entry.vault, entry.id, tag);
+    } catch (error) {
+      toast(errorMessage(error), { icon: "error" });
+    }
+  };
   return (
     <>
       {entry.facets.map((facet) => (
@@ -417,29 +496,70 @@ function Overview({ entry, copied, onCopy }: { entry: Entry; copied: string | nu
           )}
         </FieldRow>
         {entry.additionalUrls.map((url, index) => (
-          <FieldRow key={index} label="Also for">
-            <span className="val truncate selectable">{url}</span>
+          <FieldRow
+            key={index}
+            label="Also for"
+            copied={copied === `url:${index}`}
+            onCopy={() => void onCopy({ kind: "additionalUrl", index }, "URL", `url:${index}`)}
+          >
+            <button type="button" className="vb-link truncate" title={`Open ${url}`} onClick={() => open({ kind: "additionalUrl", index })}>
+              <span className="truncate">{url}</span>
+              <ArrowUpRight />
+            </button>
           </FieldRow>
         ))}
       </div>
       <div className="vb-sect">
-        <div className="vb-sect-head">Notes</div>
-        {entry.notes ? <div className="vb-notes">{entry.notes}</div> : <div className="vb-notes empty">No notes.</div>}
+        <div className="vb-sect-head">
+          Notes
+          {entry.notes && (
+            <button
+              type="button"
+              className={cn("btn ghost sm vb-sect-act", copied === "notes" && "is-copied")}
+              aria-label="Copy notes"
+              onClick={() => void onCopy({ kind: "notes" }, "Notes", "notes")}
+            >
+              <Copy /> {copied === "notes" ? "Copied" : "Copy"}
+            </button>
+          )}
+        </div>
+        {entry.notes ? (
+          <div className="vb-notes">
+            <Notes text={entry.notes} onOpen={(url) => open({ kind: "inNotes", url })} />
+          </div>
+        ) : (
+          <div className="vb-notes empty">No notes.</div>
+        )}
       </div>
       <div className="vb-sect">
         <div className="vb-sect-head">Details</div>
         <div className="vb-fields px-3.5 py-1">
           <Prop label="Group">
-            <span className="vb-chip">
+            <button
+              type="button"
+              className="vb-chip is-action"
+              title="Show this Group's Entries"
+              onClick={() => actions.leave(() => showView({ scope: { kind: "group", vault: entry.vault, group: entry.group }, entry: here }))}
+            >
               <EntryGroupIcon entry={entry} />
               {entry.groupPath.length > 1 ? entry.groupPath[entry.groupPath.length - 1] : entry.vaultName}
-            </span>
+            </button>
           </Prop>
           <Prop label="Tags">
             {entry.tags.map((tag) => (
-              <span key={tag} className="tag">
-                <span className="dot" style={{ background: colorVar(colorOf(entry.vault, tag)) }} />
-                {tag}
+              <span key={tag} className="tag vb-tag-chip">
+                <button
+                  type="button"
+                  className="vb-tag-go"
+                  title={`Show the Entries tagged ${tag}`}
+                  onClick={() => actions.leave(() => showView({ scope: { kind: "tag", tag }, entry: here }))}
+                >
+                  <span className="dot" style={{ background: colorVar(colorOf(entry.vault, tag)) }} />
+                  {tag}
+                </button>
+                <button type="button" className="vb-tag-x" aria-label={`Remove tag ${tag}`} title="Remove tag" onClick={() => void removeTag(tag)}>
+                  <X />
+                </button>
               </span>
             ))}
             <AddTag entry={entry} />
@@ -473,8 +593,8 @@ function Overview({ entry, copied, onCopy }: { entry: Entry; copied: string | nu
           <Prop label="Strength">
             {entry.strength ? <StrengthMeter strength={entry.strength} className="vb-strength" /> : <span className="subtle">No password</span>}
           </Prop>
-          <Prop label="Modified">{entry.modified !== null ? formatDate(entry.modified) : <span className="subtle">Unknown</span>}</Prop>
-          <Prop label="Created">{entry.created !== null ? formatDate(entry.created) : <span className="subtle">Unknown</span>}</Prop>
+          <Prop label="Modified">{entry.modified !== null ? <time title={formatDateTime(entry.modified)}>{formatDate(entry.modified)}</time> : <span className="subtle">Unknown</span>}</Prop>
+          <Prop label="Created">{entry.created !== null ? <time title={formatDateTime(entry.created)}>{formatDate(entry.created)}</time> : <span className="subtle">Unknown</span>}</Prop>
         </div>
       </div>
     </>

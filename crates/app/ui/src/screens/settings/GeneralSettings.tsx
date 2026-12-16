@@ -584,6 +584,7 @@ const KEYS: readonly [string, readonly KeyRow[]][] = [
     ["Copy username", "copyUsername"],
     ["Copy password", "copyPassword"],
     ["Copy TOTP code", "copyTotp"],
+    ["Show or hide the password", "revealPassword"],
     ["Entry history", "history"],
     ["Generate a password", "generatePassword"],
     ["Delete Entry", "deleteEntry"],
