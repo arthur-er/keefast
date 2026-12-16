@@ -111,9 +111,26 @@ pub fn label(number: &str) -> Option<String> {
     Some(format!("{} •••• {last}", brand_of(&n).name()))
 }
 
-/// A typed expiry as `MM/YY`, the slash added as the user types.
+/// A typed or pasted expiry as `MM/YY`, the slash added as the user types. Pasting a four-digit
+/// year (`08/2031`, `8/2031`, `082031`, `2031-08`) keeps the year's last two digits.
 pub fn format_expiry(text: &str) -> String {
-    let n: String = digits(text).chars().take(4).collect();
+    let parts: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if let [first, second] = parts.as_slice() {
+        if (1..=2).contains(&first.len()) && second.len() == 4 {
+            return format!("{first:0>2}/{}", &second[2..]);
+        }
+        if first.len() == 4 && (1..=2).contains(&second.len()) {
+            return format!("{second:0>2}/{}", &first[2..]);
+        }
+    }
+    let all = digits(text);
+    if all.len() == 6 {
+        return format!("{}/{}", &all[..2], &all[4..]);
+    }
+    let n: String = all.chars().take(4).collect();
     match n.len() {
         1 if n.as_bytes()[0] > b'1' => format!("0{n}/"),
         3 | 4 => format!("{}/{}", &n[..2], &n[2..]),
@@ -245,6 +262,20 @@ mod tests {
         assert!(is_month_year("08/31"));
         assert!(!is_month_year("13/31"));
         assert!(!is_month_year("8/31"));
+    }
+
+    #[test]
+    fn pasted_four_digit_year_expiries_keep_the_last_two_digits_of_the_year() {
+        assert_eq!(format_expiry("08/2031"), "08/31");
+        assert_eq!(format_expiry("8/2031"), "08/31");
+        assert_eq!(format_expiry("08-2031"), "08/31");
+        assert_eq!(format_expiry("08 2031"), "08/31");
+        assert_eq!(format_expiry("082031"), "08/31");
+        assert_eq!(format_expiry("2031-08"), "08/31");
+        assert_eq!(format_expiry("2031/8"), "08/31");
+        // Typing an extra digit after MM/YY still stops at four digits, and MM/20 stays MM/20.
+        assert_eq!(format_expiry("08/319"), "08/31");
+        assert_eq!(format_expiry("08/20"), "08/20");
     }
 
     const TODAY: Option<(u16, u8)> = Some((2026, 10));

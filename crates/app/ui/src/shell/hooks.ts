@@ -8,15 +8,17 @@ import { useWorkspace } from "@/api/queries";
 import { useShell } from "./state";
 import { useView } from "./view";
 
-/** Whether a dialog the backend asked for is up: a browser request, an Agent host's prompt, or a
- * lock waiting. */
+/** Whether a dialog the backend asked for is up: a browser request, an Agent host's prompt or
+ * OAuth consent, or a lock or quit waiting on unsaved changes. The screens' keys wait under it. */
 export function hasPendingRequest(snapshot: WorkspaceSnapshot | undefined): boolean {
   return !!(
+    snapshot?.pendingQuit ||
     snapshot?.pendingLock ||
     snapshot?.pendingPairing ||
     snapshot?.pendingAccess ||
     snapshot?.pendingLogin ||
-    snapshot?.pendingAgentPrompt
+    snapshot?.pendingAgentPrompt ||
+    snapshot?.pendingAgentConsent
   );
 }
 

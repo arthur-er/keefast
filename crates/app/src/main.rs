@@ -18,6 +18,7 @@ mod events;
 mod icon_protocol;
 mod in_app_agents;
 mod merge_notice;
+mod quitting;
 mod shortcuts;
 mod tray;
 mod updates;

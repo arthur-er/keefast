@@ -31,7 +31,7 @@ import { useTagColor } from "@/shell/tagColors";
 
 import { copyField, deleteEntry, openUrl } from "./actions";
 import { EntryAvatar } from "./EntryList";
-import { type CopyHandler, FieldRow } from "./FieldRow";
+import { type CopyHandler, FieldRow, selectsTextIn } from "./FieldRow";
 
 const MASK = "••••••••••••";
 /** How long a copied field shows "Copied". */
@@ -305,7 +305,9 @@ function EntryMenu({ entry, onDelete }: { entry: Entry; onDelete: () => void }) 
   );
 }
 
-function QuickTile({
+/** Username, Password or TOTP above the tabs: a click copies it, unless it ends a drag that
+ * selected some of the value. */
+export function QuickTile({
   label,
   icon,
   shortcut,
@@ -338,6 +340,7 @@ function QuickTile({
       className={cn("C-qt", copied && "is-copied", open && "is-open")}
       onClick={(event) => {
         if ((event.target as Element).closest(".eye")) return;
+        if (selectsTextIn(event.currentTarget)) return;
         onCopy?.();
       }}
       onKeyDown={(event) => {
