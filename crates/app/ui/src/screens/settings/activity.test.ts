@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentActivityRecord } from "@/bindings";
 
-import { claimText, describeActivity, filterActivity, NO_FILTER, pairingsIn } from "./activity";
+import { claimText, describeActivity, filterActivity, NO_FILTER, pairingsIn, ruleText } from "./activity";
 
 function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
   return {
@@ -18,6 +18,7 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     field: null,
     outcome: "allowed",
     reason: null,
+    decidedBy: null,
     claimedFor: null,
     ...overrides,
   };
@@ -64,6 +65,15 @@ describe("the Activity view", () => {
     expect(filterActivity(ALL, { ...NO_FILTER, entry: "git" })).toEqual([RUN, HTTP]);
     expect(filterActivity(ALL, { ...NO_FILTER, outcome: "denied" })).toEqual([REVEAL]);
     expect(filterActivity(ALL, { pairing: "claude", entry: "wallet", outcome: "allowed" })).toEqual([]);
+  });
+
+  it("says a use was allowed by a Standing approval, or by another rule no prompt answered", () => {
+    expect(ruleText(record({ decidedBy: "standingApproval" }))).toBe("by Standing approval");
+    expect(ruleText(record({ decidedBy: "agentAccessDecision" }))).toBe("by a remembered Agent access decision");
+    expect(ruleText(record({ decidedBy: "defaultAgentPolicy", outcome: "denied" }))).toBe("by the Default agent policy");
+    // A prompt's answer is told by the record's reason; a list has no rule.
+    expect(ruleText(record({ decidedBy: "prompt", reason: "allowed once at a prompt" }))).toBeNull();
+    expect(ruleText(record({ action: "list", entryTitle: null, program: null }))).toBeNull();
   });
 
   it("offers each pairing the records name once", () => {

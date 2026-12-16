@@ -1,6 +1,6 @@
 // What the Activity view shows of a Headless host's audit log (ADR 0012 "Audit"): each record
-// as a sentence, with whom a Gateway said it was for (ADR 0015), and the filters by pairing,
-// Entry and outcome.
+// as a sentence, the rule that decided it, such as a Standing approval (ADR 0016), with whom a
+// Gateway said it was for (ADR 0015), and the filters by pairing, Entry and outcome.
 
 import type { AgentActivityRecord } from "@/bindings";
 
@@ -55,6 +55,21 @@ export function describeActivity(record: AgentActivityRecord): string {
       return `Change the login ${entry}`;
     case "other":
       return record.entryTitle ? `Something with ${entry}` : "Something keefast doesn't know";
+  }
+}
+
+/** The rule that allowed or denied a use, when it wasn't an answer at a prompt, which the
+ * record's reason says: null for those, and for what no rule decides, such as a list. */
+export function ruleText(record: AgentActivityRecord): string | null {
+  switch (record.decidedBy) {
+    case "standingApproval":
+      return "by Standing approval";
+    case "agentAccessDecision":
+      return "by a remembered Agent access decision";
+    case "defaultAgentPolicy":
+      return "by the Default agent policy";
+    default:
+      return null;
   }
 }
 

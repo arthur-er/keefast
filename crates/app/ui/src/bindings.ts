@@ -422,6 +422,18 @@ export const commands = {
 	setEntryAllowedHosts: (vault: VaultId, entry: EntryId, hosts: string[]) => typedError<string[], ApiError>(__TAURI_INVOKE("set_entry_allowed_hosts", { vault, entry, hosts })),
 	/**  Marks the Entry "Agents may reveal", or takes the mark off. Each reveal still asks. */
 	setEntryAgentsMayReveal: (vault: VaultId, entry: EntryId, mayReveal: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_agents_may_reveal", { vault, entry, mayReveal })),
+	getStandingApprovals: (vault: VaultId, pairing: string) => typedError<StandingApprovalView[], ApiError>(__TAURI_INVOKE("get_standing_approvals", { vault, pairing })),
+	/**
+	 *  Gives the Agent pairing a Standing approval on `group`, or changes the one it has there:
+	 *  until `ends_at` (seconds since 1970 UTC) or until removed, and covering shells and
+	 *  interpreters if `shells`. The Group must be one the pairing reaches.
+	 */
+	setStandingApproval: (vault: VaultId, pairing: string, group: GroupId, endsAt: number | null, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_standing_approval", { vault, pairing, group, endsAt, shells })),
+	/**
+	 *  Removes the Agent pairing's Standing approval on `group`: from its next request on, it asks
+	 *  about those Entries again.
+	 */
+	removeStandingApproval: (vault: VaultId, pairing: string, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("remove_standing_approval", { vault, pairing, group })),
 	getAgentHosts: () => typedError<AgentHostView[], ApiError>(__TAURI_INVOKE("get_agent_hosts")),
 	/**
 	 *  Becomes an Approver for the Agent host at `url`, with the token `keefast-agent pairing
@@ -564,9 +576,29 @@ export type AgentActivityRecord = {
 	outcome: AgentActivityOutcome,
 	/**  What decided it, such as "allowed once at a prompt", when the host says. */
 	reason: string | null,
+	/**  The rule that decided a use, when the host names one: none for a list or a write. */
+	decidedBy: AgentActivityRule | null,
 	/**  Whom a Gateway said it was for, unverified. */
 	claimedFor: AgentActivityClaim | null,
 };
+
+/**
+ *  The rule that allowed or denied a use (ADR 0016 "One order decides"), as the Activity view
+ *  names it beside the outcome.
+ */
+export type AgentActivityRule = 
+/**  An Agent access decision remembered for the Entry and the program or host. */
+"agentAccessDecision" | 
+/**  A Gateway pairing's Groups. */
+"gatewayGroups" | 
+/**  A Standing approval on the Entry's Group or one above it. */
+"standingApproval" | 
+/**  The Default agent policy. */
+"defaultAgentPolicy" | 
+/**  The user's answer at a prompt, or the lack of one. */
+"prompt" | 
+/**  One a later host logs and this keefast doesn't know. */
+"other";
 
 /**
  *  A remembered Agent access decision: an Agent pairing using an Entry with a program, or at
@@ -1656,6 +1688,28 @@ export type SmartListCounts = {
  *  Entries without the value come last.
  */
 export type SortOrder = "title" | "username" | "url" | "created" | "modified";
+
+/**  A Standing approval of one Agent pairing. */
+export type StandingApprovalView = {
+	/**  The Group it is on. */
+	group: GroupId,
+	/**
+	 *  That Group's path from the root Group: empty for the root Group, the Whole Vault, and
+	 *  `None` once the Vault no longer has it.
+	 */
+	path: string | null,
+	/**
+	 *  Whether the pairing still reaches the Group. Out of its Pairing scope, moved or in the
+	 *  Recycle Bin, it allows nothing until the Group is back in reach.
+	 */
+	inScope: boolean,
+	/**  When it stops allowing, in seconds since 1970 UTC; `None` until it is removed. */
+	endsAt: number | null,
+	/**  Whether it has stopped allowing, by the Vault's clock now. */
+	ended: boolean,
+	/**  Whether it also covers shells and interpreters. */
+	shells: boolean,
+};
 
 export type StrengthScoreChoice = "weak" | "fair" | "good" | "strong";
 
