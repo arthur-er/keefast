@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -129,5 +129,36 @@ describe("New Vault", () => {
     fireEvent.keyDown(input, { key: "A", modifierCapsLock: true });
 
     expect(screen.getByText("Caps Lock is on")).toBeTruthy();
+  });
+
+  it("says how strong the master password is as it is typed", async () => {
+    wrap(<NewVault onDone={() => {}} onCancel={() => {}} />);
+    expect(screen.queryByRole("img", { name: /^Strength/ })).toBeNull();
+
+    fireEvent.change(await screen.findByLabelText("Master password"), { target: { value: "correct horse battery staple" } });
+
+    expect(await screen.findByRole("img", { name: /^Strength: \w+, \d+ bits/ })).toBeTruthy();
+  });
+
+  it("fills both master password fields with a generated one, shown", async () => {
+    wrap(<NewVault onDone={() => {}} onCancel={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Generate/ }));
+
+    const use = await screen.findByRole("button", { name: /Use password/ });
+    await waitFor(() => expect(use.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(use);
+
+    const password = screen.getByLabelText<HTMLInputElement>("Master password");
+    await waitFor(() => expect(password.value).not.toBe(""));
+    expect(screen.getByLabelText<HTMLInputElement>("Repeat the master password").value).toBe(password.value);
+    expect(password.type).toBe("text");
+  });
+
+  it("says how long unlocking takes with the encryption chosen", async () => {
+    wrap(<NewVault onDone={() => {}} onCancel={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Customize/ }));
+
+    expect((await screen.findByText("Unlocking takes about")).closest(".kc-est")).not.toBeNull();
   });
 });

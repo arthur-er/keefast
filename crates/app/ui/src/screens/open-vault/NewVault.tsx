@@ -1,18 +1,21 @@
 // Open a Vault B's New Vault state: where the Vault file goes and its name, the master key (a
-// master password typed twice, a Key file, or both), and the encryption, collapsed to a summary
-// with keefast's defaults. keefast never writes a new Vault over an existing file.
+// master password typed twice, or generated, with its strength; a Key file; or both), and the
+// encryption, collapsed to a summary with keefast's defaults and how long unlocking takes with
+// it. keefast never writes a new Vault over an existing file.
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, LoaderCircle, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, LoaderCircle, Sparkles, WandSparkles, X } from "lucide-react";
 
 import { api, ApiError, errorMessage } from "@/api";
-import type { EncryptionSettings } from "@/bindings";
-import { Badge, Button, CapsLockHint, Kbd, useRevealed } from "@/kit";
+import type { EncryptionSettings, StrengthView } from "@/bindings";
+import { Badge, Button, CapsLockHint, Kbd, StrengthMeter, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { GeneratorPopover, GeneratorTrigger } from "@/screens/password-generator/GeneratorPopover";
 import { EncryptionFields } from "@/screens/vault-key/EncryptionFields";
 import { checkEncryption, type EncryptionField, encryptionForm, type EncryptionForm, formSummary } from "@/screens/vault-key/encryption";
 import { checkKey, fileName, matchState } from "@/screens/vault-key/masterKey";
+import { UnlockEstimate } from "@/screens/vault-key/UnlockEstimate";
 import { useKeyFile } from "@/screens/vault-key/useKeyFile";
 
 /** What's wrong, and where to show it: by a field, or under the form. */
@@ -27,6 +30,8 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [shown, setShown] = useRevealed();
+  const [generatorOpen, setGeneratorOpen] = useState(false);
+  const strength = useStrength(password);
   const keyFile = useKeyFile();
   const [defaults, setDefaults] = useState<EncryptionSettings>(FALLBACK);
   const [encryption, setEncryption] = useState<EncryptionForm>(() => encryptionForm(FALLBACK));
@@ -82,6 +87,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
 
   const match = matchState(password, confirm);
   const summary = formSummary(encryption, defaults);
+  const checkedEncryption = checkEncryption(encryption, defaults);
   const fieldError = (at: Problem["at"]) =>
     problem?.at === at && (
       <div className="error-msg" role="alert">
@@ -163,33 +169,51 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
           <div className="b-nv-ctl">
             <div className="field">
               <label htmlFor="nv-password">Master password</label>
-              <div className="pw">
-                <div className={cn("input pr-1", problem?.at === "password" && "invalid")}>
-                  <input
-                    id="nv-password"
-                    type={shown ? "text" : "password"}
-                    className={cn(shown && "revealed")}
-                    value={password}
-                    placeholder="Type your master password"
-                    spellCheck={false}
-                    autoComplete="new-password"
-                    disabled={busy}
-                    onChange={(event) => {
-                      setPassword(event.target.value);
-                      if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn ghost icon sm eye"
-                    aria-label={shown ? "Hide the master password" : "Show the master password"}
-                    title={shown ? "Hide password" : "Show password"}
-                    onClick={() => setShown(!shown)}
-                  >
-                    {shown ? <EyeOff /> : <Eye />}
-                  </button>
+              <GeneratorPopover
+                open={generatorOpen}
+                onOpenChange={setGeneratorOpen}
+                onUse={(generated) => {
+                  // Both fields, shown, so the user can see what to keep.
+                  setPassword(generated);
+                  setConfirm(generated);
+                  setShown(true);
+                  if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
+                }}
+              >
+                <div className="pw">
+                  <div className={cn("input pr-1", problem?.at === "password" && "invalid")}>
+                    <input
+                      id="nv-password"
+                      type={shown ? "text" : "password"}
+                      className={cn(shown && "revealed")}
+                      value={password}
+                      placeholder="Type your master password"
+                      spellCheck={false}
+                      autoComplete="new-password"
+                      disabled={busy}
+                      onChange={(event) => {
+                        setPassword(event.target.value);
+                        if (problem?.at === "password" || problem?.at === "confirm") setProblem(null);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn ghost icon sm eye"
+                      aria-label={shown ? "Hide the master password" : "Show the master password"}
+                      title={shown ? "Hide password" : "Show password"}
+                      onClick={() => setShown(!shown)}
+                    >
+                      {shown ? <EyeOff /> : <Eye />}
+                    </button>
+                  </div>
+                  <GeneratorTrigger asChild>
+                    <Button variant="secondary" size="sm" aria-expanded={generatorOpen} disabled={busy} title="Generate a master password">
+                      <WandSparkles /> Generate
+                    </Button>
+                  </GeneratorTrigger>
                 </div>
-              </div>
+              </GeneratorPopover>
+              {password && <StrengthMeter strength={strength} className="nv-strength" />}
               <CapsLockHint />
               {fieldError("password")}
             </div>
@@ -296,6 +320,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
                   />
                   {fieldError("encryption")}
                   <div className="hint">Higher values make guessing the master password slower, and unlocking and saving too.</div>
+                  {checkedEncryption.ok && <UnlockEstimate settings={checkedEncryption.settings} />}
                 </div>
               )}
             </div>
@@ -341,4 +366,24 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
       </form>
     </div>
   );
+}
+
+/** How strong the master password typed is, estimated as it is typed. */
+function useStrength(password: string): StrengthView | null {
+  const [strength, setStrength] = useState<StrengthView | null>(null);
+  useEffect(() => {
+    if (!password) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.estimateStrength(password).then(
+        (estimated) => current && setStrength(estimated),
+        () => {},
+      );
+    }, 100);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [password]);
+  return password ? strength : null;
 }
