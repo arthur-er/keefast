@@ -1,13 +1,13 @@
 // The toolbar over the Entry list and detail: where the user is, the countdown to the clipboard
-// clearing, the save status (a popover with each open Vault), and the command palette's button. Under it, the last Merge notice.
+// clearing, the save status (a popover with each open Vault, to save or lock it), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
-import { Command, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
+import { Command, GitMerge, Hash, LayoutGrid, Lock, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Scope } from "@/bindings";
 import { useGroups, useWorkspace } from "@/api/queries";
-import { Button, colorVar, Popover, PopoverContent, PopoverTrigger, toast } from "@/kit";
+import { Button, colorVar, IconButton, Popover, PopoverContent, PopoverTrigger, toast } from "@/kit";
 import { cn } from "@/lib/utils";
 import { SyncDetail } from "@/screens/dropbox/SyncDetail";
 
@@ -132,6 +132,21 @@ function StatusButton() {
                 <span className={cn("status-dot", dotClass(own.tone))} />
                 {own.short}
               </span>
+              {vault.state === "unlocked" && (
+                <span className="hstack gap-0.5">
+                  <IconButton
+                    size="sm"
+                    label={`Save ${vault.name}`}
+                    disabled={!vault.unsavedChanges && !vault.saveFailed}
+                    onClick={() => void api.saveVault(vault.id).catch(showError)}
+                  >
+                    <Save />
+                  </IconButton>
+                  <IconButton size="sm" label={`Lock ${vault.name}`} onClick={() => void api.lockVault(vault.id).catch(showError)}>
+                    <Lock />
+                  </IconButton>
+                </span>
+              )}
             </div>
           );
         })}
