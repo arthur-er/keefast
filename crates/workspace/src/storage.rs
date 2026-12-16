@@ -151,14 +151,14 @@ pub trait StorageProvider: Send + Sync {
     fn create(&self, location: &VaultLocation, bytes: &[u8]) -> Result<Revision, StorageError>;
 
     /// Calls `on_change` whenever the Vault file may have changed, until the returned Watch is
-    /// dropped. Writes of the provider's own trigger it too. `None` when the provider can't
-    /// watch the Vault file.
+    /// dropped. Writes of the provider's own trigger it too. `None` when the provider doesn't
+    /// watch Vault files; an error when it does but couldn't watch this one.
     fn watch(
         &self,
         _location: &VaultLocation,
         _on_change: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Watch> {
-        None
+    ) -> Result<Option<Watch>, WatchError> {
+        Ok(None)
     }
 }
 
@@ -226,9 +226,13 @@ impl StorageProvider for LocalStorage {
         &self,
         location: &VaultLocation,
         on_change: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Watch> {
-        let path = fs::canonicalize(local_path(location).ok()?).ok()?;
-        let name = path.file_name()?.to_owned();
+    ) -> Result<Option<Watch>, WatchError> {
+        let path = local_path(location).map_err(|_| WatchError::Unsupported)?;
+        let path = fs::canonicalize(path).map_err(|_| WatchError::Unsupported)?;
+        let (Some(name), Some(folder)) = (path.file_name(), path.parent()) else {
+            return Err(WatchError::Unsupported);
+        };
+        let name = name.to_owned();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let relevant = match event {
@@ -255,11 +259,33 @@ impl StorageProvider for LocalStorage {
                     on_change();
                 }
             })
-            .ok()?;
+            .map_err(|error| WatchError::from(&error))?;
         watcher
-            .watch(path.parent()?, RecursiveMode::NonRecursive)
-            .ok()?;
-        Some(Watch::new(watcher))
+            .watch(folder, RecursiveMode::NonRecursive)
+            .map_err(|error| WatchError::from(&error))?;
+        Ok(Some(Watch::new(watcher)))
+    }
+}
+
+/// Why a Vault file can't be watched for changes made elsewhere: changes then show only when the
+/// user checks the Vault file, or keefast saves it. Says why in its own words, never the OS's,
+/// which may hold the Vault file's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WatchError {
+    /// The OS's limit on watched files is reached, as when other programs watch many.
+    #[error("the OS's limit on watched files is reached")]
+    Limit,
+    /// The Vault file's folder can't be watched, as on some network or FUSE mounts.
+    #[error("the OS can't watch the Vault file's folder")]
+    Unsupported,
+}
+
+impl From<&notify::Error> for WatchError {
+    fn from(error: &notify::Error) -> Self {
+        match error.kind {
+            notify::ErrorKind::MaxFilesWatch => WatchError::Limit,
+            _ => WatchError::Unsupported,
+        }
     }
 }
 

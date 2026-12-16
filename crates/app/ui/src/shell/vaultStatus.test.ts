@@ -9,7 +9,7 @@ function vault(changes: Partial<VaultSummary> = {}): VaultSummary {
     id: 0, name: "Personal", location: { provider: "local", path: "/v/Personal.kdbx", name: "Personal", description: "/v/Personal.kdbx" },
     state: "unlocked", unsavedChanges: false, saving: false, saveFailed: false, syncStatus: null, lastSynced: null, entryCount: 1,
     rootGroup: "r", recycleBin: null, browserGroup: null, smartLists: { withTotp: 0, recentlyModified: 0, expired: 0 },
-    tagColors: [], ...changes,
+    tagColors: [], trouble: null, unwatched: null, ...changes,
   };
 }
 

@@ -288,9 +288,13 @@ pub async fn unlock_vault(
         Err(error) => return Err(error.into()),
     };
     let unlocked = blocking(move || pending.unlock()).await??;
-    Ok(core
-        .update(|workspace| workspace.add_unlocked(unlocked))
-        .map(Into::into))
+    let added = core.update(|workspace| workspace.add_unlocked(unlocked));
+    let unwatched = added.and_then(|id| core.read(|workspace| workspace.vault(id)?.watch_error()));
+    if let Some(error) = unwatched {
+        // Its own words, never the OS's, which may hold the Vault file's path.
+        eprintln!("keefast: can't watch a Vault file for changes made elsewhere: {error}");
+    }
+    Ok(added.map(Into::into))
 }
 
 /// Writes a new Vault file, never over an existing file, deriving the key off the main thread,
@@ -387,11 +391,28 @@ pub async fn save_vault(core: Core<'_>, vault: VaultId) -> ApiResult<()> {
 }
 
 /// Checks every Dropbox Vault for changes made elsewhere now, and uploads saves made offline.
+/// Returns how many it started syncing: none when each is syncing already. A failure is
+/// announced with a `SaveFailed` event.
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_now(core: Core<'_>) -> ApiResult<()> {
-    background::sync_now(core.inner());
-    Ok(())
+pub async fn sync_now(core: Core<'_>) -> ApiResult<u32> {
+    Ok(background::sync_now(core.inner()))
+}
+
+/// Checks the Vault's Vault file for changes made elsewhere now, Merging them in: for Vault
+/// files the OS doesn't tell keefast about, as on network drives. Returns false when a save of
+/// the Vault was already running, which checks it anyway. A failure is announced with a
+/// `SaveFailed` event.
+#[tauri::command]
+#[specta::specta]
+pub async fn check_vault_file(core: Core<'_>, vault: VaultId) -> ApiResult<bool> {
+    let check = core.update(|workspace| {
+        let vault = vault.resolve_open(workspace)?;
+        Ok::<_, ApiError>(workspace.check_vault_file(vault)?)
+    })?;
+    let started = check.is_some();
+    core.run_saves(check.into_iter().collect(), Failures::Announce);
+    Ok(started)
 }
 
 #[cfg(test)]

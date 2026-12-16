@@ -96,6 +96,7 @@
   .vb-status-pop { width: 340px; padding: 4px; }
   .vb-status-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 5px; }
   .vb-status-row .name { font-weight: 500; }
+  .vb-status-row .why { font-size: var(--text-xs); color: var(--fg-2); line-height: 1.4; margin-top: 2px; }
   .vb-status-row .file { font-size: var(--text-xs); color: var(--fg-2); font-family: var(--font-mono); }
   .vb-status-row .tile { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; background: var(--bg-active); color: var(--fg-1); flex: none; }
   /* The countdown to the clipboard clearing: quiet beside the save status, with Clear now. */
