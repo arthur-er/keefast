@@ -943,6 +943,30 @@ pub async fn move_entry(
     core.edit(|workspace| workspace.move_entry(vault, entry, to))
 }
 
+/// Moves an Entry out of the Recycle Bin, back to the Group it was deleted from when the Vault
+/// file says which and that Group is still outside the Recycle Bin, or else to the Vault's top
+/// Group, and returns where it went. Undoes a delete, too.
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_entry(core: Core<'_>, vault: VaultId, entry: EntryId) -> ApiResult<GroupId> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.restore_entry(vault, entry))
+        .map(Into::into)
+}
+
+/// Makes a copy of an Entry beside it, titled "… - Copy", and returns it. The copy has the
+/// Entry's fields, attachments, tags, colour and TOTP, but not its history or the Access
+/// decisions remembered on it. An Entry in the Recycle Bin is not copied.
+#[tauri::command]
+#[specta::specta]
+pub async fn duplicate_entry(core: Core<'_>, vault: VaultId, entry: EntryId) -> ApiResult<EntryId> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.duplicate_entry(vault, entry))
+        .map(Into::into)
+}
+
 /// Moves an Entry to the Recycle Bin, or deletes it for good when the Vault has the Recycle Bin
 /// disabled or the Entry is in it already. Ask first when `deletesForGood` says so.
 #[tauri::command]

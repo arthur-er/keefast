@@ -58,6 +58,9 @@ export interface MockEntry {
   created: number;
   modified: number;
   group: string;
+  /** The Group it was moved from last, as KDBX 4.1's `PreviousParentGroup`: where Restore puts
+   * it back from the Recycle Bin. */
+  previousGroup: string | null;
   history: MockVersion[];
   access: { host: string; allowed: boolean }[];
 }
@@ -167,6 +170,7 @@ interface Seed {
   modified?: string;
   created?: string;
   group?: string;
+  previousGroup?: string;
   access?: { host: string; allowed: boolean }[];
 }
 
@@ -191,6 +195,7 @@ function entry(seed: Seed): MockEntry {
     created: day(seed.created ?? "2024-03-02"),
     modified,
     group: seed.group ?? "root",
+    previousGroup: seed.previousGroup ?? null,
     history: [],
     access: seed.access ?? [],
   };
@@ -296,7 +301,7 @@ export function fakeVaults(): MockVault[] {
         entry({ id: "e13", title: "Figma", brand: "figma", username: "arthur@rezende.dev", password: "F1gm@Frames!", url: "https://figma.com", group: "browser", tags: ["design"], modified: "2026-10-02" }),
         // Cards, as the Card Plugin keeps them: plain custom fields (ADR 0009).
         entry({ id: "e15", title: "Nubank Ultravioleta", brand: "bank", url: "https://nubank.com.br", group: "finance", tags: ["bank", "card"], color: "violet", notes: "Lost card: 0800 591 2117", fields: [{ name: "Card number", value: "5162 9200 1234 5676", protected: true }, { name: "Cardholder", value: "ARTHUR REZENDE", protected: false }, { name: "Expiry", value: "08/31", protected: false }, { name: "CVV", value: "481", protected: true }, { name: "PIN", value: "8271", protected: true }], modified: "2026-10-09" }),
-        entry({ id: "e14", title: "Old Yahoo", username: "arthur_r_1999", password: "password123", url: "https://yahoo.com", group: "bin", modified: "2023-01-01" }),
+        entry({ id: "e14", title: "Old Yahoo", username: "arthur_r_1999", password: "password123", url: "https://yahoo.com", group: "bin", previousGroup: "email", modified: "2023-01-01" }),
       ],
     },
     {

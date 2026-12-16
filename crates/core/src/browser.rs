@@ -723,6 +723,14 @@ fn remove_custom_data(custom_data: &mut Element, key: &str) {
     custom_data.children.retain(|node| !is_item(node, key));
 }
 
+/// Takes the remembered Access decisions off an Entry element, as a copy of the Entry must not
+/// inherit them (see [`Vault::duplicate_entry`]).
+pub(crate) fn forget_access_decisions(entry: &mut Element) {
+    if let Some(custom_data) = entry.child_mut("CustomData") {
+        remove_custom_data(custom_data, ACCESS_KEY);
+    }
+}
+
 /// Whether `node` is the custom data item `key`.
 fn is_item(node: &Node, key: &str) -> bool {
     matches!(node, Node::Element(item)

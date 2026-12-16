@@ -10,10 +10,11 @@
 // to change. Sections the palette doesn't know yet are listed by name before "App".
 
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
-  ArrowDownAZ, ArrowRight, ArrowUpDown, CalendarPlus, Check, ChevronRight, Clock, CornerDownLeft, ExternalLink, Folder,
+  ArchiveRestore, ArrowDownAZ, ArrowRight, ArrowUpDown, CalendarPlus, Check, ChevronRight, Clock, CopyPlus, CornerDownLeft, ExternalLink, Folder,
   FolderInput, History, KeyRound, Link, type LucideIcon, Pencil, RefreshCw, SearchX, Settings2, TextCursorInput, Timer, Trash2,
   UserRound, Vault, X,
 } from "lucide-react";
@@ -27,7 +28,7 @@ import { matchesCombo, parseCombo, SHORTCUTS, useShortcuts } from "@/lib/shortcu
 import { facetCopies } from "@/screens/plugins/commands";
 import { facetIcon } from "@/screens/plugins/FacetSection";
 import { openHistory } from "@/screens/entry-history/open";
-import { copyField, deleteEntry, openUrl } from "@/screens/vault-browser/actions";
+import { copyField, deleteEntry, duplicateEntry, openUrl, restoreEntries } from "@/screens/vault-browser/actions";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { type AppCommand, useAppCommands } from "@/shell/commands";
 import { onSmartList, smartListName } from "@/shell/smartLists";
@@ -102,6 +103,7 @@ const MASK = "••••••••••";
 export function CommandPalette({ onClose }: { onClose: () => void }) {
   const { state, actions } = useShell();
   const view = useView();
+  const client = useQueryClient();
   const snapshot = useWorkspace().data;
   const selectedKey = view?.entry ?? null;
   const selected = useEntry(selectedKey?.vault, selectedKey?.entry).data;
@@ -170,6 +172,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         run: () => goTo(entry, () => openHistory(actions)),
       },
       moveAction(entry, section, page),
+      entry.inRecycleBin
+        ? { kind: "action", value: `act:${id}:restore`, section, title: "Restore Entry", icon: ArchiveRestore, enabled: true, run: () => restoreEntries([{ vault: entry.vault, entry: entry.id }], actions, entry.title) }
+        : { kind: "action", value: `act:${id}:duplicate`, section, title: "Duplicate Entry", icon: CopyPlus, shortcut: SHORTCUTS.duplicateEntry[0], enabled: true, run: () => duplicateEntry(entry.vault, entry.id, actions, undefined, client) },
       { kind: "action", value: `act:${id}:delete`, section, title: "Delete Entry", icon: Trash2, enabled: true, danger: true, run: () => void deleteEntry(entry.vault, entry.id, actions) },
       { kind: "action", value: `act:${id}:vault`, section, title: "Vault settings", icon: Settings2, enabled: true, trail: <span className="ctx">{entry.vaultName}</span>, run: () => actions.openVaultSettings(entry.vault) },
     );
@@ -199,7 +204,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     if (selected && customFieldsOf(selected).length > 0) {
       list.push({ kind: "action", value: "own:fields", section: "Entry", title: "Copy custom field…", icon: TextCursorInput, enabled: true, page: true, run: () => openPage({ kind: "fields", entry: selected }) });
     }
-    if (selected && !selected.inRecycleBin) list.push(moveAction(selected, "Entry", null, "own:move"));
+    // From the Recycle Bin too: moving an Entry out of it restores it to the Group picked.
+    if (selected) list.push(moveAction(selected, "Entry", null, "own:move"));
     if (snapshot?.vaults.some((vault) => vault.syncStatus !== null)) {
       list.push({ kind: "action", value: "own:sync", section: "Vaults", title: "Sync Dropbox Vaults now", icon: RefreshCw, enabled: true, run: () => void api.syncNow().catch((error) => toast(errorMessage(error), { icon: "error" })) });
     }

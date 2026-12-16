@@ -18,7 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowUpRight, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff, Folder, History, Pencil, Plus, Timer, WandSparkles, X,
+  ArchiveRestore, ArrowUpRight, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff, Folder, History, Pencil, Plus, Timer, WandSparkles, X,
 } from "lucide-react";
 
 import { api, ApiError, errorMessage } from "@/api";
@@ -34,7 +34,7 @@ import {
 } from "@/screens/plugins/editing";
 import { FacetEditor, rowsWithErrors, useFacetChecks } from "@/screens/plugins/FacetEditor";
 import { LiveTotp, TotpSetupPanel } from "@/screens/totp/TotpSetup";
-import { copyField, openUrl } from "@/screens/vault-browser/actions";
+import { copyField, openUrl, restoreEntries } from "@/screens/vault-browser/actions";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
 import { findGroup, groupPath } from "@/shell/Sidebar";
@@ -411,6 +411,12 @@ function EditorForm({
           <Pencil className="ico-sm" />
           Editing
         </Badge>
+        {entry?.inRecycleBin && (
+          <Button variant="ghost" size="sm" className="ml-1" onClick={() => restoreEntries([{ vault: entry.vault, entry: entry.id }], actions, entry.title)}>
+            <ArchiveRestore className="ico-sm" />
+            Restore
+          </Button>
+        )}
         <span className="spacer" />
         <span className={cn("ee-dirty", changed && "is-on")} role="status">
           <i />
