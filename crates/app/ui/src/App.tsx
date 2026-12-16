@@ -14,7 +14,7 @@ import { setChangedShortcuts, SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { useApplyTheme } from "@/lib/theme";
 import { OpenVault } from "@/screens/open-vault/OpenVault";
 import { RequestDialogs } from "@/screens/dialogs/RequestDialogs";
-import { installFromFile } from "@/screens/plugins/InstallDialog";
+import { installDropped, installFromFile } from "@/screens/plugins/InstallDialog";
 import { useClearClipboardCommand } from "@/shell/ClipboardIndicator";
 import { useAppCommand } from "@/shell/commands";
 import { hasPendingRequest } from "@/shell/hooks";
@@ -63,6 +63,23 @@ function Root() {
     ];
     return () => stops.forEach((stop) => stop());
   }, [actions, client]);
+
+  // A Plugin package dropped on the window is offered to install, with what it asks for, as one
+  // chosen from Settings → Plugins is; with no Vault unlocked, Plugins aren't reachable yet. A
+  // dropped Key file goes to the unlock form showing (`useUnlockForm`).
+  useEffect(
+    () =>
+      onEvent("filesDropped", (dropped) => {
+        if (!dropped.pluginPackage) return;
+        if (!anyUnlocked) {
+          toast("Unlock a Vault to install a Plugin.", { icon: "error" });
+          return;
+        }
+        actions.closeOpenVault();
+        void installDropped(actions, dropped.pluginPackage);
+      }),
+    [actions, anyUnlocked],
+  );
 
   const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
   useShortcut(SHORTCUTS.palette, actions.togglePalette, { enabled: anyUnlocked && !openVaultShown && !hasPendingRequest(snapshot) });

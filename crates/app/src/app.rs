@@ -11,7 +11,7 @@ use keefast_workspace::{
     Dropbox, DropboxConfig, FileConfigStore, FileVaultCache, HttpFavicons, LocalStorage,
     NativeMessagingHosts, OsSecretStore, Workspace,
 };
-use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Window, WindowEvent};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::agent_hosts::{self, AgentHosts};
@@ -19,9 +19,10 @@ use crate::args::Args;
 use crate::autostart::{self, HiddenLaunch};
 use crate::commands::{self, dropbox::Connecting, settings::apply_window_theme};
 use crate::core::{AppCore, Launch};
+use crate::dropped;
 use crate::events::{
-    AppEvent, BrowserRequest, ClipboardCleared, Launched, MergeNotice, Notifier, SaveFailed,
-    WorkspaceChanged,
+    AppEvent, BrowserRequest, ClipboardCleared, FilesDropped, Launched, MergeNotice, Notifier,
+    SaveFailed, WorkspaceChanged,
 };
 use crate::in_app_agents;
 use crate::updates::UpdateState;
@@ -121,6 +122,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::updates::open_release_page,
             commands::plugins::list_plugins,
             commands::plugins::choose_plugin_package,
+            commands::plugins::inspect_plugin_package,
             commands::plugins::install_plugin,
             commands::plugins::set_plugin_enabled,
             commands::plugins::remove_plugin,
@@ -171,6 +173,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             ClipboardCleared,
             SaveFailed,
             Launched,
+            FilesDropped,
             UpdateState,
         ])
 }
@@ -194,6 +197,7 @@ impl Notifier for TauriNotifier {
             AppEvent::ClipboardCleared(event) => event.emit(app),
             AppEvent::SaveFailed(event) => event.emit(app),
             AppEvent::Launched(event) => event.emit(app),
+            AppEvent::FilesDropped(event) => event.emit(app),
         };
         if let Err(error) = emitted {
             eprintln!("keefast: can't tell the window: {error}");
@@ -225,10 +229,17 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// The window's events: closing it (`tray`), and following its place (`window_state`).
+/// The window's events: closing it (`tray`), following its place (`window_state`), and files
+/// dropped on it (`dropped`).
 fn on_window_event(window: &Window, event: &WindowEvent) {
     tray::on_window_event(window, event);
     window_state::on_window_event(window, event);
+    if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
+        && window.label() == MAIN_WINDOW
+        && let Some(core) = window.try_state::<Arc<AppCore>>()
+    {
+        dropped::files_dropped(&core, paths);
+    }
 }
 
 /// keefast was launched again: the running keefast gets that launch's command line (`argv`, run

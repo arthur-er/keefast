@@ -403,6 +403,9 @@ export type MockScene =
   | "noTray"
   | "launched"
   | "keyFileRemembered"
+  | "drop-vault"
+  | "drop-keyFile"
+  | "drop-plugin"
   | "agentHosts"
   | "agentPrompt"
   | "agentPrompt-shell"
@@ -959,6 +962,13 @@ export function createMockBackend(): Backend & {
     ),
     listPlugins: command(() => plugins.list()),
     choosePluginPackage: command(() => plugins.choose()),
+    // A dropped package is offered as a chosen one is: whichever the Plugin scene says.
+    inspectPluginPackage: command((path: string) => {
+      if (!path.toLowerCase().endsWith(".kfplugin")) throw new MockError("invalid", "Only a keefast Plugin package (.kfplugin) installs a Plugin.");
+      const offer = plugins.choose();
+      if (!offer) throw new MockError("cancelled", "Cancelled.");
+      return offer;
+    }),
     installPlugin: command((path: string, digest: string) => plugins.install(path, digest)),
     setPluginEnabled: command((id: string, enabled: boolean) => plugins.setEnabled(id, enabled)),
     removePlugin: command((id: string) => plugins.remove(id)),
@@ -1929,7 +1939,7 @@ export function createMockBackend(): Backend & {
   }
 
   const events = Object.fromEntries(
-    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "updateState"] as const).map((name) => [
+    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "filesDropped", "updateState"] as const).map((name) => [
       name,
       {
         listen: async (callback: (event: { payload: never }) => void) => {
@@ -2150,6 +2160,17 @@ export function createMockBackend(): Backend & {
         state.view = { scope: { kind: "vault", vault: personal.id }, entry: null };
         break;
       }
+      case "drop-vault":
+        // A Vault file and its Key file dropped on the window: offered as a launch's is.
+        state.launch = { vaultFile: { provider: "local", path: "/home/me/Downloads/Dropped.kdbx" }, keyFile: "/home/me/Downloads/Dropped.keyx", number: state.launch.number + 1 };
+        emit("launched", {});
+        break;
+      case "drop-keyFile":
+        emit("filesDropped", { keyFile: "/media/usb/Dropped.keyx", pluginPackage: null });
+        break;
+      case "drop-plugin":
+        emit("filesDropped", { keyFile: null, pluginPackage: "/home/me/Downloads/iban.kfplugin" });
+        break;
       case "quitUnsaved":
         if (!first) return;
         first.unsaved = true;

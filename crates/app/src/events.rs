@@ -65,6 +65,17 @@ pub struct SaveFailed {
 #[serde(rename_all = "camelCase")]
 pub struct Launched {}
 
+/// Files were dropped on the window that keefast doesn't act on by itself: a Key file, to fill
+/// the Key file field of the unlock form showing, and a Plugin package, to offer to install with
+/// the usual confirmation (ADR 0009). Nothing unlocks or installs on a drop. A dropped Vault file
+/// is offered to unlock as a launch's is, with `Launched`.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesDropped {
+    pub key_file: Option<String>,
+    pub plugin_package: Option<String>,
+}
+
 /// Every event, for the notifier.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -74,6 +85,7 @@ pub enum AppEvent {
     ClipboardCleared(ClipboardCleared),
     SaveFailed(SaveFailed),
     Launched(Launched),
+    FilesDropped(FilesDropped),
 }
 
 /// Where events go: the webview in the app, a recorder in tests.

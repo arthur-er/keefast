@@ -367,6 +367,12 @@ export const commands = {
 	icon: string | null,
 } | null, ApiError>(__TAURI_INVOKE("choose_plugin_package")),
 	/**
+	 *  Says what installing the Plugin package at `path`, dropped on the window, would do, as
+	 *  `choose_plugin_package` does for one chosen. Installs nothing: installing still takes the
+	 *  user's agreement to what it asks for (ADR 0009). Only a `.kfplugin` file is read.
+	 */
+	inspectPluginPackage: (path: string) => typedError<PluginOffer, ApiError>(__TAURI_INVOKE("inspect_plugin_package", { path })),
+	/**
 	 *  Installs the package `choose_plugin_package` showed, or updates the installed Plugin to it,
 	 *  if it is still the package with `digest`.
 	 */
@@ -517,6 +523,7 @@ export const commands = {
 export const events = {
 	browserRequest: makeEvent<BrowserRequest>("browser-request"),
 	clipboardCleared: makeEvent<ClipboardCleared>("clipboard-cleared"),
+	filesDropped: makeEvent<FilesDropped>("files-dropped"),
 	launched: makeEvent<Launched>("launched"),
 	mergeNotice: makeEvent<MergeNotice>("merge-notice"),
 	saveFailed: makeEvent<SaveFailed>("save-failed"),
@@ -1120,6 +1127,17 @@ export type FacetView = {
 	 *  capability, which every v1 command needs.
 	 */
 	commands: FacetCommandView[],
+};
+
+/**
+ *  Files were dropped on the window that keefast doesn't act on by itself: a Key file, to fill
+ *  the Key file field of the unlock form showing, and a Plugin package, to offer to install with
+ *  the usual confirmation (ADR 0009). Nothing unlocks or installs on a drop. A dropped Vault file
+ *  is offered to unlock as a launch's is, with `Launched`.
+ */
+export type FilesDropped = {
+	keyFile: string | null,
+	pluginPackage: string | null,
 };
 
 /**
