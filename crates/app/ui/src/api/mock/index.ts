@@ -1049,16 +1049,17 @@ export function createMockBackend(): Backend & {
         throw new MockError("alreadyOpen", "A Vault from this Vault file is open. Choose another file, or lock and reopen that Vault.");
       }
       // The Vault files the mock knows exist, locked or recent.
-      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === "local" && l.path === input.path)) {
+      const location: Location = { provider: input.provider, path: input.provider === "dropbox" ? `/${input.path.replace(/^\/+/, "")}` : input.path };
+      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === location.provider && l.path === location.path)) {
         throw new MockError("conflict", "A file is already there. keefast never replaces a file with a new Vault.");
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
       const id = Math.max(-1, ...state.vaults.map((v) => v.id)) + 1;
-      const name = input.name.trim() || locationView({ provider: "local", path: input.path }).name;
+      const name = input.name.trim() || locationView(location).name;
       state.vaults.push({
-        id, name, location: { provider: "local", path: input.path }, locked: false,
+        id, name, location, locked: false,
         groups: [{ id: "root", name, parent: null }], entries: [], recycleBin: null, recycleBinEnabled: true, browserGroup: null,
-        unsaved: false, saving: false, saveFailed: false, sync: null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
+        unsaved: false, saving: false, saveFailed: false, sync: location.provider === "dropbox" ? "synced" : null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
       });
       state.view = { scope: { kind: "vault", vault: id }, entry: null };
       changed();

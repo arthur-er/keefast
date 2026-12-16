@@ -1,14 +1,17 @@
 // Open a Vault B's New Vault state: where the Vault file goes and its name, the master key (a
 // master password typed twice, or generated, with its strength; a Key file; or both), and the
 // encryption, collapsed to a summary with keefast's defaults and how long unlocking takes with
-// it. keefast never writes a new Vault over an existing file.
+// it. The Vault file goes on this machine, or in Dropbox when an account is connected. keefast
+// never writes a new Vault over an existing file.
 
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, LoaderCircle, Sparkles, WandSparkles, X } from "lucide-react";
 
 import { api, ApiError, errorMessage } from "@/api";
-import type { EncryptionSettings, StrengthView } from "@/bindings";
-import { Badge, Button, CapsLockHint, Kbd, StrengthMeter, useRevealed } from "@/kit";
+import type { EncryptionSettings, Provider, StrengthView } from "@/bindings";
+import { keys } from "@/api/queries";
+import { Badge, Button, CapsLockHint, Kbd, Segmented, StrengthMeter, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { GeneratorPopover, GeneratorTrigger } from "@/screens/password-generator/GeneratorPopover";
@@ -25,7 +28,9 @@ type Problem = { message: string; detail?: string | null; at: "path" | "password
 const FALLBACK: EncryptionSettings = { cipher: "aes256", kdf: { kind: "argon2id", memoryKib: 65536, iterations: 5, parallelism: 4 } };
 
 export function NewVault({ active = true, onDone, onCancel }: { active?: boolean; onDone: () => void; onCancel: () => void }) {
+  const [provider, setProvider] = useState<Provider>("local");
   const [path, setPath] = useState("");
+  const dropboxConnected = !!useQuery({ queryKey: keys.dropbox, queryFn: api.dropboxStatus }).data?.account;
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -69,7 +74,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
     setBusy(true);
     setProblem(null);
     try {
-      await api.createVault({ path: path.trim(), name: name.trim(), key: key.key, encryption: checked.settings });
+      await api.createVault({ provider, path: path.trim(), name: name.trim(), key: key.key, encryption: checked.settings });
       // The master password is only needed until the Vault is written (ADR 0004).
       setPassword("");
       setConfirm("");
@@ -116,13 +121,29 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
           <div className="b-nv-ctl">
             <div className="field">
               <label htmlFor="nv-path">Vault file</label>
+              {dropboxConnected && (
+                <Segmented<Provider>
+                  label="Where the Vault file goes"
+                  className="nv-where"
+                  value={provider}
+                  onValueChange={(next) => {
+                    setProvider(next);
+                    setPath("");
+                    if (problem?.at === "path") setProblem(null);
+                  }}
+                  options={[
+                    { value: "local", label: "This computer" },
+                    { value: "dropbox", label: "Dropbox" },
+                  ]}
+                />
+              )}
               <div className="hstack">
                 <div className={cn("input mono flex-1", problem?.at === "path" && "invalid")}>
                   <FileLock2 className="ico-sm" />
                   <input
                     id="nv-path"
                     value={path}
-                    placeholder="e.g. ~/Vaults/Personal.kdbx"
+                    placeholder={provider === "dropbox" ? "e.g. /Vaults/Personal.kdbx in Dropbox" : "e.g. ~/Vaults/Personal.kdbx"}
                     spellCheck={false}
                     autoComplete="off"
                     autoFocus
@@ -133,17 +154,19 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
                     }}
                   />
                 </div>
-                <Button
-                  disabled={busy}
-                  onClick={async () => {
-                    const picked = await api.chooseNewVaultFile(path.trim() || null).catch(() => null);
-                    if (!picked) return;
-                    setPath(picked);
-                    if (problem?.at === "path") setProblem(null);
-                  }}
-                >
-                  Browse…
-                </Button>
+                {provider === "local" && (
+                  <Button
+                    disabled={busy}
+                    onClick={async () => {
+                      const picked = await api.chooseNewVaultFile(path.trim() || null).catch(() => null);
+                      if (!picked) return;
+                      setPath(picked);
+                      if (problem?.at === "path") setProblem(null);
+                    }}
+                  >
+                    Browse…
+                  </Button>
+                )}
               </div>
               {fieldError("path")}
             </div>

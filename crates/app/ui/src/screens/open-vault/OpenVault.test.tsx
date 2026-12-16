@@ -161,4 +161,29 @@ describe("New Vault", () => {
 
     expect((await screen.findByText("Unlocking takes about")).closest(".kc-est")).not.toBeNull();
   });
+
+  it("creates the Vault file in Dropbox when an account is connected", async () => {
+    let done = false;
+    wrap(<NewVault onDone={() => (done = true)} onCancel={() => {}} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Dropbox" }));
+    fireEvent.change(screen.getByLabelText("Vault file"), { target: { value: "Vaults/Shared.kdbx" } });
+    fireEvent.change(screen.getByLabelText("Master password"), { target: { value: "correct horse battery staple" } });
+    fireEvent.change(screen.getByLabelText("Repeat the master password"), { target: { value: "correct horse battery staple" } });
+
+    fireEvent.submit(screen.getByLabelText("Vault file").closest("form")!);
+
+    await waitFor(() => expect(done).toBe(true), { timeout: 3000 });
+    const created = (await api.getWorkspace()).vaults.find((vault) => vault.name === "Shared");
+    expect(created?.location).toMatchObject({ provider: "dropbox", path: "/Vaults/Shared.kdbx" });
+  });
+
+  it("offers only this computer without a Dropbox account", async () => {
+    (backend as unknown as { simulate(scene: string): void }).simulate("dropbox-disconnected");
+    wrap(<NewVault onDone={() => {}} onCancel={() => {}} />);
+    await screen.findByLabelText("Vault file");
+    // Long enough for the Dropbox status to arrive, which shows the choice when connected.
+    await new Promise((settled) => setTimeout(settled, 200));
+
+    expect(screen.queryByRole("radio", { name: "Dropbox" })).toBeNull();
+  });
 });

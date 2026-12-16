@@ -1310,7 +1310,12 @@ export type MergeNotice = {
 
 /**  What a new Vault is made with. */
 export type NewVaultInput = {
-	/**  Where the new Vault file goes; `~` is the home directory. */
+	/**  Whether the new Vault file goes on this machine or in the connected Dropbox. */
+	provider: Provider,
+	/**
+	 *  Where the new Vault file goes: a path on this machine, where `~` is the home directory,
+	 *  or a path in Dropbox.
+	 */
 	path: string,
 	/**  The name of the Vault's top Group; the Vault file's name when empty. */
 	name: string,
