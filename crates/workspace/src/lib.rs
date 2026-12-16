@@ -933,6 +933,25 @@ impl Workspace {
         }
     }
 
+    /// The Groups the user collapsed in the sidebar, by UUID in hex.
+    pub fn collapsed_groups(&self) -> &std::collections::BTreeSet<String> {
+        &self.config.collapsed_groups
+    }
+
+    /// Collapses or expands a Group in the sidebar, and remembers it in the app config, on this
+    /// machine only: the Vault file isn't changed.
+    pub fn set_group_collapsed(&mut self, group: GroupId, collapsed: bool) {
+        let hex = group.to_hex();
+        let changed = if collapsed {
+            self.config.collapsed_groups.insert(hex)
+        } else {
+            self.config.collapsed_groups.remove(&hex)
+        };
+        if changed {
+            self.save_config();
+        }
+    }
+
     /// Changes how wide the Vault browser's panes are, and remembers it in the app config.
     pub fn set_pane_widths(&mut self, widths: PaneWidths) {
         if self.config.pane_widths != widths {
