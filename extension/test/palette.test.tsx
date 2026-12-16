@@ -78,3 +78,71 @@ describe("the palette's generator", () => {
     expect(document.activeElement).toBe(button("Fill"));
   });
 });
+
+describe("the palette's Main Entry", () => {
+  beforeEach(() => {
+    // The Entries' list measures itself and scrolls its selected item into view: jsdom does neither.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Element.prototype.scrollIntoView ??= () => {};
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const personal = { uuid: "0011", name: "Personal", username: "alice", hasTotp: false, group: "Passwords" };
+  const work = { uuid: "0022", name: "Work", username: "bob", hasTotp: false, group: "Work" };
+
+  function pinLabels(): string[] {
+    return Array.from(container.querySelectorAll("button[aria-label$=' as Main Entry']")).map(
+      (button) => button.getAttribute("aria-label")!,
+    );
+  }
+
+  function answering(entriesStart: PaletteStart, asked: PaletteMessage["request"][]) {
+    sendMessage.mockImplementation(async ({ request }: PaletteMessage) => {
+      asked.push(request);
+      return request.type === "open" ? { ok: true, value: entriesStart } : { ok: true, value: null };
+    });
+  }
+
+  it("lists the site's Main Entry first, with a Main badge", async () => {
+    answering({ mode: "entries", site: "example.com", entries: [personal, work], mainEntry: "0022" }, []);
+
+    await act(async () => root.render(<Palette />));
+
+    await vi.waitFor(() =>
+      expect(pinLabels()).toEqual(["Unpin Work as Main Entry", "Pin Personal as Main Entry"]),
+    );
+    expect(Array.from(container.querySelectorAll("span")).some((span) => span.textContent?.trim() === "Main")).toBe(true);
+  });
+
+  it("pins and unpins an Entry as the site's Main Entry", async () => {
+    const asked: PaletteMessage["request"][] = [];
+    answering({ mode: "entries", site: "example.com", entries: [personal, work] }, asked);
+    await act(async () => root.render(<Palette />));
+    await vi.waitFor(() =>
+      expect(pinLabels()).toEqual(["Pin Personal as Main Entry", "Pin Work as Main Entry"]),
+    );
+
+    const pin = container.querySelector<HTMLButtonElement>("button[aria-label='Pin Work as Main Entry']")!;
+    await act(async () => pin.click());
+
+    await vi.waitFor(() =>
+      expect(pinLabels()).toEqual(["Unpin Work as Main Entry", "Pin Personal as Main Entry"]),
+    );
+    expect(asked).toContainEqual({ type: "set-main", uuid: "0022" });
+
+    const unpin = container.querySelector<HTMLButtonElement>("button[aria-label='Unpin Work as Main Entry']")!;
+    await act(async () => unpin.click());
+
+    await vi.waitFor(() => expect(asked).toContainEqual({ type: "set-main", uuid: null }));
+    expect(pinLabels()).toEqual(["Pin Personal as Main Entry", "Pin Work as Main Entry"]);
+  });
+});

@@ -12,11 +12,11 @@ mod support;
 use std::sync::Arc;
 
 use keefast_core::{AccessDecision, DefaultAccessPolicy, EntryId};
-use keefast_workspace::{ConnectionId, UnlockSecrets, VaultId, Workspace};
+use keefast_workspace::{ConnectionId, SaveStatus, UnlockSecrets, VaultId, Workspace};
 use secrecy::ExposeSecret;
 use serde_json::Value;
 use support::extension::{FakeExtension, Sent};
-use support::{BROWSER_KDBX, FakeStorage, PASSWORD, personal_vault};
+use support::{BROWSER_KDBX, FakeClipboard, FakeStorage, PASSWORD, personal_vault};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 const UNRELATED: &str = "https://unrelated.test/sign-in";
@@ -308,4 +308,36 @@ fn an_unpaired_extension_cannot_pick() {
         .pick_entry(&uuid, UNRELATED, &[("Home", &stranger)], false);
 
     assert_eq!(browser.error(&sent), "15");
+}
+
+#[test]
+fn a_pick_tells_the_app_it_edited_the_vault_so_autosave_saves_the_site_and_access_decision() {
+    let mut browser = Browser::paired();
+    // The Pairing saved, only the pick leaves the Vault with unsaved changes.
+    browser.workspace.save_vault(browser.vault).unwrap();
+    browser.workspace.set_autosave(true);
+
+    let search = browser
+        .extension
+        .search_entries("other", UNRELATED, &[browser.key()]);
+    let searched = browser.workspace.handle_browser_request_with_clipboard(
+        CONNECTION,
+        &search.json,
+        &mut FakeClipboard::default(),
+    );
+    assert!(!searched.edited);
+    assert!(browser.workspace.begin_autosaves().is_empty());
+
+    let pick = browser.pick("Other site", UNRELATED, true);
+    let picked = browser.workspace.handle_browser_request_with_clipboard(
+        CONNECTION,
+        &pick.json,
+        &mut FakeClipboard::default(),
+    );
+    assert!(picked.edited);
+    let mut saves = browser.workspace.begin_autosaves();
+    assert_eq!(saves.len(), 1);
+    let finished = saves.pop().unwrap().run();
+    browser.workspace.finish_save(finished).unwrap();
+    assert_eq!(browser.workspace.save_status(), SaveStatus::Saved);
 }

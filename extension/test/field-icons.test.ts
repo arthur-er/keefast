@@ -106,8 +106,8 @@ describe("FieldIcons", () => {
     Array.from(shadow()?.querySelectorAll<HTMLButtonElement>("button.icon") ?? []);
   const tooltip = () => shadow()?.querySelector<HTMLElement>(".tooltip") ?? undefined;
   /** Clicks as the user would: the page's own scripts can't make trusted clicks. */
-  const click = async (element: HTMLElement) => {
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: USER }));
+  const click = async (element: HTMLElement, init?: MouseEventInit) => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: USER, ...init }));
     await vi.waitFor(() => expect(element.getAttribute("aria-busy")).toBeNull());
   };
 
@@ -130,8 +130,8 @@ describe("FieldIcons", () => {
     icons.start();
 
     expect(buttons().map((button) => button.title)).toEqual([
-      "Fill with keefast",
-      "Fill with keefast",
+      "Fill with keefast (Shift+click to choose)",
+      "Fill with keefast (Shift+click to choose)",
     ]);
   });
 
@@ -143,7 +143,7 @@ describe("FieldIcons", () => {
     expect(buttons().map((button) => button.title)).toEqual(["Fill a card with keefast"]);
     await click(buttons()[0]!);
 
-    expect(handlers.click).toHaveBeenCalledWith("payment");
+    expect(handlers.click).toHaveBeenCalledWith("payment", false);
   });
 
   it("asks the service worker to fill when its icon is clicked", async () => {
@@ -152,8 +152,42 @@ describe("FieldIcons", () => {
 
     await click(buttons()[1]!);
 
-    expect(handlers.click).toHaveBeenCalledWith("login");
+    expect(handlers.click).toHaveBeenCalledWith("login", false);
     expect(tooltip()).toBeUndefined();
+  });
+
+  it("asks to choose in the palette when an icon is Shift-, Alt-, Ctrl- or Meta-clicked", async () => {
+    page(`${signIn}<input id="code" type="text" autocomplete="one-time-code">`);
+    handlers.click.mockResolvedValue({ kind: "palette" });
+    icons.start();
+
+    expect(buttons()[2]!.title).toBe("Fill the code with keefast (Shift+click to choose)");
+
+    await click(buttons()[0]!, { shiftKey: true });
+    await click(buttons()[1]!, { altKey: true });
+    await click(buttons()[0]!, { ctrlKey: true });
+    await click(buttons()[2]!, { metaKey: true });
+
+    expect(handlers.click).toHaveBeenNthCalledWith(1, "login", true);
+    expect(handlers.click).toHaveBeenNthCalledWith(2, "login", true);
+    expect(handlers.click).toHaveBeenNthCalledWith(3, "login", true);
+    expect(handlers.click).toHaveBeenNthCalledWith(4, "totp", true);
+  });
+
+  it("still asks to choose once the user connects from the icon's tooltip", async () => {
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "unpaired" });
+    handlers.click.mockResolvedValueOnce({ kind: "palette" });
+    page(signIn);
+    icons.start();
+
+    await click(buttons()[0]!, { shiftKey: true });
+    tooltip()!
+      .querySelector("button")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail: USER }));
+
+    await vi.waitFor(() => expect(handlers.click).toHaveBeenCalledTimes(2));
+    expect(handlers.click).toHaveBeenNthCalledWith(1, "login", true);
+    expect(handlers.click).toHaveBeenNthCalledWith(2, "login", true);
   });
 
   it("ignores clicks the page's scripts make", () => {

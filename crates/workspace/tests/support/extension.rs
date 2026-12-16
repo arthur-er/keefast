@@ -220,6 +220,22 @@ impl FakeExtension {
         )
     }
 
+    /// Asks keefast, from the context menu on the page at `url`, to copy a `field` (`username`,
+    /// `password` or `totp`) of the Entry `uuid` to the clipboard itself.
+    pub fn copy_field(&self, uuid: &str, field: &str, url: &str, keys: &[(&str, &str)]) -> Sent {
+        self.encrypted(
+            "keefast-copy-field",
+            json!({
+                "action": "keefast-copy-field",
+                "uuid": uuid,
+                "field": field,
+                "url": url,
+                "submitUrl": url,
+                "keys": key_list(keys),
+            }),
+        )
+    }
+
     /// Opens an encrypted reply, checking it answers `sent`, and returns its message.
     pub fn open(&self, sent: &Sent, reply: &str) -> Value {
         let reply: Value = serde_json::from_str(reply).unwrap();

@@ -19,11 +19,16 @@ vi.mock("wxt/browser", () => ({
   },
 }));
 
+/** What the popup's settings stored, by key. */
+const stored = vi.hoisted(() => new Map<string, unknown>());
+
 vi.mock("wxt/utils/storage", () => ({
   storage: {
-    defineItem: <T,>(_key: string, { fallback }: { fallback: T }) => ({
-      getValue: async () => fallback,
-      setValue: async () => {},
+    defineItem: <T,>(key: string, { fallback }: { fallback: T }) => ({
+      getValue: async () => (stored.has(key) ? (stored.get(key) as T) : fallback),
+      setValue: async (value: T) => {
+        stored.set(key, value);
+      },
     }),
   },
 }));
@@ -54,6 +59,7 @@ let root: Root;
 
 beforeEach(() => {
   sendMessage.mockReset();
+  stored.clear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -126,5 +132,88 @@ describe("the popup with several Vaults open", () => {
 
     await vi.waitFor(() => expect(container.textContent).toContain("Personal"));
     expect(button("Pair")).toBeUndefined();
+  });
+});
+
+describe("the popup's Main Entry", () => {
+  function entryNames(): string[] {
+    return Array.from(container.querySelectorAll("button[aria-label^='Pin '], button[aria-label^='Unpin ']"))
+      .map((button) => button.getAttribute("aria-label")!.replace(/^(Unpin|Pin) | as Main Entry$/g, ""));
+  }
+
+  it("lists the site's Main Entry first, with a Main badge", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal, work], fields, mainEntry: "0022" }),
+    });
+
+    await openPopup();
+
+    await vi.waitFor(() => expect(container.textContent).toContain("Work"));
+    expect(entryNames()).toEqual(["Work", "Personal"]);
+    const unpin = container.querySelector("button[aria-label='Unpin Work as Main Entry']");
+    expect(unpin?.getAttribute("aria-pressed")).toBe("true");
+    expect(Array.from(container.querySelectorAll("span")).some((span) => span.textContent?.trim() === "Main")).toBe(true);
+  });
+
+  it("pins and unpins an Entry as the site's Main Entry", async () => {
+    const asked: Request[] = [];
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal, work], fields }),
+      "set-main": () => null,
+    });
+    sendMessage.mockImplementation(
+      ((answer) => async (request: Request) => {
+        asked.push(request);
+        return answer(request);
+      })(sendMessage.getMockImplementation()!),
+    );
+
+    await openPopup();
+    await vi.waitFor(() => expect(container.textContent).toContain("Work"));
+    expect(container.querySelector("button[aria-pressed='true']")).toBeNull();
+
+    const pin = container.querySelector<HTMLButtonElement>("button[aria-label='Pin Work as Main Entry']")!;
+    await act(async () => pin.click());
+    await vi.waitFor(() => expect(entryNames()).toEqual(["Work", "Personal"]));
+    expect(asked).toContainEqual({ type: "set-main", tab: 1, uuid: "0022" });
+
+    const unpin = container.querySelector<HTMLButtonElement>("button[aria-label='Unpin Work as Main Entry']")!;
+    await act(async () => unpin.click());
+    await vi.waitFor(() => expect(asked).toContainEqual({ type: "set-main", tab: 1, uuid: null }));
+  });
+
+  it("remembers the first-picked Entry as the Main Entry unless turned off", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+
+    await openPopup();
+    const toggle = await vi.waitFor(() => {
+      const element = container.querySelector<HTMLButtonElement>("#auto-set-main");
+      expect(element?.getAttribute("aria-checked")).toBe("true");
+      return element!;
+    });
+    expect(container.textContent).toContain("Remember first-picked Entry as site default");
+
+    await act(async () => toggle.click());
+
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(stored.get("local:autoSetMainOnPick")).toBe(false);
+  });
+
+  it("adds a searched site to the Entry picked by default", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+
+    await openPopup();
+
+    await vi.waitFor(() =>
+      expect(container.querySelector("#add-site")?.getAttribute("aria-checked")).toBe("true"),
+    );
   });
 });

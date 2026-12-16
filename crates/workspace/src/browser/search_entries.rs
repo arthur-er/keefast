@@ -17,7 +17,9 @@ use keefast_core::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{BrowserReply, BrowserSession, Candidate, ProtocolError, Request, browser_hash, text};
+use super::{
+    Allowed, BrowserReply, BrowserSession, Candidate, ProtocolError, Request, browser_hash, text,
+};
 use crate::{OpenVault, VaultId, Workspace};
 
 /// The most Entries a search answers with: the palette shows the best few.
@@ -32,6 +34,9 @@ pub struct PickRequest {
     /// The hosts the Access decision is remembered for: the site's, and its form's if it
     /// submits elsewhere.
     hosts: Vec<String>,
+    /// The Pairings the extension picked with, as name and key: the Entry given stays the
+    /// site's on this connection only while one of them still pairs it with the Vault.
+    keys: Vec<(String, String)>,
     /// Whether to add the site to the Entry's URLs.
     add_url: bool,
     /// The `id` the extension sent, echoed back.
@@ -127,6 +132,7 @@ impl BrowserSession {
             entry,
             site,
             hosts,
+            keys,
             add_url: message.get("addUrl") == Some(&Value::Bool(true)),
             id: text(&message, "id").to_owned(),
             request,
@@ -134,8 +140,10 @@ impl BrowserSession {
     }
 
     /// The reply giving the picked Entry to the site, as `get-logins` gives Entries, with its
-    /// current TOTP code if it has TOTP.
-    fn picked_reply(&self, workspace: &Workspace, pick: &PickRequest) -> String {
+    /// current TOTP code if it has TOTP. The Entry is given to the site on this connection, as
+    /// `get-logins` gives it, so `get-totp` answers for it on the site's next step, such as its
+    /// 2FA page.
+    fn picked_reply(&mut self, workspace: &Workspace, pick: &PickRequest) -> String {
         let Some(open) = workspace.readable_vault(pick.vault) else {
             return self.error(&pick.request, ProtocolError::DatabaseNotOpened);
         };
@@ -143,6 +151,13 @@ impl BrowserSession {
         let Some(found) = found.iter().find(|found| found.entry.id() == pick.entry) else {
             return self.error(&pick.request, ProtocolError::NoLoginsFound);
         };
+        self.allowed.insert(
+            (pick.vault, pick.entry),
+            Allowed::Pick {
+                hosts: pick.hosts.clone(),
+                keys: pick.keys.clone(),
+            },
+        );
         let candidate = Candidate {
             vault: pick.vault,
             found: SiteEntry {
@@ -165,12 +180,13 @@ impl BrowserSession {
 
 impl Workspace {
     /// Gives the Entry the user picked in the command palette to the site: remembers it as
-    /// allowed there, adds the site to its URLs if asked, and returns the reply.
+    /// allowed there, adds the site to its URLs if asked, and returns the reply together with
+    /// whether the Vault was edited.
     pub(super) fn give_picked_entry(
         &mut self,
-        session: &BrowserSession,
+        session: &mut BrowserSession,
         pick: &PickRequest,
-    ) -> String {
+    ) -> (String, bool) {
         let edited = self.edit(pick.vault, |vault, now| {
             vault.remember_access(pick.entry, &pick.hosts, AccessDecision::Allow, now)?;
             if pick.add_url {
@@ -179,9 +195,12 @@ impl Workspace {
             Ok(())
         });
         if edited.is_err() {
-            return session.error(&pick.request, ProtocolError::NoLoginsFound);
+            return (
+                session.error(&pick.request, ProtocolError::NoLoginsFound),
+                false,
+            );
         }
-        session.picked_reply(self, pick)
+        (session.picked_reply(self, pick), true)
     }
 }
 

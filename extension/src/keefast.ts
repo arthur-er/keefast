@@ -65,6 +65,9 @@ export interface FoundEntry {
 /** The kinds of form other than logins that keefast's Plugins fill (ADR 0010). */
 export type FormKind = "payment";
 
+/** The fields of an Entry keefast copies to the clipboard for the context menu. */
+export type CopyableField = "username" | "password" | "totp";
+
 /** An Entry the user picked to fill a form: its title, and its values by `autocomplete` token. */
 export interface FormEntry {
   uuid: string;
@@ -377,6 +380,35 @@ export class KeefastClient {
   async totp(uuid: string): Promise<string | undefined> {
     const reply = await this.sendEncrypted("get-totp", { uuid });
     return typeof reply.totp === "string" && reply.totp !== "" ? reply.totp : undefined;
+  }
+
+  /**
+   * Asks keefast to copy a field of the Entry `uuid` to the clipboard itself, for the page at
+   * `url`: the copy brings the value neither here nor to the page, and keefast clears it after
+   * its wait (ADR 0004). keefast copies only from an Entry the site may have, as filling it would.
+   * Says whether it copied: not when the field is empty, nor when keefast won't give the Entry
+   * to the site.
+   */
+  async copyField(
+    uuid: string,
+    field: CopyableField,
+    url: string,
+    submitUrl?: string,
+  ): Promise<boolean> {
+    const pairings = await this.store.load();
+    try {
+      const reply = await this.sendEncrypted("keefast-copy-field", {
+        uuid,
+        field,
+        url,
+        submitUrl: submitUrl ?? url,
+        keys: pairings.map(({ id, key }) => ({ id, key })),
+      });
+      return reply.copied === true;
+    } catch (error) {
+      if (error instanceof KeefastError && error.code === NO_LOGINS_FOUND) return false;
+      throw error;
+    }
   }
 
   /**
