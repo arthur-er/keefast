@@ -130,6 +130,19 @@ impl Browser {
         self.extension.open(&sent, &reply)
     }
 
+    /// Picks the Entry in the command palette for the page at `url`, as the user does.
+    fn pick_entry(&mut self, title: &str, url: &str, add_url: bool) -> Value {
+        let uuid = self.entry(title).to_hex();
+        let sent = self
+            .extension
+            .pick_entry(&uuid, url, &[("Home", &self.id_key)], add_url);
+        let reply = self
+            .workspace
+            .handle_browser_request(FIRST, &sent.json)
+            .expect("answered at once");
+        self.extension.open(&sent, &reply)
+    }
+
     /// Saves the Vault, whose Pairing and TOTP are unsaved changes, and locks it with `lock`,
     /// then unlocks it again.
     fn lock_and_unlock(&mut self, lock: impl FnOnce(&mut Workspace) -> Vec<PendingSave>) {
@@ -531,4 +544,61 @@ fn generate_password_echoes_the_request_id() {
 
     assert_eq!(parse(&reply)["requestID"], "gen-1");
     assert!(browser.extension.open(&sent, &reply)["password"].is_string());
+}
+
+#[test]
+fn get_totp_answers_for_an_entry_picked_in_the_palette_with_the_site_added_to_it() {
+    let mut browser = Browser::paired();
+    let other = browser.with_totp("Other site");
+
+    browser.pick_entry("Other site", "https://unrelated.test/login", true);
+    let message = browser.get_totp(&other.to_hex());
+
+    assert_eq!(message["totp"], RFC_CODE);
+}
+
+#[test]
+fn get_totp_answers_for_an_entry_picked_in_the_palette_without_the_site_added_to_it() {
+    let mut browser = Browser::paired();
+    let other = browser.with_totp("Other site");
+
+    browser.pick_entry("Other site", "https://unrelated.test/login", false);
+    let message = browser.get_totp(&other.to_hex());
+
+    assert_eq!(message["totp"], RFC_CODE);
+}
+
+#[test]
+fn get_totp_stops_answering_for_a_picked_entry_once_its_access_is_forgotten_or_the_pairing_revoked()
+{
+    let mut browser = Browser::paired();
+    let other = browser.with_totp("Other site");
+    browser.pick_entry("Other site", "https://unrelated.test/login", false);
+    assert_eq!(browser.get_totp(&other.to_hex())["totp"], RFC_CODE);
+
+    browser
+        .workspace
+        .forget_access(browser.vault, other, None)
+        .unwrap();
+    assert_eq!(browser.get_totp(&other.to_hex())["totp"], "");
+
+    // Picked again, then the Pairing revoked: the extension loses the Entry at once.
+    browser.pick_entry("Other site", "https://unrelated.test/login", false);
+    assert_eq!(browser.get_totp(&other.to_hex())["totp"], RFC_CODE);
+    browser
+        .workspace
+        .revoke_pairing(browser.vault, "Home")
+        .unwrap();
+    assert_eq!(browser.get_totp(&other.to_hex())["totp"], "");
+}
+
+#[test]
+fn get_totp_still_answers_for_a_picked_entry_once_its_vault_is_unlocked_again() {
+    let mut browser = Browser::paired();
+    let other = browser.with_totp("Other site");
+    browser.pick_entry("Other site", "https://unrelated.test/login", false);
+
+    browser.lock_and_unlock(|workspace| workspace.lock_all(&mut FakeClipboard::default()));
+
+    assert_eq!(browser.get_totp(&other.to_hex())["totp"], RFC_CODE);
 }

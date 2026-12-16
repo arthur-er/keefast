@@ -28,4 +28,14 @@ describe("manifest", () => {
   it("runs in every page only once the user allows it", () => {
     expect(manifest.optional_host_permissions).toEqual(["<all_urls>"]);
   });
+
+  it("adds its context menu items without a host permission", () => {
+    expect(manifest.permissions).toEqual([
+      "activeTab",
+      "contextMenus",
+      "nativeMessaging",
+      "scripting",
+      "storage",
+    ]);
+  });
 });

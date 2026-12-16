@@ -8,6 +8,7 @@ import { defineUnlistedScript } from "wxt/utils/define-unlisted-script";
 import { FieldIcons } from "../field-icons";
 import type { PageAnswers, PageMessage, TabMessage } from "../messages";
 import { hostPalette } from "../palette-host";
+import { watchContextTarget } from "../target-fill";
 
 declare global {
   // In the extension's isolated world: the page's own scripts can't see it.
@@ -32,7 +33,7 @@ export default defineUnlistedScript(async () => {
   const icons = new FieldIcons(
     document,
     {
-      click: (field) => ask({ type: "field-click", field }),
+      click: (field, choose) => ask({ type: "field-click", field, choose }),
       async connect() {
         const answer = await ask({ type: "connect" });
         return answer.ok ? { ok: true } : answer;
@@ -42,6 +43,7 @@ export default defineUnlistedScript(async () => {
   );
   globalThis.keefastFields = icons;
   icons.start();
+  if (!inFrame) watchContextTarget(document);
   const hide = () => {
     icons.stop();
     if (globalThis.keefastFields === icons) globalThis.keefastFields = undefined;

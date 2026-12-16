@@ -1,11 +1,22 @@
-// The command palette, framed over the page by keefast's icon in a field or the shortcut. It
-// lists the site's Entries, searches the paired Vaults for others as the user types, and fills
-// the one picked; or, for a new password field, shows a password from keefast's generator to
-// fill; or, for a payment form, lists the Entries with a Card to fill one (ADR 0010). It shows
-// no passwords but a generated one, and no Card's values (ADR 0007).
+// The command palette, framed over the page by keefast's icon in a field, the shortcut or the
+// context menu. It lists the site's Entries, its Main Entry first, searches the paired Vaults for
+// others as the user types, and fills the one picked, or one field of it, or has keefast copy a
+// field of it; it pins and unpins the site's Main Entry. Or, for a new password field, it shows a
+// password from keefast's generator to fill; or, for a payment form, lists the Entries with a
+// Card to fill one (ADR 0010). It shows no passwords but a generated one, and no Card's values
+// (ADR 0007).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browser } from "wxt/browser";
-import { CreditCard, EyeOff, KeyRound, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import {
+  CreditCard,
+  EyeOff,
+  KeyRound,
+  LoaderCircle,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -130,18 +141,33 @@ function Message({ title, detail }: Problem) {
   );
 }
 
+function fieldLabel(field: "username" | "password" | "totp"): string {
+  return field === "totp" ? "TOTP" : field;
+}
+
+/** Moves `mainUuid` to the top of `entries`, preserving the relative order of the others. */
+function sortMainFirst(entries: EntrySummary[], mainUuid?: string): EntrySummary[] {
+  if (!mainUuid) return entries;
+  const index = entries.findIndex((entry) => entry.uuid === mainUuid);
+  if (index <= 0) return entries;
+  return [entries[index]!, ...entries.slice(0, index), ...entries.slice(index + 1)];
+}
+
 function Entries({ start }: { start: PaletteStart }) {
-  const { site, entries } = start;
+  const { site, entries, fillPart, copyField } = start;
+  const isCopy = start.mode === "copy" && copyField !== undefined;
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<FoundEntry[]>([]);
   const [searching, setSearching] = useState(false);
   const [notice, setNotice] = useState<Problem>();
   const [filling, setFilling] = useState<string>();
+  const [mainEntry, setMainEntry] = useState(start.mainEntry);
   const searched = useRef(0);
 
+  const ordered = useMemo(() => sortMainFirst(entries, mainEntry), [entries, mainEntry]);
   const listed = useMemo(
-    () => (query.trim() ? entries.filter((entry) => matches(entry, query)) : entries),
-    [entries, query],
+    () => (query.trim() ? ordered.filter((entry) => matches(entry, query)) : ordered),
+    [ordered, query],
   );
   const others = useMemo(() => {
     const forSite = new Set(entries.map(({ uuid }) => uuid));
@@ -167,25 +193,52 @@ function Entries({ start }: { start: PaletteStart }) {
     return () => clearTimeout(timer);
   }, [query]);
 
-  const fill = useCallback(async (uuid: string, isFound: boolean) => {
-    setFilling(uuid);
-    setNotice(undefined);
-    const answer = await ask({ type: "fill", uuid, found: isFound });
-    setFilling(undefined);
-    // Once filled, keefast closes the palette.
-    if (!answer.ok) setNotice(problem(answer.reason));
-    else if (!answer.value) {
-      setNotice({
-        title: "Nothing was filled.",
-        detail: "This page changed, or has no field for this Entry any more.",
-      });
-    }
-  }, []);
+  const toggleMain = useCallback(
+    async (uuid: string) => {
+      const next = mainEntry === uuid ? null : uuid;
+      const answer = await ask({ type: "set-main", uuid: next });
+      if (answer.ok) setMainEntry(next ?? undefined);
+      else setNotice(problem(answer.reason));
+    },
+    [mainEntry],
+  );
+
+  const selectEntry = useCallback(
+    async (uuid: string, isFound: boolean) => {
+      setFilling(uuid);
+      setNotice(undefined);
+      const answer = isCopy
+        ? await ask({ type: "copy", uuid, found: isFound })
+        : await ask({ type: "fill", uuid, found: isFound });
+      setFilling(undefined);
+      // Once done, keefast closes the palette.
+      if (!answer.ok) setNotice(problem(answer.reason));
+      else if (!answer.value) {
+        setNotice(
+          isCopy
+            ? {
+                title: "Nothing was copied.",
+                detail: "That field is empty, or keefast no longer allows it here.",
+              }
+            : {
+                title: "Nothing was filled.",
+                detail: "This page changed, or has no field for this Entry any more.",
+              },
+        );
+      }
+    },
+    [isCopy],
+  );
 
   const nothingForSite = entries.length === 0 && !query.trim();
+  const siteHeading = isCopy
+    ? `Copy ${fieldLabel(copyField)} for ${site}`
+    : fillPart && fillPart !== "login"
+      ? `Fill ${fieldLabel(fillPart)} for ${site}`
+      : `For ${site}`;
 
   return (
-    <Command shouldFilter={false} loop label="Fill with keefast">
+    <Command shouldFilter={false} loop label={isCopy ? "Copy with keefast" : "Fill with keefast"}>
       <CommandInput
         autoFocus
         value={query}
@@ -207,13 +260,15 @@ function Entries({ start }: { start: PaletteStart }) {
           </div>
         )}
         {listed.length > 0 && (
-          <CommandGroup heading={`For ${site}`}>
+          <CommandGroup heading={siteHeading}>
             {listed.map((entry) => (
               <EntryItem
                 key={entry.uuid}
                 entry={entry}
                 filling={filling === entry.uuid}
-                onSelect={() => void fill(entry.uuid, false)}
+                isMain={entry.uuid === mainEntry}
+                onToggleMain={() => void toggleMain(entry.uuid)}
+                onSelect={() => void selectEntry(entry.uuid, false)}
               />
             ))}
           </CommandGroup>
@@ -225,7 +280,7 @@ function Entries({ start }: { start: PaletteStart }) {
                 key={entry.uuid}
                 entry={entry}
                 filling={filling === entry.uuid}
-                onSelect={() => void fill(entry.uuid, true)}
+                onSelect={() => void selectEntry(entry.uuid, true)}
               />
             ))}
             {others.length === 0 && (
@@ -236,7 +291,7 @@ function Entries({ start }: { start: PaletteStart }) {
           </CommandGroup>
         )}
       </CommandList>
-      <Footer site={site} />
+      <Footer site={site} action={isCopy ? "copy" : "fill"} />
     </Command>
   );
 }
@@ -244,18 +299,28 @@ function Entries({ start }: { start: PaletteStart }) {
 function EntryItem({
   entry,
   filling,
+  isMain = false,
+  onToggleMain,
   onSelect,
 }: {
   entry: EntrySummary | FoundEntry;
   filling: boolean;
+  isMain?: boolean;
+  onToggleMain?: () => void;
   onSelect: () => void;
 }) {
+  const label = entry.name || entry.username;
   return (
     <CommandItem value={entry.uuid} onSelect={onSelect} className="gap-3 py-2">
       {filling ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="truncate font-medium">{entry.name || entry.username}</span>
+          <span className="truncate font-medium">{label}</span>
+          {isMain && (
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+              Main
+            </Badge>
+          )}
           {entry.hasTotp && (
             <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
               TOTP
@@ -267,7 +332,30 @@ function EntryItem({
         )}
       </div>
       {entry.group && (
-        <span className="max-w-[40%] truncate text-xs text-muted-foreground">{entry.group}</span>
+        <span className="max-w-[35%] truncate text-xs text-muted-foreground">{entry.group}</span>
+      )}
+      {onToggleMain && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-pressed={isMain}
+          aria-label={isMain ? `Unpin ${label} as Main Entry` : `Pin ${label} as Main Entry`}
+          title={isMain ? "Unpin Main Entry" : "Pin as Main Entry"}
+          className={
+            isMain
+              ? "text-foreground"
+              : "text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100"
+          }
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleMain();
+          }}
+        >
+          {isMain ? <PinOff /> : <Pin />}
+        </Button>
       )}
     </CommandItem>
   );
@@ -376,7 +464,7 @@ function Cards({ start }: { start: PaletteStart }) {
 }
 
 /** Keys to use, and hiding keefast on the site: out of the list, so Enter never picks it. */
-function Footer({ site }: { site: string }) {
+function Footer({ site, action = "fill" }: { site: string; action?: string }) {
   return (
     <div className="flex items-center gap-3 border-t px-3 py-1.5 text-xs text-muted-foreground">
       <Button
@@ -393,7 +481,7 @@ function Footer({ site }: { site: string }) {
         <Key>↓</Key> to move
       </span>
       <span>
-        <Key>Enter</Key> to fill
+        <Key>Enter</Key> to {action}
       </span>
       <span>
         <Key>Esc</Key> to close

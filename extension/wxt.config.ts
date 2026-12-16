@@ -17,7 +17,7 @@ export default defineConfig({
     minimum_chrome_version: "127",
     // Fixes the extension ID keefast's native host allows (crates/workspace/src/browser_hosts.rs).
     key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq7VveDeO1OCS7BsWExpznkfg/2h1h0UTo5iS9KQSR1bPVIFmDFh3926LGk/3j2DD6T9Jw2ObOlvzm0KXbzKlznMoGjnYImRI5L5N5sDEcBC9STBYsz5LtB8+9Y9TOPsJZRv1MQqigeXn6BPoJtdUZTOf/owsWqz+RZh23ODPy8GDEtWS8Adpo/R2b4uruwPbko8KUgP/jVBjqaJc+8d3nUHxFaqfCNpgle6MTflCTn6sFveH4P7+PgDyqkTD30143/hdCF52ZU1YauhirxK6+W5XxlK2zULLbwR0lpq7RZS0i6o2aA4mAaGrWWsSIPtdXBp3f2ndmbL2JqfoQBqFlQIDAQAB",
-    permissions: ["activeTab", "nativeMessaging", "scripting", "storage"],
+    permissions: ["activeTab", "contextMenus", "nativeMessaging", "scripting", "storage"],
     // Granted only when the user turns on keefast in sign-in fields (ADR 0007).
     optional_host_permissions: ["<all_urls>"],
     action: {

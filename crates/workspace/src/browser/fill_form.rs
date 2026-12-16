@@ -175,14 +175,22 @@ impl Workspace {
     }
 
     /// Fills a form from the Entry the user picked in the command palette: remembers it as
-    /// allowed for the hosts the values go to, and returns the reply with its values.
-    pub(super) fn give_form(&mut self, session: &BrowserSession, pick: &FormPick) -> String {
+    /// allowed for the hosts the values go to, and returns the reply with its values together
+    /// with whether the Vault was edited.
+    pub(super) fn give_form(
+        &mut self,
+        session: &BrowserSession,
+        pick: &FormPick,
+    ) -> (String, bool) {
         let edited = self.edit(pick.vault, |vault, now| {
             vault.remember_access(pick.entry, &pick.hosts, AccessDecision::Allow, now)
         });
         if edited.is_err() {
-            return session.error(&pick.request, ProtocolError::NoLoginsFound);
+            return (
+                session.error(&pick.request, ProtocolError::NoLoginsFound),
+                false,
+            );
         }
-        session.form_reply(self, pick)
+        (session.form_reply(self, pick), true)
     }
 }

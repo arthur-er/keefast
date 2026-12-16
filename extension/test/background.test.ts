@@ -12,6 +12,11 @@ function createBrowserMock(keefast: FakeKeefast) {
     onPermissionsAdded: [] as (() => void | Promise<void>)[],
     onPermissionsRemoved: [] as (() => void | Promise<void>)[],
     onTabRemoved: [] as ((tabId: number) => void)[],
+    onInstalled: [] as (() => void)[],
+    onContextMenuClicked: [] as ((
+      info: { menuItemId: string | number; frameUrl?: string },
+      tab?: { id?: number },
+    ) => void)[],
   };
 
   let allSitesGranted = false;
@@ -21,6 +26,8 @@ function createBrowserMock(keefast: FakeKeefast) {
   const executedScripts: { target: { tabId: number; allFrames?: boolean; documentIds?: string[] }; files?: string[] }[] = [];
   const filledTabs: { tabId: number; origin: string; credentials: Credentials }[] = [];
   let popupOpened = 0;
+  const contextMenuItems: { id: string; title?: string }[] = [];
+  const badges = new Map<number, string>();
 
   const browser = {
     runtime: {
@@ -39,7 +46,9 @@ function createBrowserMock(keefast: FakeKeefast) {
       onMessage: {
         addListener: (fn: (typeof listeners.onMessage)[number]) => listeners.onMessage.push(fn),
       },
-      onInstalled: { addListener: () => {} },
+      onInstalled: {
+        addListener: (fn: () => void) => listeners.onInstalled.push(fn),
+      },
       onStartup: { addListener: () => {} },
     },
     storage: {
@@ -122,6 +131,23 @@ function createBrowserMock(keefast: FakeKeefast) {
       openPopup: vi.fn(async () => {
         popupOpened += 1;
       }),
+      setBadgeText: vi.fn(async ({ tabId, text }: { tabId: number; text: string }) => {
+        badges.set(tabId, text);
+      }),
+      setBadgeBackgroundColor: vi.fn(async () => {}),
+    },
+    contextMenus: {
+      removeAll: vi.fn(async () => {
+        contextMenuItems.length = 0;
+      }),
+      create: vi.fn((item: { id: string; title?: string }, done?: () => void) => {
+        contextMenuItems.push(item);
+        done?.();
+      }),
+      onClicked: {
+        addListener: (fn: (typeof listeners.onContextMenuClicked)[number]) =>
+          listeners.onContextMenuClicked.push(fn),
+      },
     },
   };
 
@@ -144,6 +170,8 @@ function createBrowserMock(keefast: FakeKeefast) {
     executedScripts,
     filledTabs,
     registeredScripts,
+    contextMenuItems,
+    badges,
     sendRuntimeMessage,
     get popupOpened() {
       return popupOpened;
@@ -397,5 +425,218 @@ describe("Field icons permission and frame injection", () => {
         options: {},
       });
     });
+  });
+});
+
+describe("Main Entry, Shift+click and the context menu", () => {
+  const alice = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+  const bob = { uuid: "0022", name: "Shop (Bob)", username: "bob@example.com", password: "hunter2" };
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+
+  function openSignIn(tabId: number) {
+    mock.openTabs.set(tabId, {
+      id: tabId,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", signIn),
+    });
+  }
+
+  async function pressShortcut(tabId: number) {
+    for (const listener of mock.listeners.onCommand) {
+      await listener("fill", { id: tabId });
+    }
+  }
+
+  async function clickMenu(tabId: number, menuItemId: string) {
+    for (const listener of mock.listeners.onContextMenuClicked) {
+      listener({ menuItemId }, { id: tabId });
+    }
+  }
+
+  /** The URL of the Command palette keefast opened in the tab, if it did. */
+  function paletteUrl(tabId: number): string | undefined {
+    const opened = mock.sentTabMessages.filter(
+      (entry) =>
+        entry.tabId === tabId && (entry.message as { type?: string }).type === "open-palette",
+    );
+    return (opened.at(-1)?.message as { url?: string } | undefined)?.url;
+  }
+
+  /** Sends `request` from the Command palette open in the tab, as its page would. */
+  async function fromPalette<T>(tabId: number, request: object): Promise<T> {
+    const url = paletteUrl(tabId)!;
+    const token = new URL(url).hash.slice(1);
+    const answer = await mock.sendRuntimeMessage<{ ok: true; value: T }>(
+      { type: "palette", token, request },
+      { id: "ext-id", tab: { id: tabId }, url },
+    );
+    return answer.value;
+  }
+
+  const filledWith = (credentials: Credentials) => [
+    { tabId: 1, origin: "https://shop.test", credentials },
+  ];
+
+  it("fills a site's Main Entry from the shortcut among several Entries", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    storageState.set("local:siteDefaults", { "https://shop.test": "0022" });
+    openSignIn(1);
+
+    await pressShortcut(1);
+
+    expect(mock.filledTabs).toEqual(
+      filledWith({ username: "bob@example.com", password: "hunter2" }),
+    );
+    expect(paletteUrl(1)).toBeUndefined();
+  });
+
+  it("opens the Command palette when the Main Entry is no longer among the site's Entries", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    storageState.set("local:siteDefaults", { "https://shop.test": "0099" });
+    openSignIn(1);
+
+    await pressShortcut(1);
+
+    expect(mock.filledTabs).toEqual([]);
+    expect(paletteUrl(1)).toBeDefined();
+  });
+
+  it("opens the Command palette on Shift+click even when the site has one Entry", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    const sender = {
+      id: "ext-id",
+      tab: { id: 1, url: "https://shop.test/login" },
+      url: "https://shop.test/login",
+      frameId: 0,
+    };
+
+    const chosen = await mock.sendRuntimeMessage(
+      { type: "field-click", field: "login", choose: true },
+      sender,
+    );
+
+    expect(chosen).toEqual({ kind: "palette" });
+    expect(mock.filledTabs).toEqual([]);
+    expect(await fromPalette<{ mode: string }>(1, { type: "open" })).toMatchObject({
+      mode: "entries",
+    });
+  });
+
+  it("fills the site's only Entry on a plain click", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+
+    const answer = await mock.sendRuntimeMessage(
+      { type: "field-click", field: "login" },
+      {
+        id: "ext-id",
+        tab: { id: 1, url: "https://shop.test/login" },
+        url: "https://shop.test/login",
+        frameId: 0,
+      },
+    );
+
+    expect(answer).toEqual({ kind: "filled" });
+    expect(mock.filledTabs).toEqual(
+      filledWith({ username: "alice@example.com", password: "s3cret" }),
+    );
+  });
+
+  it("remembers the first Entry picked in the Command palette as the Main Entry and lists it first", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    openSignIn(1);
+    await pressShortcut(1);
+    await fromPalette(1, { type: "open" });
+
+    expect(await fromPalette(1, { type: "fill", uuid: "0022" })).toBe(true);
+    expect(storageState.get("local:siteDefaults")).toEqual({ "https://shop.test": "0022" });
+
+    await pressShortcut(1);
+    expect(mock.filledTabs.at(-1)?.credentials.username).toBe("bob@example.com");
+  });
+
+  it("pins and unpins the Main Entry from the Command palette", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    storageState.set("local:autoSetMainOnPick", false);
+    openSignIn(1);
+    await pressShortcut(1);
+
+    await fromPalette(1, { type: "set-main", uuid: "0022" });
+    const listed = await fromPalette<{ entries: { uuid: string }[]; mainEntry?: string }>(1, {
+      type: "open",
+    });
+    expect(listed.mainEntry).toBe("0022");
+    expect(listed.entries.map((entry) => entry.uuid)).toEqual(["0022", "0011"]);
+
+    await fromPalette(1, { type: "set-main", uuid: null });
+    expect(storageState.get("local:siteDefaults")).toEqual({});
+  });
+
+  it("pins the Main Entry from the popup", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    openSignIn(1);
+
+    await mock.sendRuntimeMessage({ type: "set-main", tab: 1, uuid: "0011" });
+
+    expect(storageState.get("local:siteDefaults")).toEqual({ "https://shop.test": "0011" });
+  });
+
+  it("adds its context menu items when installed", async () => {
+    for (const listener of mock.listeners.onInstalled) listener();
+
+    await vi.waitFor(() =>
+      expect(mock.contextMenuItems.map((item) => item.id)).toEqual(
+        expect.arrayContaining([
+          "keefast-choose",
+          "keefast-fill",
+          "keefast-fill-card",
+          "keefast-copy-password",
+        ]),
+      ),
+    );
+  });
+
+  it("copies the site's only Entry's password through keefast from the context menu, never through the page or storage", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+
+    await clickMenu(1, "keefast-copy-password");
+
+    await vi.waitFor(() => expect(mock.badges.get(1)).toBe("✓"));
+    expect(keefast.copied).toEqual([{ uuid: "0011", field: "password", value: "s3cret" }]);
+    expect(mock.filledTabs).toEqual([]);
+    expect(JSON.stringify(mock.sentTabMessages)).not.toContain("s3cret");
+    expect(JSON.stringify([...storageState.values()])).not.toContain("s3cret");
+  });
+
+  it("opens the copy Command palette on a site with several Entries and no Main Entry", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, bob]);
+    openSignIn(1);
+
+    await clickMenu(1, "keefast-copy-username");
+
+    await vi.waitFor(() => expect(paletteUrl(1)).toBeDefined());
+    expect(await fromPalette(1, { type: "open" })).toMatchObject({
+      mode: "copy",
+      copyField: "username",
+    });
+    expect(await fromPalette(1, { type: "copy", uuid: "0022" })).toBe(true);
+    expect(keefast.copied).toEqual([{ uuid: "0022", field: "username", value: "bob@example.com" }]);
   });
 });
