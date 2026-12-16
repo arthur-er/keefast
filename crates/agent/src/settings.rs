@@ -899,6 +899,27 @@ impl AgentSettingsExt for Workspace {
             // stored with: a Group taken out of the scope leaves the list too, so that it never
             // reaches more than was left. None is added, so it never reaches more than before.
             stored.readable.retain(|group| scope.contains(group));
+            // A Standing approval on a Group the narrower scope no longer reaches is left empty,
+            // so a later wider scope doesn't bring it back. One on a Group out of reach already,
+            // as one in the Recycle Bin, isn't this change's to remove: it answers again once
+            // its Group is back.
+            let open = self
+                .readable_vault(vault)
+                .ok_or(EditVaultError::VaultNotOpen)?;
+            let narrowed = AgentPairing {
+                scope: scope.clone(),
+                ..pairing.clone()
+            };
+            let reaches = |pairing: &AgentPairing, group: GroupId| {
+                standing::reaches_group(open.vault(), pairing, settings.agent_group, group)
+            };
+            items.extend(
+                settings
+                    .standing_approvals(&pairing.id)
+                    .map(StandingApprovalItem::group)
+                    .filter(|group| reaches(pairing, *group) && !reaches(&narrowed, *group))
+                    .map(|group| standing::removed_item(&pairing.id, group)),
+            );
         }
         if stored.create != pairing.stored.create || stored.readable != pairing.stored.readable {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");

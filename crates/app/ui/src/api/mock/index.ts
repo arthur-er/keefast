@@ -1564,8 +1564,12 @@ export function createMockBackend(): Backend & {
       const v = vault(id);
       const pairing = v.agentPairings?.find((p) => p.id === pairingId);
       if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+      // A narrower scope removes the Standing approvals on Groups it no longer reaches.
+      const before = reachedGroups(v, pairing);
       pairing.scope = [...new Set(scope)];
       pairing.canCreate = canCreate;
+      const after = reachedGroups(v, pairing);
+      pairing.standingApprovals = pairing.standingApprovals?.filter((approval) => !before.has(approval.group) || after.has(approval.group));
       edited(v);
       return null;
     }),

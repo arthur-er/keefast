@@ -316,6 +316,11 @@ impl StandingApprovalsExt for Workspace {
     }
 }
 
+/// The item that leaves `pairing`'s Standing approval on `group` empty.
+pub(crate) fn removed_item(pairing: &AgentPairingId, group: GroupId) -> (String, String) {
+    (key(pairing, group), String::new())
+}
+
 /// The items that leave every Standing approval of `pairing` empty, as revoking it does.
 pub(crate) fn removed_items(
     items: &[(AgentPairingId, StandingApprovalItem)],
@@ -324,6 +329,6 @@ pub(crate) fn removed_items(
     items
         .iter()
         .filter(|(of, _)| of == pairing)
-        .map(|(_, item)| (key(pairing, item.group()), String::new()))
+        .map(|(_, item)| removed_item(pairing, item.group()))
         .collect()
 }

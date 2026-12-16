@@ -31,6 +31,7 @@ const CREATE_NOTE = "It can save secrets it mints, and set their fields. It neve
 const GATEWAYS_NOTE =
   "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Groups you give it. It gets a value each time it uses one, without asking, and every use is logged. A Headless host serving this Vault answers it.";
 const SCOPE_NOTE = "Besides its own subgroup. A Group brings its subgroups with it.";
+const AGENT_SCOPE_NOTE = `${SCOPE_NOTE} Taking a Group out removes its Standing approvals on the Groups it no longer reaches.`;
 const WRITE_LABEL = "Creates and changes logins in its own subgroup";
 const WRITE_NOTE = "It can save logins its agents make and change their passwords. It never deletes, and its changes stay in each Entry's history.";
 
@@ -478,7 +479,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
           </PopoverTrigger>
           <RowPop onClose={() => setReading(false)}>
             <h4>What “{pairing.name}” reaches</h4>
-            <p>{SCOPE_NOTE}</p>
+            <p>{AGENT_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
               own={pairing.group}

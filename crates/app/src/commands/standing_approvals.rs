@@ -208,6 +208,7 @@ mod tests {
         let agents = workspace.create_group(vault, root, "Agents").unwrap();
         let dev = workspace.create_group(vault, root, "Dev").unwrap();
         let ci = workspace.create_group(vault, dev, "CI").unwrap();
+        let old = workspace.create_group(vault, root, "Old").unwrap();
         workspace.set_agent_group(vault, agents).unwrap();
         let claude = workspace
             .create_agent_pairing(vault, "claude", vec![root], false)
@@ -230,9 +231,8 @@ mod tests {
         approve(&mut workspace, ci, Some(now), false);
         approve(&mut workspace, root, None, true);
         approve(&mut workspace, dev, None, false);
-        workspace
-            .set_agent_pairing_access(vault, id, vec![dev], false)
-            .unwrap();
+        approve(&mut workspace, old, None, false);
+        workspace.delete_group(vault, old).unwrap();
 
         let shown = views(workspace.vault(vault).unwrap().vault(), id, now);
 
@@ -252,9 +252,10 @@ mod tests {
         assert_eq!(
             rows,
             [
-                (String::new(), false, false, true, None),
+                (String::new(), true, false, true, None),
                 ("Dev".to_owned(), true, false, false, None),
                 ("Dev/CI".to_owned(), true, true, false, Some(end)),
+                ("Recycle Bin/Old".to_owned(), false, false, false, None),
             ]
         );
         assert!(Timestamp::from_unix_seconds(end.into()) == now);

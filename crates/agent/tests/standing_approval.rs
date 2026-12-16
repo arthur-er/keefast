@@ -791,21 +791,81 @@ fn an_http_request_whose_approval_ends_while_another_entry_is_asked_about_sends_
 #[test]
 fn an_approval_never_widens_what_the_pairing_reaches() {
     let fixture = Fixture::new();
-    fixture.approve(fixture.personal, None, false);
-    fixture.approve(fixture.root, None, false);
-
     fixture.give(vec![fixture.dev]);
+    fixture.approve(fixture.dev, None, true);
+    let pairing = fixture.pairing();
 
+    // Its approvals reach only Groups it reaches, so only its scope's Entries are named.
     let outside = fixture.run("gh", &[BANK]).unwrap_err();
+    let on_root = fixture.workspace().set_standing_approval(
+        fixture.vault,
+        &pairing,
+        StandingApproval {
+            group: fixture.root,
+            ends_at: None,
+            shells: true,
+        },
+    );
+
     assert!(
         matches!(outside, AgentError::UnknownReference(_)),
         "{outside:?}"
     );
-    // The approval on the root Group, now outside its scope, no longer answers in Dev.
-    assert!(not_allowed(fixture.run("gh", &[GITHUB]).unwrap_err()));
-    // Given back the Whole Vault, both approvals answer again.
+    assert_eq!(on_root, Err(AgentSettingsError::NotInPairingScope));
+    assert!(fixture.asked_about().is_empty());
+}
+
+#[test]
+fn narrowing_the_scope_removes_the_approvals_on_groups_it_no_longer_reaches() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.personal, None, false);
+    fixture.approve(fixture.root, None, false);
+    fixture.approve(fixture.ci, None, false);
+
+    fixture.give(vec![fixture.dev]);
+    let outside = fixture.run("gh", &[BANK]).unwrap_err();
+    let in_dev = fixture.run("gh", &[GITHUB]).unwrap_err();
+    let in_ci = fixture.run("gh", &[DEPLOY_KEY]);
+    // Given back the Whole Vault, the approvals it lost don't come back with it.
     fixture.give(vec![fixture.root]);
-    assert!(fixture.run("gh", &[BANK, GITHUB]).is_ok());
+    let widened = fixture.run("gh", &[BANK, GITHUB]).unwrap_err();
+
+    assert!(
+        matches!(outside, AgentError::UnknownReference(_)),
+        "{outside:?}"
+    );
+    assert!(not_allowed(in_dev));
+    assert!(in_ci.is_ok());
+    assert!(not_allowed(widened));
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    let left: Vec<GroupId> = settings
+        .standing_approvals(&fixture.pairing())
+        .map(StandingApprovalItem::group)
+        .collect();
+    assert_eq!(left, [fixture.ci]);
+}
+
+#[test]
+fn an_approval_on_a_group_in_the_recycle_bin_outlasts_a_scope_change_and_answers_once_it_is_back() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.ci, None, false);
+    fixture
+        .workspace()
+        .delete_group(fixture.vault, fixture.ci)
+        .unwrap();
+
+    // Out of its reach before and after, its approval isn't the scope change's to remove.
+    fixture.give(vec![fixture.dev]);
+    fixture
+        .workspace()
+        .move_group(fixture.vault, fixture.ci, fixture.dev)
+        .unwrap();
+
+    assert_eq!(
+        fixture.run("gh", &[DEPLOY_KEY]).unwrap(),
+        ["deploy key-value"]
+    );
+    assert!(fixture.asked_about().is_empty());
 }
 
 #[test]
