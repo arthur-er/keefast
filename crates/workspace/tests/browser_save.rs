@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use keefast_core::{DEFAULT_BROWSER_GROUP, EditError, EntryId, GroupId};
 use keefast_workspace::{
-    AppConfig, ConnectionId, EditVaultError, EntryScope, LoginTarget, Outgoing, PendingLogin,
-    UnlockSecrets, VaultId, VaultLocation, View, Workspace,
+    AppConfig, ConnectionId, EditVaultError, EntryScope, LoginEdits, LoginTarget, Outgoing,
+    PendingLogin, UnlockSecrets, VaultId, VaultLocation, View, Workspace,
 };
 use secrecy::ExposeSecret;
 use serde_json::Value;
@@ -607,4 +607,138 @@ fn a_login_cannot_go_to_the_recycle_bin() {
         Err(EditVaultError::Edit(EditError::InRecycleBin))
     );
     assert!(browser.workspace.pending_login().is_some());
+}
+
+#[test]
+fn a_login_keefast_already_has_for_the_site_is_answered_saved_without_asking_the_user() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    let example = browser.entry_titled(vaults[0], "Example");
+    let history = browser
+        .workspace
+        .entry(vaults[0], example)
+        .unwrap()
+        .history()
+        .len();
+    let sent = browser
+        .extension
+        .set_login(EXAMPLE, "alice", "example-secret", None, None);
+
+    let reply = browser.request(&sent).expect("answered at once");
+
+    let message = browser.extension.open(&sent, &reply);
+    assert_eq!(message["error"], "success");
+    assert!(browser.workspace.pending_login().is_none());
+    // Nothing saved: the Entry is as it was, and there is no Browser group.
+    let entry = browser.workspace.entry(vaults[0], example).unwrap();
+    assert_eq!(entry.history().len(), history);
+    assert_eq!(browser.top_group(vaults[0], DEFAULT_BROWSER_GROUP), None);
+}
+
+#[test]
+fn the_same_password_under_another_username_still_asks_the_user() {
+    let (mut browser, _) = Browser::new(&[personal_vault()]);
+    let sent =
+        browser
+            .extension
+            .set_login(EXAMPLE, "alice@example.com", "example-secret", None, None);
+
+    browser.ask(&sent);
+}
+
+#[test]
+fn a_login_only_a_vault_the_extension_is_not_paired_with_has_still_asks_the_user() {
+    let (mut browser, vaults) = Browser::new(&[work_vault()]);
+    let example = browser.entry_titled(vaults[1], "Example");
+    browser
+        .workspace
+        .delete_entry(vaults[1], example)
+        .expect("deletes the work Vault's copy");
+    let sent = browser
+        .extension
+        .set_login(EXAMPLE, "alice", "example-secret", None, None);
+
+    browser.ask(&sent);
+}
+
+#[test]
+fn the_user_can_title_a_new_login_and_change_its_username_before_saving() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    let sent = browser.extension.set_login(SHOP, "", "s3cret", None, None);
+    let pending = browser.ask(&sent);
+
+    let reply = browser
+        .workspace
+        .save_login_edited(
+            pending.id,
+            pending.suggested,
+            LoginEdits {
+                title: Some("  Shop  ".to_owned()),
+                username: Some("carol@shop.test".to_owned()),
+            },
+        )
+        .unwrap()
+        .expect("a reply for the extension");
+
+    assert_eq!(
+        browser.extension.open(&sent, &reply.message)["error"],
+        "success"
+    );
+    let group = browser.top_group(vaults[0], DEFAULT_BROWSER_GROUP).unwrap();
+    let saved = &browser.workspace.group(vaults[0], group).unwrap().entries()[0];
+    assert_eq!(saved.title(), "Shop");
+    assert_eq!(saved.username(), "carol@shop.test");
+    assert_eq!(saved.password().expose_secret(), "s3cret");
+}
+
+#[test]
+fn a_blank_title_given_before_saving_is_the_sites_host() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    let sent = browser
+        .extension
+        .set_login(SHOP, "carol", "s3cret", None, None);
+    let pending = browser.ask(&sent);
+
+    browser
+        .workspace
+        .save_login_edited(
+            pending.id,
+            pending.suggested,
+            LoginEdits {
+                title: Some(" ".to_owned()),
+                username: None,
+            },
+        )
+        .unwrap();
+
+    let group = browser.top_group(vaults[0], DEFAULT_BROWSER_GROUP).unwrap();
+    let saved = &browser.workspace.group(vaults[0], group).unwrap().entries()[0];
+    assert_eq!(saved.title(), "shop.test");
+    assert_eq!(saved.username(), "carol");
+}
+
+#[test]
+fn an_updated_entry_keeps_its_title_and_takes_the_username_given_before_saving() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    let example = browser.entry_titled(vaults[0], "Example");
+    let sent = browser
+        .extension
+        .set_login(EXAMPLE, "alice", "new-secret", None, None);
+    let pending = browser.ask(&sent);
+
+    browser
+        .workspace
+        .save_login_edited(
+            pending.id,
+            pending.suggested,
+            LoginEdits {
+                title: Some("Renamed".to_owned()),
+                username: Some("alice@example.com".to_owned()),
+            },
+        )
+        .unwrap();
+
+    let entry = browser.workspace.entry(vaults[0], example).unwrap();
+    assert_eq!(entry.title(), "Example");
+    assert_eq!(entry.username(), "alice@example.com");
+    assert_eq!(entry.password().expose_secret(), "new-secret");
 }
