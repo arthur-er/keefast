@@ -14,7 +14,7 @@ import { api } from "@/api";
 import type { Location, LocationView, WorkspaceSnapshot } from "@/bindings";
 import { keys, useLaunch } from "@/api/queries";
 import { Badge, Button, CapsLockHint, Kbd, Tooltip, useRevealed } from "@/kit";
-import { useShortcut } from "@/lib/shortcuts";
+import { SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DropboxDialog } from "@/screens/dropbox/DropboxDialog";
 import { SettingsPage } from "@/screens/settings/SettingsPage";
@@ -97,7 +97,7 @@ export function OpenVault({
     setChosen(known ?? locationOfPath(path));
     onModeChange("unlock");
   };
-  useShortcut("Ctrl O", () => void chooseFile(), { enabled: !dropboxOpen });
+  useShortcut(SHORTCUTS.openVault, () => void chooseFile(), { enabled: !dropboxOpen });
   useShortcut("Ctrl N", () => onModeChange("new"), { enabled: !dropboxOpen });
   useShortcut("Escape", () => (mode !== "unlock" ? onModeChange("unlock") : onClose?.()), {
     enabled: !dropboxOpen && (mode !== "unlock" || !!onClose),
@@ -184,7 +184,7 @@ export function OpenVault({
         </div>
         <div className="b-rail-foot">
           <button type="button" className="nav-item w-full text-left" onClick={() => void chooseFile()}>
-            <FolderOpen /> Choose Vault file… <Kbd combo="Ctrl O" />
+            <FolderOpen /> Choose Vault file… <Kbd combo="openVault" />
           </button>
           {dropbox?.available && (
             <button type="button" className="nav-item w-full text-left" onClick={() => setDropboxOpen(true)}>
@@ -211,7 +211,7 @@ export function OpenVault({
             <b>{mode === "new" ? "New Vault" : "Open a Vault"}</b>
           </div>
           <div className="hstack gap-0.5">
-            <Tooltip content="Settings" shortcut="Ctrl ,">
+            <Tooltip content="Settings" shortcut="settings">
               <button type="button" className="btn ghost icon sm" aria-label="Settings" onClick={showSettings}>
                 <Settings />
               </button>
@@ -243,7 +243,7 @@ export function OpenVault({
               </span>
               <div className="font-medium text-fg-0">No Vault file selected</div>
               <div className="hint">Pick a Vault file on the left, or open one from disk.</div>
-              <Button className="mt-1.5" onClick={() => void chooseFile()} shortcut="Ctrl O">
+              <Button className="mt-1.5" onClick={() => void chooseFile()} shortcut="openVault">
                 <FolderOpen /> Choose Vault file…
               </Button>
             </div>

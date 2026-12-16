@@ -22,7 +22,8 @@ export const buttonVariants = cva("btn", {
 });
 
 export interface ButtonProps extends ComponentProps<"button">, VariantProps<typeof buttonVariants> {
-  /** A trailing shortcut hint, such as "Ctrl S" — DESIGN.md encourages them. */
+  /** A trailing shortcut hint, such as "Escape", or a shortcut's name ("save") to show the keys
+   * the user gave it — DESIGN.md encourages them. */
   shortcut?: string;
 }
 

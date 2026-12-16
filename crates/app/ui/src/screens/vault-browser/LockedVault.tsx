@@ -125,7 +125,7 @@ export function LockedVault({ vault }: { vault: VaultSummary }) {
           </div>
         ) : (
           <span className="hint text-center">
-            <Kbd combo="Ctrl L" /> locks every Vault again
+            <Kbd combo="lockAll" /> locks every Vault again
           </span>
         )}
       </form>

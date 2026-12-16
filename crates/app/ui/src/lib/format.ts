@@ -68,6 +68,41 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** The exact date and time, for a tooltip on a short date: "Oct 7, 2026, 14:32:05". */
+export function formatDateTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString("en", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+/** Text split into runs of plain text and the `http://` and `https://` addresses in it, which
+ * stop at whitespace, quotes and angle brackets, and leave out punctuation that ends a sentence
+ * after them. They stop too at a control character and at one that reorders the text shown
+ * (Unicode's bidirectional formatting), so a link never reads as another address. Any other
+ * scheme stays text. */
+export function linkRuns(text: string): { text: string; link: boolean }[] {
+  const runs: { text: string; link: boolean }[] = [];
+  const pattern = /https?:\/\/[^\s<>"'`\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gi;
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    let url = match[0];
+    // "(see https://a.example/x)." ends with ")." that the address hasn't, unless it opened one.
+    while (/[.,;:!?)\]}]$/.test(url) && !(url.endsWith(")") && url.split("(").length > url.split(")").length - 1)) url = url.slice(0, -1);
+    if (!/^https?:\/\/./i.test(url)) continue;
+    if (match.index > at) runs.push({ text: text.slice(at, match.index), link: false });
+    runs.push({ text: url, link: true });
+    at = match.index + url.length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), link: false });
+  return runs;
+}
+
 /** The parts of `text` around the first case-insensitive occurrence of `query`, to mark it. */
 export function highlight(text: string, query: string): { before: string; match: string; after: string } | null {
   const needle = query.trim().toLowerCase();

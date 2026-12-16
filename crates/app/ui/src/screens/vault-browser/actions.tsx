@@ -10,7 +10,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { ArchiveRestore, CopyPlus, FolderInput, Palette, Tag, Trash2 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { Color, Copied, CopyTarget, EntryId, EntryKey, GroupId, Scope, VaultId } from "@/bindings";
+import type { Color, Copied, CopyTarget, EntryId, EntryKey, EntryLink, GroupId, Scope, VaultId } from "@/bindings";
 import { toast } from "@/kit";
 import { findGroup } from "@/screens/dialogs/logic";
 import type { ShellActions } from "@/shell/state";
@@ -45,8 +45,10 @@ export function copyValue(text: string, what: string, sensitive: boolean): Promi
   return copied(api.copyText(text, sensitive), what);
 }
 
-export function openUrl(vault: VaultId, entry: EntryId) {
-  void api.openEntryUrl(vault, entry).catch((error) => toast(errorMessage(error), { icon: "error" }));
+/** Opens the Entry's URL, one of its other URLs, or an address in its notes. The backend opens
+ * only `http:` and `https:` addresses. */
+export function openUrl(vault: VaultId, entry: EntryId, link: EntryLink = { kind: "url" }) {
+  void api.openEntryUrl(vault, entry, link).catch((error) => toast(errorMessage(error), { icon: "error" }));
 }
 
 /** Moves the Entry to the Recycle Bin, with Undo, or deletes it for good after asking (Confirms A). */

@@ -5,6 +5,7 @@
   "copyUsername": ["Ctrl B"],
   "copyPassword": ["Ctrl C"],
   "copyTotp": ["Ctrl T"],
+  "revealPassword": ["Ctrl Shift H"],
   "edit": ["E", "Enter"],
   "nextEntry": ["ArrowDown"],
   "previousEntry": ["ArrowUp"],

@@ -32,6 +32,7 @@ import type {
   EncryptionSettings,
   EntryDetail,
   EntryInput,
+  EntryLink,
   EntryQuery,
   EntrySummary,
   EntryVersion,
@@ -81,6 +82,7 @@ import { onSmartList } from "@/shell/smartLists";
 import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene } from "./plugin-store";
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
 
+import { parseQuery, type Searchable, searchEntry } from "./search";
 import { facetsOf, facetTemplates, formatOwned, listLabel, shortcutsOf, validateOwned } from "./plugins";
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: ApiError };
@@ -339,6 +341,7 @@ function initialState(): MockState {
       generator: structuredClone(DEFAULT_GENERATOR),
       paneWidths: { sidebar: 232, entryList: 360 },
       collapsedGroups: [],
+      entryList: { sort: "title", reversed: false, grouped: true },
       shortcuts: {},
       closeToTray: false,
       checkForUpdates: null,
@@ -667,7 +670,13 @@ export function createMockBackend(): Backend & {
       groupName: group(v, e.group).name,
       vaultName: v.name,
       inRecycleBin: inBin(v, e.group),
+      hits: null,
     };
+  }
+
+  /** What the search looks at of an Entry. */
+  function searchable(v: MockVault, e: MockEntry): Searchable {
+    return { ...e, hasTotp: e.totp !== null, expired: e.expires !== null && e.expires <= now(), group: group(v, e.group).name };
   }
 
   /** The summary with the subtitle a Plugin derives when the Entry has no username. */
@@ -755,29 +764,6 @@ export function createMockBackend(): Backend & {
       case "color":
         return readable().flatMap(outsideBin).filter(([, e]) => e.color === scope.color);
     }
-  }
-
-  function matches(e: MockEntry, words: string[]): number | null {
-    let score = 0;
-    for (const word of words) {
-      const fields: [string, number][] = [
-        [e.title, 4],
-        [e.username, 3],
-        [e.url, 3],
-        [e.tags.join(" "), 2],
-        [e.notes, 1],
-        [e.fields.filter((f) => !f.protected).map((f) => f.value).join(" "), 1],
-      ];
-      const best = Math.max(
-        ...fields.map(([text, weight]) => {
-          const at = text.toLowerCase().indexOf(word);
-          return at < 0 ? 0 : weight * (at === 0 ? 2 : 1);
-        }),
-      );
-      if (best === 0) return null;
-      score += best;
-    }
-    return score;
   }
 
   /** Each word in `name` as typed, scored about as the backend scores a title. */
@@ -1356,32 +1342,41 @@ export function createMockBackend(): Backend & {
       return null;
     }),
     listEntries: command(async (query: EntryQuery) => {
-      const words = query.search.toLowerCase().split(/\s+/).filter(Boolean);
+      const terms = parseQuery(query.search);
       // Recently modified is newest first, whatever the sort.
-      const sort = query.scope.kind === "smartList" && query.scope.list === "recentlyModified" ? "modified" : query.sort;
+      const recent = query.scope.kind === "smartList" && query.scope.list === "recentlyModified";
+      const sort = recent ? "modified" : query.sort;
+      const reversed = !recent && query.reversed;
       const listed = scoped(query.scope)
-        .map(([v, e]) => ({ v, e, score: matches(e, words) }))
-        .filter((x): x is { v: MockVault; e: MockEntry; score: number } => x.score !== null)
+        .map(([v, e]) => ({ v, e, found: searchEntry(searchable(v, e), terms) }))
+        .filter((x): x is { v: MockVault; e: MockEntry; found: NonNullable<ReturnType<typeof searchEntry>> } => x.found !== null)
         .sort((a, b) => {
-          if (b.score !== a.score) return b.score - a.score;
+          if (b.found.score !== a.found.score) return b.found.score - a.found.score;
           const [ka, kb] = [sortKey(a.e, sort), sortKey(b.e, sort)];
-          return ka < kb ? -1 : ka > kb ? 1 : 0;
+          // Entries without the value stay last either way round.
+          const [ea, eb] = [ka === "\uffff", kb === "\uffff"];
+          if (ea !== eb) return ea ? 1 : -1;
+          const order = ka < kb ? -1 : ka > kb ? 1 : 0;
+          return reversed ? -order : order;
         })
-        .map(({ v, e }) => labelled(summary(v, e), e));
+        .map(({ v, e, found }) => labelled({ ...summary(v, e), hits: terms.length ? found.hits : null }, e));
       return Promise.all(listed);
     }),
     // A stand-in for the backend's fuzzy matching: each word must be in the name as typed.
     searchPalette: command(async (search: string, names: string[]): Promise<PaletteMatches> => {
-      const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-      const found = scoped({ kind: "allVaults" })
+      const terms = parseQuery(search);
+      // Commands match only words: a query with operators is for Entries.
+      const words = terms.every((term) => term.kind === "word" && !term.negated && term.only === null) ? terms.map((term) => (term.kind === "word" ? term.word : "")) : null;
+      const all = scoped({ kind: "allVaults" })
         .filter(([v, e]) => !inBin(v, e.group))
-        .map(([v, e]) => ({ v, e, score: matches(e, words), title: nameMatch(e.title, words) }))
-        .filter((x) => x.score !== null)
-        .sort((a, b) => (b.title?.score ?? b.score!) - (a.title?.score ?? a.score!) || a.e.title.localeCompare(b.e.title))
-        .slice(0, 5);
+        .map(([v, e]) => ({ v, e, found: searchEntry(searchable(v, e), terms), title: words ? nameMatch(e.title, words) : null }))
+        .filter((x) => x.found !== null)
+        .sort((a, b) => (b.title?.score ?? b.found!.score) - (a.title?.score ?? a.found!.score) || a.e.title.localeCompare(b.e.title));
+      const found = all.slice(0, 5);
       return {
-        names: names.map((name) => nameMatch(name, words)),
-        entries: await Promise.all(found.map(async ({ v, e, score, title }) => ({ entry: await labelled(summary(v, e), e), found: title ?? { score: score!, positions: [] } }))),
+        names: names.map((name) => (words ? nameMatch(name, words) : null)),
+        entries: await Promise.all(found.map(async ({ v, e, found, title }) => ({ entry: await labelled(summary(v, e), e), found: title ?? { score: found!.score, positions: [] } }))),
+        more: all.length - found.length,
       };
     }),
     getEntry: command(async (id, entryId): Promise<EntryDetail> => {
@@ -1390,7 +1385,7 @@ export function createMockBackend(): Backend & {
         ...(await labelled(summary(v, e), e)),
         rawTitle: e.title,
         notes: e.notes,
-        additionalUrls: [],
+        additionalUrls: e.additionalUrls ?? [],
         customFields: fieldViews(e.fields),
         facets: await facetsOf(e.fields, plugins.runs),
         attachments: e.attachments.map((a, index) => ({
@@ -1455,6 +1450,14 @@ export function createMockBackend(): Backend & {
       if (added.length === 0) return null;
       keepHistory(e);
       e.tags = [...e.tags, ...added];
+      edited(v);
+      return null;
+    }),
+    removeTag: command((id, entryId, tag) => {
+      const [v, e] = entryOf(id, entryId);
+      if (!e.tags.includes(tag)) return null;
+      keepHistory(e);
+      e.tags = e.tags.filter((other) => other !== tag);
       edited(v);
       return null;
     }),
@@ -1548,9 +1551,11 @@ export function createMockBackend(): Backend & {
       edited(v);
       return null;
     }),
-    openEntryUrl: command((id, entryId) => {
-      const url = entryOf(id, entryId)[1].url.trim();
-      const web = /^https?:\/\/\S+$/i.test(url) || (/^[^\s:/]+(:\d+)?(\/\S*)?$/.test(url) && url !== "");
+    openEntryUrl: command((id, entryId, link: EntryLink) => {
+      const e = entryOf(id, entryId)[1];
+      const url = (link.kind === "url" ? e.url : link.kind === "additionalUrl" ? (e.additionalUrls?.[link.index] ?? "") : link.url).trim();
+      const bare = link.kind !== "inNotes" && /^[^\s:/]+(:\d+)?(\/\S*)?$/.test(url) && url !== "";
+      const web = (/^https?:\/\/\S+$/i.test(url) && (link.kind !== "inNotes" || e.notes.includes(url))) || bare;
       if (!web) throw new MockError("invalid", "keefast opens only web addresses, starting with http or https.");
       // The mock doesn't open tabs: screenshots and tests would collect them.
       console.info(`keefast mock: would open ${url} in the browser`);
@@ -1791,6 +1796,9 @@ export function createMockBackend(): Backend & {
         : field.kind === "password" ? e.password
         : field.kind === "url" ? e.url
         : field.kind === "totp" ? (e.totp ? totpCode(e.totp).code : "")
+        : field.kind === "nextTotp" ? (e.totp ? totpCode(e.totp).next : "")
+        : field.kind === "notes" ? e.notes
+        : field.kind === "additionalUrl" ? (e.additionalUrls?.[field.index] ?? "")
         : (e.fields.find((f) => f.name === field.name)?.value ?? "");
       return scheduleCopy(text);
     }),
@@ -1954,6 +1962,10 @@ export function createMockBackend(): Backend & {
       if (collapsed) groups.add(groupId);
       else groups.delete(groupId);
       state.settings.collapsedGroups = [...groups];
+      return null;
+    }),
+    setEntryListOrder: command((order) => {
+      state.settings.entryList = order;
       return null;
     }),
     setPaneWidths: command((widths) => {

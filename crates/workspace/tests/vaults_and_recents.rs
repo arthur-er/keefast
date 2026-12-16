@@ -6,13 +6,14 @@ mod support;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use keefast_core::{EntrySearch, EntrySort};
+use keefast_core::{EntrySearch, EntrySort, Timestamp};
 use keefast_workspace::{
     AppConfig, ConfigError, ConfigStore, EntryScope, FileConfigStore, OpenVaultError,
     UnlockSecrets, VaultId, VaultLocation, Workspace,
 };
 use support::{
-    FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD, personal_vault, work_vault,
+    FakeClipboard, FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD, personal_vault,
+    work_vault,
 };
 
 fn storage() -> Arc<FakeStorage> {
@@ -97,6 +98,29 @@ fn search_covers_every_open_vault_or_just_the_one_shown() {
     let in_work = workspace.find_entries(EntryScope::Vault(work), &search, EntrySort::Title);
     assert_eq!(in_work.len(), 1);
     assert_eq!(in_work[0].vault, work);
+}
+
+#[test]
+fn searching_every_vault_finds_entries_by_their_group_name_in_unlocked_vaults_only() {
+    let mut workspace = Workspace::new(storage());
+    let personal = open(&mut workspace, &personal_vault());
+    let work = open(&mut workspace, &work_vault());
+    let search = EntrySearch::with_operators("group:work", Timestamp::from_unix_seconds(0));
+    let in_work_groups = |workspace: &Workspace| -> Vec<VaultId> {
+        workspace
+            .find_entries(EntryScope::AllVaults, &search, EntrySort::Title)
+            .iter()
+            .map(|listed| listed.vault)
+            .collect()
+    };
+
+    let found = in_work_groups(&workspace);
+    assert!(found.contains(&personal) && found.contains(&work));
+
+    workspace.lock_vault(work, &mut FakeClipboard::default());
+    let found = in_work_groups(&workspace);
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|vault| *vault == personal));
 }
 
 #[test]

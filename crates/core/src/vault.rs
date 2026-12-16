@@ -63,7 +63,7 @@ impl EntryId {
 }
 
 /// KeePassXC reads every field whose name starts with this as another URL for the Entry.
-const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
+pub(crate) const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
 
 /// A field of an Entry besides its title, username, password, URL and notes.
 #[derive(Clone)]
@@ -408,6 +408,14 @@ impl Entry {
     /// The other URLs the Entry is for, besides its URL.
     pub fn additional_urls(&self) -> &[String] {
         &self.additional_urls
+    }
+
+    /// The custom fields the other URLs are kept in, in the order of [`Self::additional_urls`]:
+    /// whether one is protected is the field's to say.
+    pub fn additional_url_fields(&self) -> impl Iterator<Item = &CustomField> {
+        self.custom_fields.iter().filter(|field| {
+            field.name.starts_with(ADDITIONAL_URL_PREFIX) && !field.value.expose_secret().is_empty()
+        })
     }
 
     /// The Entry's TOTP settings, if it has any, or why they can't be read.

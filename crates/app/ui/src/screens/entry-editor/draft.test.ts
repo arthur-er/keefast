@@ -10,6 +10,7 @@ const entry = (overrides: Partial<EntryDetail> = {}): EntryDetail => ({
   id: "e1",
   title: "GitHub",
   rawTitle: "GitHub",
+  hits: null,
   username: "arthur-er",
   label: null,
   url: "https://github.com",

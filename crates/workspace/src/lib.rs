@@ -25,7 +25,7 @@ mod totp_qr;
 mod unlock_secrets;
 mod window_geometry;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -35,9 +35,9 @@ use std::time::{Duration, SystemTime};
 use secrecy::ExposeSecret;
 
 use keefast_core::{
-    CustomIconId, EditError, Entry, EntryColor, EntryFields, EntryId, EntrySearch, EntrySort,
-    GeneratorError, Group, GroupId, KeyFileError, MergeSummary, OpenError, SaveError, Timestamp,
-    Totp, TotpCode, TotpError, Vault,
+    CustomIconId, EditError, Entry, EntryColor, EntryFields, EntryId, EntryOrder, EntrySearch,
+    EntrySort, GeneratorError, Group, GroupId, KeyFileError, MergeSummary, OpenError, SaveError,
+    Searched, Timestamp, Totp, TotpCode, TotpError, Vault,
 };
 use secrecy::SecretString;
 
@@ -57,7 +57,9 @@ pub use bulk::{EntriesChanged, EntryRef};
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
-pub use config::{AppConfig, ConfigError, ConfigStore, FileConfigStore, PaneWidths, ThemeSetting};
+pub use config::{
+    AppConfig, ConfigError, ConfigStore, EntryListOrder, FileConfigStore, PaneWidths, ThemeSetting,
+};
 pub use dropbox::{
     Authorization, CodeAuthorization, ConnectCanceller, Dropbox, DropboxAccount, DropboxConfig,
     DropboxError, DropboxItem,
@@ -1068,6 +1070,19 @@ impl Workspace {
         }
     }
 
+    /// How the user last sorted the Entry list.
+    pub fn entry_list_order(&self) -> EntryListOrder {
+        self.config.entry_list
+    }
+
+    /// Changes how the Entry list is sorted, and remembers it in the app config.
+    pub fn set_entry_list_order(&mut self, order: EntryListOrder) {
+        if self.config.entry_list != order {
+            self.config.entry_list = order;
+            self.save_config();
+        }
+    }
+
     /// Changes how wide the Vault browser's panes are, and remembers it in the app config.
     pub fn set_pane_widths(&mut self, widths: PaneWidths) {
         if self.config.pane_widths != widths {
@@ -1285,11 +1300,21 @@ impl Workspace {
                 .map_or(("", false), |field| {
                     (field.value.expose_secret(), field.protected)
                 }),
-            CopyField::TotpCode => {
+            CopyField::Notes => (entry.notes(), true),
+            // As the field it is kept in is copied: a protected one stays out of clipboard
+            // history.
+            CopyField::AdditionalUrl(index) => entry
+                .additional_url_fields()
+                .nth(index)
+                .map_or(("", false), |field| {
+                    (field.value.expose_secret(), field.protected)
+                }),
+            CopyField::TotpCode | CopyField::NextTotpCode => {
+                let next = field == CopyField::NextTotpCode;
                 totp_code = zeroize::Zeroizing::new(
                     self.totp_code(vault, entry_id)
                         .and_then(Result::ok)
-                        .map(|code| code.code().to_owned())
+                        .map(|code| if next { code.next() } else { code.code() }.to_owned())
                         .unwrap_or_default(),
                 );
                 (totp_code.as_str(), true)
@@ -1595,16 +1620,17 @@ impl Workspace {
 
     /// The Entry list narrowed by a search: the Entries in scope that match, best match first
     /// and equally good ones in `sort` order. Entries that tie on both stay in the order their
-    /// Vaults were opened. Recently modified is always newest first.
+    /// Vaults were opened. Recently modified is always newest first. The search looks in the
+    /// name of the Group each Entry is in too.
     pub fn find_entries(
         &self,
         scope: EntryScope,
         search: &EntrySearch,
-        sort: EntrySort,
+        sort: impl Into<EntryOrder>,
     ) -> Vec<ListedEntry<'_>> {
         let sort = match scope {
-            EntryScope::Smart(_, SmartList::RecentlyModified) => EntrySort::Modified,
-            _ => sort,
+            EntryScope::Smart(_, SmartList::RecentlyModified) => EntrySort::Modified.into(),
+            _ => sort.into(),
         };
         let entries = match scope {
             EntryScope::Smart(vault, list) => self.smart_list(vault, list),
@@ -1633,7 +1659,28 @@ impl Workspace {
                 .flat_map(|group| listed(vault, group))
                 .collect(),
         };
-        search.rank(entries, |listed| listed.entry, sort)
+        if search.is_empty() {
+            return search.rank(entries, |listed| listed.entry, sort);
+        }
+        let mut groups: HashMap<VaultId, HashMap<EntryId, &str>> = HashMap::new();
+        for listed in &entries {
+            if let Some(open) = self.readable_vault(listed.vault) {
+                groups
+                    .entry(listed.vault)
+                    .or_insert_with(|| group_names(&open.vault));
+            }
+        }
+        search.rank_searched(
+            entries,
+            |listed| Searched {
+                entry: listed.entry,
+                group: groups
+                    .get(&listed.vault)
+                    .and_then(|names| names.get(&listed.entry.id()))
+                    .copied(),
+            },
+            sort,
+        )
     }
 
     /// The Entries the Vault's Smart list has, in Vault file order: count them for the sidebar.
@@ -2191,6 +2238,21 @@ fn listed(vault: VaultId, group: &Group) -> impl Iterator<Item = ListedEntry<'_>
     group
         .all_entries()
         .map(move |entry| ListedEntry { vault, entry })
+}
+
+/// The name of the Group each Entry of the Vault is in, for a search to look in.
+fn group_names(vault: &Vault) -> HashMap<EntryId, &str> {
+    fn walk<'a>(group: &'a Group, out: &mut HashMap<EntryId, &'a str>) {
+        for entry in group.entries() {
+            out.insert(entry.id(), group.name());
+        }
+        for child in group.groups() {
+            walk(child, out);
+        }
+    }
+    let mut names = HashMap::new();
+    walk(vault.root(), &mut names);
+    names
 }
 
 /// The Entries of a Vault, except those in its Recycle Bin.

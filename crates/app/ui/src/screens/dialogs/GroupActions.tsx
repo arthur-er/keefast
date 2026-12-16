@@ -46,7 +46,7 @@ export function GroupContextMenu({ vault, group, children }: { vault: number; gr
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent className="w-[220px]">
-        <ContextMenuItem icon={<Pencil />} shortcut={SHORTCUTS.renameGroup[0]} onSelect={() => actions.renameGroup(`${vault}:${group.id}`)}>
+        <ContextMenuItem icon={<Pencil />} shortcut="renameGroup" onSelect={() => actions.renameGroup(`${vault}:${group.id}`)}>
           Rename
         </ContextMenuItem>
         <ContextMenuItem icon={<FolderPlus />} onSelect={() => void newSubgroup(vault, group.id, actions)}>

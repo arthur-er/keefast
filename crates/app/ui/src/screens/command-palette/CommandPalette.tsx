@@ -4,27 +4,33 @@
 // together with keefast's fuzzy matching. Enter on an Entry opens a page of its actions (copy,
 // open, go to it, edit, history, move, delete…, and its Plugins' commands, such as "Copy card
 // number"); "Move to Group…" opens a page of its Vault's Groups (palette C's move page). Ctrl C /
-// B / T on a highlighted Entry copy at once, and a Plugin command's keys on its page.
+// B / T on a highlighted Entry copy at once (or the keys the user gave them), and a Plugin
+// command's keys on its page; Ctrl or Shift + Enter goes straight to the Entry in the list.
+//
+// Typing also finds the places to go to (Vaults, Groups, Smart lists, Recycle Bins, tags, colours),
+// and "Go to…" lists them all. With nothing typed, what the palette ran lately this session comes
+// first (kept in memory only), and the keys-only moves through the list (Up, Down, First, Last)
+// are left out.
 //
 // A screen's commands show here by registering them with `useAppCommand`; nothing here needs
 // to change. Sections the palette doesn't know yet are listed by name before "App".
 
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
   ArchiveRestore, ArrowDownAZ, ArrowRight, ArrowUpDown, CalendarPlus, Check, ChevronRight, Clock, CopyPlus, CornerDownLeft, ExternalLink, Folder,
-  FolderInput, History, KeyRound, Link, type LucideIcon, Pencil, RefreshCw, SearchX, Settings2, TextCursorInput, Timer, Trash2,
-  UserRound, Vault, X,
+  FolderInput, History, KeyRound, LayoutList, Link, type LucideIcon, Navigation, Palette, Pencil, RefreshCw, Search, SearchX, Settings2, Tag,
+  TextCursorInput, Timer, Trash2, UserRound, Vault, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { EntryDetail, EntrySummary, GroupId, Scope, SortOrder } from "@/bindings";
-import { useEntry, useGroups, usePaletteSearch, useTotpCode, useWorkspace } from "@/api/queries";
-import { Kbd, toast } from "@/kit";
+import type { EntryDetail, EntryQuery, EntrySummary, GroupId, GroupNode, Scope, SortOrder, VaultId } from "@/bindings";
+import { keys, useEntry, useGroups, usePaletteSearch, useTotpCode, useWorkspace } from "@/api/queries";
+import { colorVar, Kbd, toast } from "@/kit";
 import { hostOf } from "@/lib/format";
-import { matchesCombo, parseCombo, SHORTCUTS, useShortcuts } from "@/lib/shortcuts";
+import { comboLabel, type Combo, matchesCombo, parseCombo, SHORTCUTS, shownCombo, useShortcuts } from "@/lib/shortcuts";
 import { facetCopies } from "@/screens/plugins/commands";
 import { facetIcon } from "@/screens/plugins/FacetSection";
 import { openHistory } from "@/screens/entry-history/open";
@@ -35,7 +41,9 @@ import { onSmartList, smartListName } from "@/shell/smartLists";
 import { useShell } from "@/shell/state";
 import { showView, useView } from "@/shell/view";
 
+import { type Jump, type JumpKind, jumpTargets } from "./jumps";
 import { entriesIn, moveTargets } from "./move";
+import { entryUse, forgetLockedEntries, recentUses, rememberUse } from "./recent";
 import { foundEntries, highlightRuns, isConfident, orderSections, rankByTitle } from "./rank";
 
 import "./palette.css";
@@ -64,6 +72,8 @@ interface Action {
   /** Matched characters of the title. */
   positions?: number[];
   score?: number;
+  /** A colour's dot before the title, for going to a colour. */
+  color?: string;
   run: () => void;
 }
 
@@ -87,6 +97,8 @@ type Page =
   | { kind: "entry"; entry: EntrySummary }
   | { kind: "sort" }
   | { kind: "fields"; entry: EntrySummary }
+  /** Every place to go to. */
+  | { kind: "go" }
   /** The Groups to move the Entry to; Escape goes back to `from`. */
   | { kind: "move"; entry: EntrySummary; from: Page | null };
 
@@ -99,6 +111,22 @@ const SORTS: { order: SortOrder; name: string; phrase: string; icon: LucideIcon 
 ];
 
 const MASK = "••••••••••";
+
+/** Every Entry of the unlocked Vaults, outside their Recycle Bins: where Recent reads its Entries. */
+const EVERY_ENTRY: EntryQuery = { scope: { kind: "allVaults" }, search: "", sort: "title", reversed: false };
+
+/** Has the palette's Recent forget a Vault's Entries as the Vault locks, open or not: mounted
+ * with the shell. */
+export function useRecentForgetsLocked() {
+  const vaults = useWorkspace().data?.vaults;
+  const unlocked = vaults
+    ?.filter((vault) => vault.state === "unlocked")
+    .map((vault) => vault.id)
+    .join(",");
+  useEffect(() => {
+    if (unlocked !== undefined) forgetLockedEntries(new Set(unlocked ? unlocked.split(",").map(Number) : []));
+  }, [unlocked]);
+}
 
 export function CommandPalette({ onClose }: { onClose: () => void }) {
   const { state, actions } = useShell();
@@ -115,9 +143,22 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const [highlighted, setHighlighted] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
-  const pageEntry = page && page.kind !== "sort" ? page.entry : null;
+  const pageEntry = page && page.kind !== "sort" && page.kind !== "go" ? page.entry : null;
   const pageDetail = useEntry(pageEntry?.vault, pageEntry?.id).data;
   const moveGroups = useGroups(page?.kind === "move" ? page.entry.vault : undefined).data;
+  const unlocked = (snapshot?.vaults ?? []).filter((vault) => vault.state === "unlocked");
+  // What the palette ran lately. Of an Entry it knows only which one, so what shows of it is read
+  // afresh: one renamed shows its new title, and one gone to the Recycle Bin or deleted isn't
+  // listed.
+  const recent = recentUses(new Set(unlocked.map((vault) => vault.id)));
+  const recentEntries = useQuery({
+    queryKey: keys.entries(EVERY_ENTRY),
+    queryFn: () => api.listEntries(EVERY_ENTRY),
+    enabled: recent.some((use) => use.entry !== undefined),
+  });
+  const trees = useQueries({ queries: unlocked.map((vault) => ({ queryKey: keys.groups(vault.id), queryFn: () => api.listGroups(vault.id) })) });
+  const groupTrees = new Map<VaultId, GroupNode>(unlocked.flatMap((vault, index) => (trees[index]?.data ? [[vault.id, trees[index].data] as const] : [])));
+  const jumps = jumpTargets(snapshot?.vaults ?? [], groupTrees, snapshot?.tags ?? []);
 
   /** Selects an Entry in the list (keeping the scope when it shows the Entry) and its detail, then
    * runs `then`, once the Entry editor lets the user leave unsaved changes. */
@@ -128,6 +169,20 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       actions.showBrowser();
       then?.();
     });
+
+  /** Shows a place's Entries in the list, once the Entry editor lets the user leave. */
+  const goToPlace = (scope: Scope) =>
+    actions.leave(() => {
+      showView({ scope, entry: null });
+      actions.showBrowser();
+    });
+
+  const jumpAction = (jump: Jump, section: string): Action => ({
+    kind: "action", value: `go:${jump.key}`, section, title: jump.title, icon: JUMP_ICONS[jump.kind], enabled: true,
+    color: jump.color && colorVar(jump.color),
+    trail: <span className="ctx">{[JUMP_KINDS[jump.kind], jump.vaultName].filter(Boolean).join(" · ")}</span>,
+    run: () => goToPlace(jump.scope),
+  });
 
   const moveEntry = async (entry: EntrySummary, to: GroupId, name: string) => {
     try {
@@ -141,11 +196,11 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const entryActions = (entry: EntrySummary, detail: EntryDetail | undefined, section: string): Action[] => {
     const id = `${entry.vault}:${entry.id}`;
     const list: Action[] = [
-      { kind: "action", value: `act:${id}:password`, section, title: "Copy password", icon: KeyRound, shortcut: SHORTCUTS.copyPassword[0], enabled: entry.hasPassword, trail: <span className="pal-mono">{MASK}</span>, run: () => void copyField(entry.vault, entry.id, { kind: "password" }, "Password") },
-      { kind: "action", value: `act:${id}:username`, section, title: "Copy username", icon: UserRound, shortcut: SHORTCUTS.copyUsername[0], enabled: entry.username !== "", trail: entry.username && <span className="ctx">{entry.username}</span>, run: () => void copyField(entry.vault, entry.id, { kind: "username" }, "Username") },
+      { kind: "action", value: `act:${id}:password`, section, title: "Copy password", icon: KeyRound, shortcut: "copyPassword", enabled: entry.hasPassword, trail: <span className="pal-mono">{MASK}</span>, run: () => void copyField(entry.vault, entry.id, { kind: "password" }, "Password") },
+      { kind: "action", value: `act:${id}:username`, section, title: "Copy username", icon: UserRound, shortcut: "copyUsername", enabled: entry.username !== "", trail: entry.username && <span className="ctx">{entry.username}</span>, run: () => void copyField(entry.vault, entry.id, { kind: "username" }, "Username") },
     ];
     if (entry.hasTotp) {
-      list.push({ kind: "action", value: `act:${id}:totp`, section, title: "Copy TOTP code", icon: Timer, shortcut: SHORTCUTS.copyTotp[0], enabled: true, trail: <TotpTrail entry={entry} />, run: () => void copyField(entry.vault, entry.id, { kind: "totp" }, "TOTP code") });
+      list.push({ kind: "action", value: `act:${id}:totp`, section, title: "Copy TOTP code", icon: Timer, shortcut: "copyTotp", enabled: true, trail: <TotpTrail entry={entry} />, run: () => void copyField(entry.vault, entry.id, { kind: "totp" }, "TOTP code") });
     }
     facetCopies(detail).forEach(({ facet, command, field, enabled }) => {
       // The Plugin's text ("Visa •••• 1111"), a value, or a mask: never a protected value.
@@ -167,14 +222,14 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { kind: "action", value: `act:${id}:goto`, section, title: "Show in the Entry list", icon: ArrowRight, enabled: true, run: () => goTo(entry) },
       { kind: "action", value: `act:${id}:edit`, section, title: "Edit Entry", icon: Pencil, shortcut: SHORTCUTS.edit.at(-1), enabled: true, run: () => goTo(entry, actions.editEntry) },
       {
-        kind: "action", value: `act:${id}:history`, section, title: "Show Entry history", icon: History, shortcut: SHORTCUTS.history[0], enabled: true,
+        kind: "action", value: `act:${id}:history`, section, title: "Show Entry history", icon: History, shortcut: "history", enabled: true,
         trail: detail && detail.historyCount > 0 && <span className="ctx">{detail.historyCount} versions</span>,
         run: () => goTo(entry, () => openHistory(actions)),
       },
       moveAction(entry, section, page),
       entry.inRecycleBin
         ? { kind: "action", value: `act:${id}:restore`, section, title: "Restore Entry", icon: ArchiveRestore, enabled: true, run: () => restoreEntries([{ vault: entry.vault, entry: entry.id }], actions, entry.title) }
-        : { kind: "action", value: `act:${id}:duplicate`, section, title: "Duplicate Entry", icon: CopyPlus, shortcut: SHORTCUTS.duplicateEntry[0], enabled: true, run: () => duplicateEntry(entry.vault, entry.id, actions, undefined, client) },
+        : { kind: "action", value: `act:${id}:duplicate`, section, title: "Duplicate Entry", icon: CopyPlus, shortcut: "duplicateEntry", enabled: true, run: () => duplicateEntry(entry.vault, entry.id, actions, undefined, client) },
       { kind: "action", value: `act:${id}:delete`, section, title: "Delete Entry", icon: Trash2, enabled: true, danger: true, run: () => void deleteEntry(entry.vault, entry.id, actions) },
       { kind: "action", value: `act:${id}:vault`, section, title: "Vault settings", icon: Settings2, enabled: true, trail: <span className="ctx">{entry.vaultName}</span>, run: () => actions.openVaultSettings(entry.vault) },
     );
@@ -209,6 +264,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     if (snapshot?.vaults.some((vault) => vault.syncStatus !== null)) {
       list.push({ kind: "action", value: "own:sync", section: "Vaults", title: "Sync Dropbox Vaults now", icon: RefreshCw, enabled: true, run: () => void api.syncNow().catch((error) => toast(errorMessage(error), { icon: "error" })) });
     }
+    if (searching) list.push(...jumps.map((jump) => jumpAction(jump, "Go to")));
+    else list.push({ kind: "action", value: "own:go", section: "Go to", title: "Go to…", icon: Navigation, enabled: true, page: true, trail: <span className="ctx">Vaults, Groups, tags…</span>, run: () => openPage({ kind: "go" }) });
     if (searching) list.push(...SORTS.map((sort) => sortAction(sort, "View")));
     else {
       const current = SORTS.find((sort) => sort.order === state.sort);
@@ -224,13 +281,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   const searching = query.trim() !== "";
   const commandActions: Action[] = registered
-    .filter((command) => !command.hidden)
+    // Up, Down, First and Last are for the keys: listed only when searched for.
+    .filter((command) => !command.hidden && (searching || command.section !== "Navigation"))
     .map((command) => fromCommand(command, searching && selected && command.section === "Entry" ? selected.title : undefined));
 
   /** The actions the page lists, which a query ranks. */
   function listed(): Action[] {
     if (page?.kind === "sort") return SORTS.map((sort) => sortAction(sort, "", true));
     if (page?.kind === "move") return moveActions(page.entry);
+    if (page?.kind === "go") return jumps.map((jump) => jumpAction(jump, ""));
     if (page) {
       const all = entryActions(page.entry, pageDetail, "");
       return page.kind === "fields" ? all.filter((action) => action.value.includes(":field:")) : all;
@@ -250,19 +309,33 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       // Ranked by name, the tree's indent would mislead.
       return [{ key: "move", heading: null, items: searching ? rankActions(all).map((action) => ({ ...action, depth: 0 })) : all }];
     }
-    if (page) return [{ key: page.kind === "sort" ? "sort" : "page", heading: null, items: searching ? rankActions(all) : all }];
+    if (page) return [{ key: page.kind === "sort" || page.kind === "go" ? page.kind : "page", heading: null, items: searching ? rankActions(all) : all }];
     if (!searching) {
-      return orderSections(all.map((action) => action.section)).map((section) => ({
+      const recent = recentItems();
+      const sections = orderSections(all.map((action) => action.section)).map((section) => ({
         key: section,
         heading: section === "Entry" && selected ? <EntryHeading entry={selected} /> : section,
         items: inOrder(all.filter((action) => action.section === section)),
       }));
+      return recent.length ? [{ key: "recent", heading: "Recent", items: recent }, ...sections] : sections;
     }
-    const ranked = rankActions(all);
+    const rankedAll = rankActions(all);
+    // Places to go to under their own heading, the best few.
+    const ranked = rankedAll.filter((action) => !action.value.startsWith("go:"));
+    const places = rankedAll.filter((action) => action.value.startsWith("go:")).slice(0, PLACES_SHOWN);
     const found = matched.data ? foundEntries(matched.data.entries) : [];
+    const more = matched.data?.more ?? 0;
     const entrySection: Section | null = found.length
-      ? { key: "entries", heading: "Entries", items: found.map(({ item, score, positions }) => ({ kind: "entry", value: `entry:${item.vault}:${item.id}`, entry: item, positions, score })) }
+      ? {
+          key: "entries",
+          heading: "Entries",
+          items: [
+            ...found.map(({ item, score, positions }): Item => ({ kind: "entry", value: `entry:${item.vault}:${item.id}`, entry: item, positions, score })),
+            ...(more > 0 ? [moreAction(more)] : []),
+          ],
+        }
       : null;
+    const placeSection: Section | null = places.length ? { key: "places", heading: "Go to", items: places } : null;
     const top = found[0];
     const actionsFor: Section | null =
       top && isConfident(found)
@@ -274,8 +347,37 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         : null;
     const commandSection: Section | null = ranked.length ? { key: "commands", heading: "Commands", items: ranked } : null;
     const commandsFirst = commandSection && entrySection && (ranked[0]?.score ?? 0) > found[0]!.score;
-    const ordered = commandsFirst ? [commandSection, entrySection, actionsFor] : [entrySection, actionsFor, commandSection];
+    const ordered = commandsFirst ? [commandSection, entrySection, actionsFor, placeSection] : [entrySection, actionsFor, commandSection, placeSection];
     return ordered.filter((section): section is Section => section !== null);
+  }
+
+  /** "N more matches", past the Entries listed: shows them all in the Entry list. */
+  function moreAction(more: number): Action {
+    return {
+      kind: "action", value: "own:moreEntries", section: "", title: more === 1 ? "1 more match" : `${more} more matches`, icon: Search, enabled: true,
+      trail: <span className="ctx">Show all in the Entry list</span>,
+      run: () =>
+        actions.leave(() => {
+          actions.setSearch(query.trim());
+          showView({ scope: { kind: "allVaults" }, entry: null });
+          actions.showBrowser();
+        }),
+    };
+  }
+
+  /** What the palette ran lately, best first: commands still listed, places still there to go
+   * to, and Entries of unlocked Vaults as they are now. */
+  function recentItems(): Item[] {
+    const byValue = new Map([...jumps.map((jump) => jumpAction(jump, "Go to")), ...all].map((action) => [action.value, action]));
+    const entries = new Map((recentEntries.data ?? []).map((entry) => [entryUse({ vault: entry.vault, entry: entry.id }), entry]));
+    return recent.flatMap(({ value, entry }): Item[] => {
+      if (entry) {
+        const now = entries.get(value);
+        return now ? [{ kind: "entry", value: `recent:${value}`, entry: now, positions: [], score: 0 }] : [];
+      }
+      const action = byValue.get(value);
+      return action?.enabled ? [{ ...action, value: `recent:${value}` }] : [];
+    });
   }
 
   const items = sections.flatMap((section) => section.items);
@@ -298,6 +400,14 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const back = () => openPage(page?.kind === "move" ? page.from : null);
 
   const run = (item: Item) => {
+    // What the palette's first page runs is remembered for its Recent section, and a place gone
+    // to from "Go to…" as one typed for is.
+    const value = item.value.replace(/^recent:/, "");
+    const remembered = page === null ? /^(cmd|own|go):/.test(value) : page.kind === "go" && value.startsWith("go:");
+    if (page === null && item.kind === "entry") {
+      const key = { vault: item.entry.vault, entry: item.entry.id };
+      rememberUse(entryUse(key), key);
+    } else if (item.kind === "action" && item.enabled && !item.page && remembered) rememberUse(value);
     if (item.kind === "entry") return openPage({ kind: "entry", entry: item.entry });
     if (!item.enabled) return;
     if (item.page) return item.run();
@@ -305,7 +415,11 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     item.run();
   };
 
-  const runOnEntry = (entry: EntrySummary, what: "password" | "username" | "totp") => {
+  const runOnEntry = (entry: EntrySummary, what: "password" | "username" | "totp" | "url") => {
+    if (what === "url") {
+      onClose();
+      return openUrl(entry.vault, entry.id);
+    }
     onClose();
     if (what === "password") void copyField(entry.vault, entry.id, { kind: "password" }, "Password");
     else if (what === "username") void copyField(entry.vault, entry.id, { kind: "username" }, "Username");
@@ -332,17 +446,20 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         return;
       }
     }
-    // Ctrl C / B / T (or the keys the user gave them, with Ctrl, the query taking others) copy
-    // from the highlighted Entry, or the one whose actions show, unless text is selected in the
-    // query.
     const target = highlightedItem?.kind === "entry" ? highlightedItem.entry : page?.kind === "entry" ? page.entry : null;
+    // Ctrl or Shift + Enter goes straight to the Entry in the list.
+    if (target && event.key === "Enter" && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+      event.preventDefault();
+      onClose();
+      goTo(target);
+      return;
+    }
+    // Ctrl C / B / T, or the keys the user gave them, copy from the highlighted Entry, or the one
+    // whose actions show, unless text is selected in the query. Keys that type or edit the query
+    // stay the query's.
     if (target && input.current?.selectionStart === input.current?.selectionEnd) {
       const copies = [["password", SHORTCUTS.copyPassword], ["username", SHORTCUTS.copyUsername], ["totp", SHORTCUTS.copyTotp]] as const;
-      const pressed = (combos: readonly string[]) =>
-        combos.some((text) => {
-          const combo = parseCombo(text);
-          return (combo.ctrl || combo.meta) && matchesCombo(event, combo);
-        });
+      const pressed = (combos: readonly string[]) => combos.some((text) => !editsQuery(parseCombo(text)) && matchesCombo(event, parseCombo(text)));
       const field = copies.find(([, combos]) => pressed(combos))?.[0];
       if (field && (field !== "totp" || target.hasTotp)) {
         event.preventDefault();
@@ -355,6 +472,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     page?.kind === "entry" ? `Search actions for ${page.entry.title}…`
     : page?.kind === "fields" ? "Pick a custom field…"
     : page?.kind === "move" ? "Pick a Group…"
+    : page?.kind === "go" ? "Go to a Vault, Group, Smart list, tag or colour…"
     : page ? "Pick a sort order…"
     : "Type a command or search Entries…";
 
@@ -388,7 +506,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                 {items.length === 0 && !(searching && matched.isPending) && (
                   <div className="pal-empty">
                     <SearchX />
-                    <div>{page?.kind === "move" ? "No matching Groups" : page ? "No matching actions" : "No matching commands"}</div>
+                    <div>{page?.kind === "move" ? "No matching Groups" : page?.kind === "go" ? "No matching places" : page ? "No matching actions" : "No matching commands"}</div>
                     {query.trim() && <div className="subtle">Nothing matches “{query.trim()}”{page ? "." : " in commands or Entries."}</div>}
                   </div>
                 )}
@@ -425,8 +543,10 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
           <span className="trail">
             {isHighlighted ? (
               <>
-                {entry.hasPassword && <QuickAction label={`Copy password (${SHORTCUTS.copyPassword[0]})`} icon={KeyRound} onClick={() => runOnEntry(entry, "password")} />}
-                {entry.hasTotp && <QuickAction label={`Copy TOTP code (${SHORTCUTS.copyTotp[0]})`} icon={Timer} onClick={() => runOnEntry(entry, "totp")} />}
+                {entry.username && <QuickAction label={withKeys("Copy username", "copyUsername")} icon={UserRound} onClick={() => runOnEntry(entry, "username")} />}
+                {entry.hasPassword && <QuickAction label={withKeys("Copy password", "copyPassword")} icon={KeyRound} onClick={() => runOnEntry(entry, "password")} />}
+                {entry.hasTotp && <QuickAction label={withKeys("Copy TOTP code", "copyTotp")} icon={Timer} onClick={() => runOnEntry(entry, "totp")} />}
+                {entry.url && <QuickAction label={`Open ${hostOf(entry.url)}`} icon={ExternalLink} onClick={() => runOnEntry(entry, "url")} />}
                 <QuickAction label="Actions (Enter)" icon={CornerDownLeft} onClick={() => openPage({ kind: "entry", entry })} />
               </>
             ) : (
@@ -447,6 +567,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         style={item.depth ? { paddingLeft: 12 + (item.depth - 1) * 16 } : undefined}
       >
         {Icon && <Icon />}
+        {item.color && <span className="dot pal-dot" style={{ background: item.color }} />}
         <span className="lbl">
           <Marked text={item.title} positions={item.positions ?? []} />
         </span>
@@ -459,6 +580,25 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       </Command.Item>
     );
   }
+}
+
+/** The places to go to listed while searching. */
+const PLACES_SHOWN = 5;
+
+const JUMP_ICONS: Record<JumpKind, LucideIcon> = { vault: Vault, group: Folder, smartList: LayoutList, recycleBin: Trash2, tag: Tag, color: Palette };
+const JUMP_KINDS: Record<JumpKind, string> = { vault: "Vault", group: "Group", smartList: "Smart list", recycleBin: "", tag: "", color: "" };
+
+/** Keys the query takes: ones that type a character or move through and edit it, without Ctrl,
+ * Alt or Cmd. A copy shortcut on one of them is left to the query. */
+export function editsQuery(combo: Combo): boolean {
+  if (combo.ctrl || combo.meta || combo.alt) return false;
+  return combo.key.length === 1 || ["space", "backspace", "delete", "arrowleft", "arrowright", "home", "end", "enter", "tab", "escape", "arrowup", "arrowdown"].includes(combo.key);
+}
+
+/** "Copy password (Ctrl C)", with the keys the user gave the shortcut. */
+function withKeys(label: string, shortcut: "copyPassword" | "copyUsername" | "copyTotp"): string {
+  const combo = shownCombo(shortcut);
+  return combo ? `${label} (${comboLabel(combo).join(" ")})` : label;
 }
 
 function fromCommand(command: AppCommand, entryTitle: string | undefined): Action {
@@ -545,11 +685,11 @@ function ContextChips({ page, selected, scopeName, onBack }: { page: Page | null
       <X />
     </button>
   );
-  if (page?.kind === "sort") {
+  if (page?.kind === "sort" || page?.kind === "go") {
     return (
       <span className="pal-chip plain is-page">
-        <ArrowUpDown />
-        <span>Sort Entries by…</span>
+        {page.kind === "sort" ? <ArrowUpDown /> : <Navigation />}
+        <span>{page.kind === "sort" ? "Sort Entries by…" : "Go to…"}</span>
         {back}
       </span>
     );
@@ -685,8 +825,9 @@ function Footer({ item, inPage, moving }: { item: Item | undefined; inPage: bool
       {item?.kind === "entry" ? (
         <>
           {hint(keys("↵"), "Actions")}
-          {item.entry.hasPassword && hint(<Kbd combo={SHORTCUTS.copyPassword[0]!} />, "Copy password")}
-          {item.entry.hasTotp && hint(<Kbd combo={SHORTCUTS.copyTotp[0]!} />, "Copy TOTP")}
+          {hint(<Kbd combo="Ctrl Enter" />, "Show in list")}
+          {item.entry.hasPassword && hint(<Kbd combo="copyPassword" />, "Copy password")}
+          {item.entry.hasTotp && hint(<Kbd combo="copyTotp" />, "Copy TOTP")}
         </>
       ) : item ? (
         <>

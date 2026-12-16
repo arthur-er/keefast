@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use keefast_core::{CharacterRecipe, PassphraseRecipe};
+use keefast_core::{CharacterRecipe, EntryOrder, EntrySort, PassphraseRecipe};
 
 use crate::atomic_file;
 use crate::generator::{GeneratorMode, GeneratorSettings};
@@ -53,6 +53,8 @@ pub struct AppConfig {
     /// machine, not the Vault file's `IsExpanded`, so collapsing one isn't an edit to save and
     /// Merge (ADR 0002).
     pub collapsed_groups: BTreeSet<String>,
+    /// How the user last sorted the Entry list, kept for the next start.
+    pub entry_list: EntryListOrder,
     /// Where the window was and how big, as the user last left it; `None` until then, when it
     /// opens at its default size in the middle of the screen.
     pub window: Option<WindowGeometry>,
@@ -62,6 +64,23 @@ pub struct AppConfig {
     /// The Key file that last unlocked each recent Vault file: where it is, never what it holds.
     /// Kept in the config file with the recent Vault file, and forgotten with it.
     pub key_files: HashMap<VaultLocation, PathBuf>,
+}
+
+/// How the Entry list is sorted, and whether it lists a Vault's Entries under Group headings
+/// or in one flat list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryListOrder {
+    pub order: EntryOrder,
+    pub grouped: bool,
+}
+
+impl Default for EntryListOrder {
+    fn default() -> Self {
+        Self {
+            order: EntryOrder::default(),
+            grouped: true,
+        }
+    }
 }
 
 /// How wide the Vault browser's sidebar and Entry list are, in logical pixels, as the user
@@ -140,6 +159,7 @@ impl Default for AppConfig {
             close_to_tray: false,
             check_for_updates: None,
             collapsed_groups: BTreeSet::new(),
+            entry_list: EntryListOrder::default(),
             window: None,
             remember_key_files: true,
             key_files: HashMap::new(),
@@ -243,6 +263,13 @@ struct ConfigFile {
     /// The UUIDs, in hex, of the Groups collapsed in the sidebar.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     collapsed_groups: BTreeSet<String>,
+    /// `title`, `username`, `url`, `created` or `modified`; one this version doesn't know sorts
+    /// by title.
+    entry_sort: String,
+    /// Z to A, oldest first.
+    entry_sort_reversed: bool,
+    /// Under Group headings, or one flat list.
+    entry_list_grouped: bool,
     remember_key_files: bool,
     /// `[window]`, left out until the window has been placed by the user. Read leniently: a
     /// table this version doesn't understand opens the window at its default place.
@@ -333,6 +360,13 @@ impl From<ConfigFile> for AppConfig {
             close_to_tray: file.close_to_tray,
             check_for_updates: file.check_for_updates,
             collapsed_groups: file.collapsed_groups,
+            entry_list: EntryListOrder {
+                order: EntryOrder {
+                    by: sort_from_key(&file.entry_sort),
+                    reversed: file.entry_sort_reversed,
+                },
+                grouped: file.entry_list_grouped,
+            },
         }
     }
 }
@@ -371,6 +405,9 @@ impl From<&AppConfig> for ConfigFile {
             close_to_tray: config.close_to_tray,
             check_for_updates: config.check_for_updates,
             collapsed_groups: config.collapsed_groups.clone(),
+            entry_sort: sort_key(config.entry_list.order.by).to_owned(),
+            entry_sort_reversed: config.entry_list.order.reversed,
+            entry_list_grouped: config.entry_list.grouped,
             remember_key_files: config.remember_key_files,
             window: config.window.and_then(|window| {
                 toml::Value::try_from(WindowFile {
@@ -484,6 +521,27 @@ fn wait_from_seconds(seconds: u64) -> Option<Duration> {
 /// A wait as whole seconds, where 0 is never, so a wait under a second is kept as one.
 fn wait_to_seconds(wait: Option<Duration>) -> u64 {
     wait.map_or(0, |wait| wait.as_secs().max(1))
+}
+
+/// The name the config file keeps an Entry list sort by.
+fn sort_key(sort: EntrySort) -> &'static str {
+    match sort {
+        EntrySort::Title => "title",
+        EntrySort::Username => "username",
+        EntrySort::Url => "url",
+        EntrySort::Created => "created",
+        EntrySort::Modified => "modified",
+    }
+}
+
+fn sort_from_key(key: &str) -> EntrySort {
+    match key {
+        "username" => EntrySort::Username,
+        "url" => EntrySort::Url,
+        "created" => EntrySort::Created,
+        "modified" => EntrySort::Modified,
+        _ => EntrySort::Title,
+    }
 }
 
 /// A pane width from the file, where 0 is the default.

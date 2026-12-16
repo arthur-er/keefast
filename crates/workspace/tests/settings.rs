@@ -6,9 +6,10 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use keefast_core::{EntryOrder, EntrySort};
 use keefast_workspace::{
-    AppConfig, ConfigStore, CopyField, EntryScope, FileConfigStore, PaneWidths, ThemeSetting,
-    UnlockSecrets, Workspace,
+    AppConfig, ConfigStore, CopyField, EntryListOrder, EntryScope, FileConfigStore, PaneWidths,
+    ThemeSetting, UnlockSecrets, Workspace,
 };
 use support::{
     FakeClipboard, FakeClock, FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD,
@@ -266,6 +267,65 @@ fn pane_widths_are_kept_in_the_config_file() {
             sidebar: 180,
             entry_list: 500,
         },
+        ..AppConfig::default()
+    };
+    store.save(&config).unwrap();
+    assert_eq!(store.load().unwrap(), config);
+}
+
+#[test]
+fn the_entry_list_order_is_remembered_for_the_next_start() {
+    let store = Arc::new(FakeConfigStore::default());
+    let (mut workspace, _) = workspace_with(store.clone());
+    assert_eq!(
+        workspace.entry_list_order(),
+        EntryListOrder {
+            order: EntryOrder {
+                by: EntrySort::Title,
+                reversed: false,
+            },
+            grouped: true,
+        }
+    );
+
+    let order = EntryListOrder {
+        order: EntryOrder {
+            by: EntrySort::Modified,
+            reversed: true,
+        },
+        grouped: false,
+    };
+    workspace.set_entry_list_order(order);
+
+    assert_eq!(workspace.entry_list_order(), order);
+    assert_eq!(store.saved().unwrap().entry_list, order);
+}
+
+#[test]
+fn the_entry_list_order_is_kept_in_the_config_file() {
+    assert_eq!(load("").entry_list, EntryListOrder::default());
+    let read =
+        load("entry_sort = \"url\"\nentry_sort_reversed = true\nentry_list_grouped = false\n");
+    assert_eq!(
+        read.entry_list,
+        EntryListOrder {
+            order: EntryOrder {
+                by: EntrySort::Url,
+                reversed: true,
+            },
+            grouped: false,
+        }
+    );
+    // A sort this version doesn't know sorts by title.
+    assert_eq!(
+        load("entry_sort = \"colour\"\n").entry_list.order.by,
+        EntrySort::Title
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileConfigStore::new(dir.path().join("config.toml"));
+    let config = AppConfig {
+        entry_list: read.entry_list,
         ..AppConfig::default()
     };
     store.save(&config).unwrap();

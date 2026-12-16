@@ -443,7 +443,7 @@ function EditorForm({
         <Button variant="ghost" onClick={cancel} shortcut="Escape">
           Cancel
         </Button>
-        <Button variant="primary" onClick={() => void save()} disabled={busy} shortcut="Ctrl S">
+        <Button variant="primary" onClick={() => void save()} disabled={busy} shortcut="save">
           {entry ? "Done" : "Create"}
         </Button>
       </div>
@@ -881,7 +881,7 @@ function EditorForm({
           </div>
           {!entry && (
             <p className="hint mt-3">
-              New Entries go into {[vaultName, ...place].join(" / ")}. <Kbd combo="Ctrl S" /> creates it.
+              New Entries go into {[vaultName, ...place].join(" / ")}. <Kbd combo="save" /> creates it.
             </p>
           )}
         </div>

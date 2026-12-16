@@ -31,6 +31,12 @@ pub enum CopyField {
     TotpCode,
     /// One of the Entry's custom fields, by its position in `Entry::custom_fields`.
     CustomField(usize),
+    /// The Entry's notes, copied as sensitive: notes often hold recovery codes.
+    Notes,
+    /// One of the Entry's other URLs, by its position in `Entry::additional_urls`.
+    AdditionalUrl(usize),
+    /// The Entry's TOTP code after the one now, as sensitive as the code now.
+    NextTotpCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

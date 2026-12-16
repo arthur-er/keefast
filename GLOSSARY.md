@@ -62,6 +62,14 @@ _Avoid_: Undelete, recover
 A list in the sidebar of a Vault's Entries outside the Recycle Bin, picked by what they have rather than where they are: With TOTP, Recently modified (changed in the last 30 days, newest first) and Expired.
 _Avoid_: Filter, saved search, view
 
+**Search operator**:
+A word in the Entry list's search that says where to look or what to keep rather than what to find: `tag:`, `url:`, `user:` and `group:` look in one place, `has:totp` and `has:attachment` keep the Entries with one, `is:expired` the expired ones, a leading `-` drops the Entries matching the word, and quotes keep words together. Never matches a protected value.
+_Avoid_: Filter, query syntax
+
+**Large Type**:
+A password shown across the window, every character in its own numbered cell and coloured by kind, to read across a room or type onto another device. Shows only when asked for, and closes on Escape, when the window loses focus or when the Vault locks.
+_Avoid_: Big password, zoom
+
 **Tag colour**:
 The colour a tag is drawn in. The user can choose one per Vault, kept in the Vault file's custom data; a tag without one gets a colour picked from its name.
 _Avoid_: Label colour, tag style

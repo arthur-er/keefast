@@ -85,7 +85,8 @@ export type PluginOverlay =
   | { kind: "installPlugin"; offer: PluginOffer }
   | { kind: "pluginRefused"; message: string; detail: string | null };
 
-export type Overlay = { kind: "palette" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
+/** The standalone Password Generator (`screens/password-generator/GeneratorDialog.tsx`). */
+export type Overlay = { kind: "palette" } | { kind: "generator" } | ConfirmOverlay | AttachmentOverlay | DeleteOverlay | MoveOverlay | PluginOverlay;
 
 /** Open a Vault's main area: unlocking a Vault file, a New Vault, or General Settings before any Vault is unlocked. */
 export type OpenVaultMode = "unlock" | "new" | "settings";
@@ -99,6 +100,10 @@ export interface ShellState {
   openVault: OpenVaultMode | null;
   search: string;
   sort: SortOrder;
+  /** Whether the sort goes the other way round: Z to A, oldest first. */
+  reversed: boolean;
+  /** Whether the Entry list is under a heading per Group, or one flat list. */
+  grouped: boolean;
   /** The last Merge notice, until dismissed. */
   merge: (MergeNotice & { at: number }) | null;
   /** The Vault the switcher shows while the list shows a tag, a colour or every Vault. */
@@ -115,6 +120,7 @@ type Action =
   | { type: "openVault"; mode: OpenVaultMode | null }
   | { type: "search"; search: string }
   | { type: "sort"; sort: SortOrder }
+  | { type: "order"; order: Partial<EntryListOrder> }
   | { type: "merge"; merge: ShellState["merge"] }
   | { type: "lastVault"; vault: VaultId }
   | { type: "renameGroup"; group: string | null };
@@ -126,6 +132,8 @@ const initial: ShellState = {
   openVault: null,
   search: "",
   sort: "title",
+  reversed: false,
+  grouped: true,
   merge: null,
   lastVault: null,
   renamingGroup: null,
@@ -147,6 +155,8 @@ export function shellReducer(state: ShellState, action: Action): ShellState {
       return { ...state, search: action.search };
     case "sort":
       return { ...state, sort: action.sort };
+    case "order":
+      return { ...state, ...action.order };
     case "merge":
       return { ...state, merge: action.merge };
     case "lastVault":
@@ -174,6 +184,9 @@ export interface ShellActions {
   closeOpenVault(): void;
   setSearch(search: string): void;
   setSort(sort: SortOrder): void;
+  /** Changes how the Entry list is ordered: by what, which way round, under Group headings or
+   * not. */
+  setOrder(order: Partial<EntryListOrder>): void;
   showMerge(notice: MergeNotice): void;
   dismissMerge(): void;
   rememberVault(vault: VaultId): void;
@@ -184,6 +197,13 @@ export interface ShellActions {
   leave(proceed: () => void): void;
   /** Sets the guard `leave` asks while the Entry editor is open, and clears it with `null`. */
   guardLeaving(guard: LeaveGuard | null): void;
+}
+
+/** How the Entry list is ordered. */
+export interface EntryListOrder {
+  sort: SortOrder;
+  reversed: boolean;
+  grouped: boolean;
 }
 
 /** Runs `proceed` when leaving may drop nothing, or once the user agrees to drop it. */
@@ -216,6 +236,7 @@ export function ShellProvider({ children, initialState }: { children: ReactNode;
       closeOpenVault: () => dispatch({ type: "openVault", mode: null }),
       setSearch: (search) => dispatch({ type: "search", search }),
       setSort: (sort) => dispatch({ type: "sort", sort }),
+      setOrder: (order) => dispatch({ type: "order", order }),
       showMerge: (notice) => dispatch({ type: "merge", merge: { ...notice, at: Date.now() } }),
       dismissMerge: () => dispatch({ type: "merge", merge: null }),
       rememberVault: (vault) => dispatch({ type: "lastVault", vault }),

@@ -54,7 +54,7 @@ describe("the save status popover", () => {
   it("saves one Vault with unsaved changes, and has nothing to save in one without", async () => {
     await api.setAutosave(false);
     const [personal, other] = (await api.getWorkspace()).vaults.filter((vault) => vault.state === "unlocked");
-    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal!.id }, search: "", sort: "title" });
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal!.id }, search: "", sort: "title", reversed: false });
     await api.deleteEntry(personal!.id, entry!.id);
     await statusPopover();
 

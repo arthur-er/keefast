@@ -32,6 +32,7 @@ export function Shell() {
   const widths = usePaneWidths();
   const { state } = useShell();
   useVaultSettingsCommands();
+  useRememberedOrder();
   return (
     <div className="vb" style={{ "--sidebar-saved": `${widths.current.sidebar}px`, "--list-saved": `${widths.current.entryList}px` } as CSSProperties}>
       <Sidebar />
@@ -122,6 +123,30 @@ interface PaneWidths {
   set(widths: PaneWidthsView): void;
   /** Remembers `widths`, or the ones dragged to. */
   save(widths?: PaneWidthsView): void;
+}
+
+/** Starts the Entry list in the order the user last chose (`AppSettings.entryList`), and
+ * remembers each change of it on this machine. */
+function useRememberedOrder() {
+  const client = useQueryClient();
+  const saved = useSettings().data?.entryList;
+  const { state, actions } = useShell();
+  const loaded = useRef(false);
+  const { sort, reversed, grouped } = state;
+  // Before the saved order is applied below, so the order it replaces isn't saved over it.
+  useEffect(() => {
+    if (!loaded.current || !saved) return;
+    if (saved.sort === sort && saved.reversed === reversed && saved.grouped === grouped) return;
+    const order = { sort, reversed, grouped };
+    // The backend doesn't announce it (nothing else changes), so the cache learns it here.
+    client.setQueryData<AppSettings>(keys.settings, (settings) => settings && { ...settings, entryList: order });
+    void api.setEntryListOrder(order);
+  }, [client, saved, sort, reversed, grouped]);
+  useEffect(() => {
+    if (loaded.current || !saved) return;
+    loaded.current = true;
+    actions.setOrder(saved);
+  }, [actions, saved]);
 }
 
 /** The panes' widths: the saved ones, or the ones being dragged. */

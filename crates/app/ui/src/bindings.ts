@@ -168,6 +168,11 @@ export const commands = {
 	 *  already change nothing.
 	 */
 	addTags: (vault: VaultId, entry: EntryId, text: string) => typedError<null, ApiError>(__TAURI_INVOKE("add_tags", { vault, entry, text })),
+	/**
+	 *  Takes a tag off an Entry, as the `×` on a tag in the Entry detail does, keeping the version it
+	 *  replaces in the Entry's history. A tag the Entry hasn't got changes nothing.
+	 */
+	removeTag: (vault: VaultId, entry: EntryId, tag: string) => typedError<null, ApiError>(__TAURI_INVOKE("remove_tag", { vault, entry, tag })),
 	/**  Moves an Entry into another Group of its Vault. */
 	moveEntry: (vault: VaultId, entry: EntryId, to: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("move_entry", { vault, entry, to })),
 	/**
@@ -219,11 +224,12 @@ export const commands = {
 	 */
 	setHiddenFromBrowser: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_hidden_from_browser", { vault, entry, hidden })),
 	/**
-	 *  Opens the Entry's URL in the user's browser. Only web addresses open: an address without a
-	 *  scheme, such as `github.com`, opens as `https://`, and any other scheme (`ssh:`, `file:`…) is
-	 *  refused, so a Vault file can't make keefast run something.
+	 *  Opens one of the Entry's web addresses in the user's browser. Only web addresses open: a URL
+	 *  without a scheme, such as `github.com`, opens as `https://`, and any other scheme (`ssh:`,
+	 *  `file:`…) is refused, so a Vault file can't make keefast run something. An address in the
+	 *  notes opens only if it is there, written with `http://` or `https://`.
 	 */
-	openEntryUrl: (vault: VaultId, entry: EntryId) => typedError<null, ApiError>(__TAURI_INVOKE("open_entry_url", { vault, entry })),
+	openEntryUrl: (vault: VaultId, entry: EntryId, link: EntryLink) => typedError<null, ApiError>(__TAURI_INVOKE("open_entry_url", { vault, entry, link })),
 	/**
 	 *  Chooses the colour a tag is drawn in, in the Vault, kept in its custom data; `None` goes back
 	 *  to the colour the UI picks for the tag's name.
@@ -441,6 +447,11 @@ export const commands = {
 	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
+	/**
+	 *  Remembers how the Entry list is sorted, for the next start. Changes nothing else, so the UI
+	 *  isn't told.
+	 */
+	setEntryListOrder: (order: EntryListOrderView) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_list_order", { order })),
 	/**
 	 *  Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
 	 *  Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
@@ -845,6 +856,7 @@ export type AppSettings = {
 	paneWidths: PaneWidthsView,
 	/**  The Groups the user collapsed in the sidebar, on this machine. */
 	collapsedGroups: GroupId[],
+	entryList: EntryListOrderView,
 	/**
 	 *  The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
 	 *  their defaults. Only those the user changed.
@@ -961,7 +973,13 @@ export type CopyTarget = { kind: "username" } | { kind: "password" } | { kind: "
  *  A custom field, by its name, so a Merge that adds or reorders fields can't copy another
  *  one.
  */
-{ kind: "customField"; name: string };
+{ kind: "customField"; name: string } | 
+/**  The notes, copied as sensitive. */
+{ kind: "notes" } | 
+/**  One of its other URLs, by its index in `EntryDetail::additional_urls`. */
+{ kind: "additionalUrl"; index: number } | 
+/**  The TOTP code after the one now. */
+{ kind: "nextTotp" };
 
 /**  A pairing just created, with its bearer token: the only time anyone sees it. */
 export type CreatedAgentPairing = {
@@ -1148,15 +1166,32 @@ export type EntryKey = {
 	entry: EntryId,
 };
 
+/**  Which of an Entry's web addresses to open. */
+export type EntryLink = { kind: "url" } | 
+/**  One of its other URLs, by its index in `EntryDetail::additional_urls`. */
+{ kind: "additionalUrl"; index: number } | 
+/**  An `http:` or `https:` address written in its notes. */
+{ kind: "inNotes"; url: string };
+
+/**  How the user last sorted the Entry list, kept for the next start. */
+export type EntryListOrderView = {
+	sort: SortOrder,
+	/**  Z to A, oldest first. */
+	reversed: boolean,
+	/**  Under Group headings rather than one flat list. */
+	grouped: boolean,
+};
+
 /**
  *  What the Entry list shows: the Entries in `scope` matching `search` (best match first, small
- *  typos allowed, passwords and protected fields never searched), equally good ones in `sort`
- *  order.
+ *  typos allowed, operators such as `tag:` and `-`, passwords and protected fields never
+ *  searched), equally good ones in `sort` order, or the other way round when `reversed`.
  */
 export type EntryQuery = {
 	scope: Scope,
 	search: string,
 	sort: SortOrder,
+	reversed: boolean,
 };
 
 /**  An Entry as the list shows it. */
@@ -1191,6 +1226,8 @@ export type EntrySummary = {
 	vaultName: string,
 	/**  Whether it is in the Recycle Bin. */
 	inRecycleBin: boolean,
+	/**  Why a search listed it; `None` without one. */
+	hits: SearchHits | null,
 };
 
 /**  A version of an Entry, without its password and protected custom fields. */
@@ -1347,6 +1384,15 @@ export type FilesOffered = {
 	keyFile: string | null,
 	pluginPackage: string | null,
 };
+
+/**  A place in an Entry where a word of a search was found. */
+export type FoundIn = { kind: "url" } | 
+/**  One of the Entry's other URLs. */
+{ kind: "additionalUrl" } | { kind: "notes" } | { kind: "tag"; name: string } | 
+/**  A custom field: its name, or its value when that isn't protected. */
+{ kind: "customField"; name: string } | 
+/**  The Group the Entry is in. */
+{ kind: "group"; name: string } | { kind: "attachment"; name: string };
 
 /**
  *  A password the generator made, with how strong its recipe makes every password: the same
@@ -1624,6 +1670,8 @@ export type PaletteMatches = {
 	names: (PaletteMatch | null)[],
 	/**  Best first, and equally good ones by title. */
 	entries: PaletteEntry[],
+	/**  How many more Entries matched than are listed. */
+	more: number,
 };
 
 /**  How wide the Vault browser's sidebar and Entry list are, in logical pixels. */
@@ -1939,6 +1987,17 @@ export type SaveState = "saving" | "failed" | "unsaved" | "saved";
  *  lists, or the Entries of every open Vault with a tag or colour (outside the Recycle Bin).
  */
 export type Scope = { kind: "allVaults" } | { kind: "vault"; vault: VaultId } | { kind: "group"; vault: VaultId; group: GroupId } | { kind: "smartList"; vault: VaultId; list: SmartList } | { kind: "tag"; tag: string } | { kind: "color"; color: Color };
+
+/**
+ *  Why an Entry is in the list a search narrowed: the characters of its title and username the
+ *  search matched, as indexes in UTF-16 code units to highlight them, and the other places words
+ *  were found, which the row doesn't show. Places are named, never what they hold.
+ */
+export type SearchHits = {
+	title: number[],
+	username: number[],
+	elsewhere: FoundIn[],
+};
 
 /**
  *  A list of a Vault's Entries outside the Recycle Bin, by what they have: those with TOTP, those
