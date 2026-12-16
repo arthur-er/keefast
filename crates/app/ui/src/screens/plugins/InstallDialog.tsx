@@ -1,5 +1,5 @@
-// Installing a Plugin from a package file (ADR 0009): the file dialog, then what the package asks
-// for, in plain words, before anything is installed (`ShellState.overlay` kind `installPlugin`), or
+// Installing a Plugin from a package file (ADR 0009): the file dialog or a package dropped on the
+// window, then what the package asks for, in plain words, before anything is installed (`ShellState.overlay` kind `installPlugin`), or
 // why keefast refuses it (`pluginRefused`). An update says what it asks for that wasn't agreed to
 // before.
 
@@ -20,8 +20,17 @@ import "./plugins.css";
 
 /** Asks for a package, then shows what it asks for, or why it can't be installed. */
 export async function installFromFile(actions: ShellActions) {
+  await offerInstall(actions, api.choosePluginPackage);
+}
+
+/** Shows what the package dropped at `path` asks for, as for one chosen: a drop never installs. */
+export async function installDropped(actions: ShellActions, path: string) {
+  await offerInstall(actions, () => api.inspectPluginPackage(path));
+}
+
+async function offerInstall(actions: ShellActions, inspect: () => Promise<PluginOffer | null>) {
   try {
-    const offer = await api.choosePluginPackage();
+    const offer = await inspect();
     if (offer) actions.openOverlay({ kind: "installPlugin", offer });
   } catch (error) {
     if (error instanceof ApiError && error.kind === "cancelled") return;

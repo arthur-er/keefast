@@ -28,7 +28,7 @@ const none: Pending = {
 };
 const snapshot = (pending: Pending) => ({ ...none, ...pending }) as unknown as WorkspaceSnapshot;
 
-const lock = { vault: 2, vaultName: "Work", canCancel: true };
+const lock = { vault: 2, vaultName: "Work", canCancel: true, closing: false };
 const quit = { vaults: [{ vault: 2, vaultName: "Work" }] };
 const pairing = { id: 7, vault: 0, vaultName: "Personal" };
 const access = {

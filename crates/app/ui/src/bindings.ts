@@ -84,6 +84,13 @@ export const commands = {
 	/**  Locks one Vault, like `lock_all`. */
 	lockVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("lock_vault", { vault })),
 	/**
+	 *  Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+	 *  rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+	 *  saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+	 *  (`pendingLock`, with `closing`).
+	 */
+	closeVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("close_vault", { vault })),
+	/**
 	 *  Answers whether to save a Vault's unsaved changes before it locks. If saving fails, the user
 	 *  is asked again.
 	 */
@@ -340,6 +347,11 @@ export const commands = {
 	 *  checks again whether the desktop has a Tray, which it may have gained since keefast started.
 	 */
 	setCloseToTray: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_close_to_tray", { enabled })),
+	/**
+	 *  Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+	 *  off, every Key file remembered so far is forgotten.
+	 */
+	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
 	/**
@@ -405,6 +417,12 @@ export const commands = {
 	newFilledFields: string[],
 	icon: string | null,
 } | null, ApiError>(__TAURI_INVOKE("choose_plugin_package")),
+	/**
+	 *  Says what installing the Plugin package at `path`, dropped on the window, would do, as
+	 *  `choose_plugin_package` does for one chosen. Installs nothing: installing still takes the
+	 *  user's agreement to what it asks for (ADR 0009). Only a `.kfplugin` file is read.
+	 */
+	inspectPluginPackage: (path: string) => typedError<PluginOffer, ApiError>(__TAURI_INVOKE("inspect_plugin_package", { path })),
 	/**
 	 *  Installs the package `choose_plugin_package` showed, or updates the installed Plugin to it,
 	 *  if it is still the package with `digest`.
@@ -556,6 +574,7 @@ export const commands = {
 export const events = {
 	browserRequest: makeEvent<BrowserRequest>("browser-request"),
 	clipboardCleared: makeEvent<ClipboardCleared>("clipboard-cleared"),
+	filesDropped: makeEvent<FilesDropped>("files-dropped"),
 	launched: makeEvent<Launched>("launched"),
 	mergeNotice: makeEvent<MergeNotice>("merge-notice"),
 	saveFailed: makeEvent<SaveFailed>("save-failed"),
@@ -736,6 +755,8 @@ export type AppSettings = {
 	trayAvailable: boolean,
 	/**  Whether keefast checks for updates on its own; `None` until the user is asked. */
 	checkForUpdates: boolean | null,
+	/**  Whether the Key file that last unlocked each recent Vault file is offered again. */
+	rememberKeyFiles: boolean,
 	/**  Why the app config couldn't be read or saved, if it couldn't. */
 	configError: string | null,
 };
@@ -1187,6 +1208,17 @@ export type FacetView = {
 };
 
 /**
+ *  Files were dropped on the window that keefast doesn't act on by itself: a Key file, to fill
+ *  the Key file field of the unlock form showing, and a Plugin package, to offer to install with
+ *  the usual confirmation (ADR 0009). Nothing unlocks or installs on a drop. A dropped Vault file
+ *  is offered to unlock as a launch's is, with `Launched`.
+ */
+export type FilesDropped = {
+	keyFile: string | null,
+	pluginPackage: string | null,
+};
+
+/**
  *  A password the generator made, with how strong its recipe makes every password: the same
  *  whichever comes out, so regenerating doesn't move the meter.
  */
@@ -1303,6 +1335,8 @@ export type LocationView = {
 	name: string,
 	/**  Where it is, in full, saying which Storage provider holds it when it isn't local. */
 	description: string,
+	/**  The Key file that last unlocked it, to offer again, when keefast remembers one. */
+	keyFile: string | null,
 };
 
 /**  The user's answer when a Vault to lock has unsaved changes. */
@@ -1355,7 +1389,12 @@ export type MergeNotice = {
 
 /**  What a new Vault is made with. */
 export type NewVaultInput = {
-	/**  Where the new Vault file goes; `~` is the home directory. */
+	/**  Whether the new Vault file goes on this machine or in the connected Dropbox. */
+	provider: Provider,
+	/**
+	 *  Where the new Vault file goes: a path on this machine, where `~` is the home directory,
+	 *  or a path in Dropbox.
+	 */
 	path: string,
 	/**  The name of the Vault's top Group; the Vault file's name when empty. */
 	name: string,
@@ -1552,6 +1591,8 @@ export type PendingLock = {
 	 *  asked for it, since whoever is at the keyboard may not be the user.
 	 */
 	canCancel: boolean,
+	/**  Whether the Vault closes rather than locks once the user has answered. */
+	closing: boolean,
 };
 
 export type PendingLogin = {

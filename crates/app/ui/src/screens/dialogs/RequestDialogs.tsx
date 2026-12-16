@@ -114,7 +114,7 @@ function RequestKicker({ pairings, what, asked }: { pairings: string[]; what: st
 }
 
 /** Save, Discard or (when the user asked for the lock) Cancel. Enter saves; Escape cancels when it
- * may. */
+ * may. Closing a Vault asks the same, in its own words. */
 function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pendingLock"]>; vault?: VaultSummary }) {
   const [busy, setBusy] = useState(false);
   const answer = (choice: "save" | "discard" | "cancel") => {
@@ -131,7 +131,7 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
       width={440}
       tight
       lead={<Tile tone="warn">{lock.canCancel ? <Lock /> : <Timer />}</Tile>}
-      title={`“${lock.vaultName}” has unsaved changes. Save them before locking?`}
+      title={`“${lock.vaultName}” has unsaved changes. Save them before ${lock.closing ? "closing" : "locking"}?`}
       description={
         lock.canCancel
           ? "Discarding loses them."
@@ -149,7 +149,7 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
             </Button>
           )}
           <Button variant="primary" disabled={busy} autoFocus onClick={() => answer("save")} shortcut="↵">
-            Save and lock
+            {lock.closing ? "Save and close" : "Save and lock"}
           </Button>
         </>
       }
