@@ -6,6 +6,7 @@ mod attachments;
 mod background;
 mod browser;
 mod browser_hosts;
+mod bulk;
 mod cache;
 mod clipboard;
 mod clock;
@@ -50,6 +51,7 @@ pub use browser_hosts::{
     ALLOWED_EXTENSIONS, ALLOWED_ORIGINS, Browser, BrowserHosts, HOST_BINARY, HOST_NAME,
     LinuxInstall, ManifestFormat, NativeMessagingHosts, shows_a_browser_ran,
 };
+pub use bulk::{EntriesChanged, EntryRef};
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
