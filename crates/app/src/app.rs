@@ -158,6 +158,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::browser::save_login,
             commands::browser::cancel_login,
             commands::window::quit,
+            commands::window::answer_quit,
         ])
         .events(collect_events![
             WorkspaceChanged,
@@ -196,6 +197,10 @@ impl Notifier for TauriNotifier {
 
     fn bring_to_front(&self) {
         show_main_window(&self.0);
+    }
+
+    fn quit(&self) {
+        self.0.exit(0);
     }
 }
 
@@ -375,6 +380,16 @@ pub fn run(args: Args) {
         .build(tauri::generate_context!())
         .expect("keefast could not start its window");
     app.run(|app, event| {
+        // An exit keefast didn't decide on goes through quitting's checks first. A restart to
+        // install an Update can't be held back, and it refuses to start with anything unsaved.
+        if let RunEvent::ExitRequested { code, api, .. } = &event
+            && *code != Some(tauri::RESTART_EXIT_CODE)
+            && let Some(core) = app.try_state::<Arc<AppCore>>()
+            && !core.read(Workspace::is_quitting)
+        {
+            api.prevent_exit();
+            core.request_quit();
+        }
         // Nothing keefast copied outlives it.
         if let RunEvent::Exit = event
             && let Some(core) = app.try_state::<Arc<AppCore>>()

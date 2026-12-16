@@ -1,9 +1,9 @@
 // Browser requests & confirms A: what waits for the user's answer, as centred dialogs over
-// everything (the command palette closes; other overlays wait under them). One at a time: a Vault
-// locking with unsaved changes, else an Agent host's prompt, else an MCP client pairing with an
-// Agent host by OAuth, else a Pairing request, an Access request, a captured login, in the order
-// the GPUI app asked them. The backend brings keefast to
-// the front when a browser or an Agent host asks.
+// everything (the command palette closes; other overlays wait under them). One at a time: quitting
+// with unsaved changes, else a Vault locking with unsaved changes, else an Agent host's prompt,
+// else an MCP client pairing with an Agent host by OAuth, else a Pairing request, an Access
+// request, a captured login, in the order the GPUI app asked them. The backend brings keefast to
+// the front when a browser or an Agent host asks, and when quitting waits for an answer.
 
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
@@ -19,6 +19,7 @@ import {
   Link2,
   Lock,
   LockOpen,
+  LogOut,
   Shield,
   Timer,
 } from "lucide-react";
@@ -66,6 +67,8 @@ export function RequestDialogs({ snapshot }: { snapshot: WorkspaceSnapshot }) {
 
 function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: VaultSummary[] }) {
   switch (request.kind) {
+    case "quit":
+      return <QuitDialog quit={request.quit} vaults={vaults} />;
     case "lock":
       return <LockDialog lock={request.lock} vault={vaults.find((vault) => vault.id === request.lock.vault)} />;
     case "pairing":
@@ -161,6 +164,69 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
         </div>
         <span className="badge warn">Unsaved</span>
       </div>
+    </DialogFrame>
+  );
+}
+
+/** Quitting with unsaved changes, as the lock asks: Save, Discard or Cancel. Enter saves and
+ * quits; Escape cancels. A save that fails keeps keefast running and asks again. */
+function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pendingQuit"]>; vaults: VaultSummary[] }) {
+  const [busy, setBusy] = useState(false);
+  const answer = (choice: "save" | "discard" | "cancel") => {
+    setBusy(true);
+    api
+      .answerQuit(choice)
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+  const [only] = quit.vaults;
+  const title =
+    quit.vaults.length === 1 && only
+      ? `“${only.vaultName}” has unsaved changes. Save them before quitting?`
+      : `${quit.vaults.length} Vaults have unsaved changes. Save them before quitting?`;
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={440}
+      tight
+      lead={
+        <Tile tone="warn">
+          <LogOut />
+        </Tile>
+      }
+      title={title}
+      description="Discarding loses them."
+      onEscape={() => answer("cancel")}
+      actions={
+        <>
+          <Button variant="dangerGhost" className="mr-auto" disabled={busy} onClick={() => answer("discard")}>
+            Discard
+          </Button>
+          <Button disabled={busy} onClick={() => answer("cancel")} shortcut="Esc">
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={busy} autoFocus onClick={() => answer("save")} shortcut="↵">
+            Save and quit
+          </Button>
+        </>
+      }
+    >
+      {quit.vaults.map((unsaved) => {
+        const vault = vaults.find((summary) => summary.id === unsaved.vault);
+        const Icon = vault ? vaultIcon({ ...vault, state: "unlocked" }) : Lock;
+        return (
+          <div key={unsaved.vault} className="dg-subject">
+            <span className="dg-gico">
+              <Icon />
+            </span>
+            <div className="min-w-0">
+              <div className="t truncate">{unsaved.vaultName}</div>
+              {vault && <div className="u truncate">{vault.location.description}</div>}
+            </div>
+            <span className="badge warn">Unsaved</span>
+          </div>
+        );
+      })}
     </DialogFrame>
   );
 }

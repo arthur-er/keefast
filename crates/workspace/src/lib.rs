@@ -17,6 +17,7 @@ mod generator;
 mod locking;
 mod master_key;
 mod os_lock;
+mod quitting;
 mod secret_store;
 mod storage;
 mod unlock_secrets;
@@ -66,6 +67,7 @@ pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
 pub use os_lock::watch_os_lock;
 #[cfg(target_os = "linux")]
 pub use os_lock::watch_os_lock_on;
+pub use quitting::UnsavedQuit;
 pub use secret_store::{OsSecretStore, SecretStore, SecretStoreError};
 pub use storage::{
     LocalStorage, Revision, StorageError, StorageProvider, StoredFile, VaultLocation, Watch,
@@ -706,6 +708,8 @@ pub struct Workspace {
     on_file_change: Option<Arc<dyn Fn(VaultId) + Send + Sync>>,
     merges: Vec<MergeReport>,
     favicons: favicons::Favicons,
+    /// Whether the user asked to quit, and what keefast waits for before it may.
+    quit: quitting::Quit,
 }
 
 impl Workspace {
@@ -746,6 +750,7 @@ impl Workspace {
             on_file_change: None,
             merges: Vec::new(),
             favicons: Default::default(),
+            quit: Default::default(),
         }
     }
 

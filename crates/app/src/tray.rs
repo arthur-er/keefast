@@ -129,12 +129,17 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 }
             }
         }
-        QUIT => app.exit(0),
+        QUIT => match app.try_state::<Arc<AppCore>>() {
+            Some(core) => core.request_quit(),
+            // Nothing is open before the core is: there is nothing to ask about.
+            None => app.exit(0),
+        },
         _ => {}
     }
 }
 
-/// Closing the window: quits, hides it or minimizes it, as [`close_action`] says.
+/// Closing the window: quits, hides it or minimizes it, as [`close_action`] says. Quitting
+/// keeps the window until keefast exits, for the question about unsaved changes.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
@@ -146,7 +151,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         return;
     };
     match close_action(core.read(Workspace::close_to_tray), tray_available()) {
-        CloseAction::Quit => {}
+        CloseAction::Quit => {
+            api.prevent_close();
+            core.request_quit();
+        }
         CloseAction::Hide => {
             api.prevent_close();
             let _ = window.hide();

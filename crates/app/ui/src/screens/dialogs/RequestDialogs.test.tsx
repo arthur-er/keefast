@@ -10,6 +10,7 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
     denyPairing: vi.fn(() => new Promise(() => {})),
     getEntry: () => new Promise(() => {}),
@@ -37,6 +38,7 @@ function snapshot(pending: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     recentVaults: [],
     tags: [],
     pendingLock: null,
+    pendingQuit: null,
     pendingPairing: null,
     pendingAccess: null,
     pendingLogin: null,
@@ -119,6 +121,7 @@ beforeEach(() => {
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
   vi.mocked(api.approvePairing).mockClear();
+  vi.mocked(api.answerQuit).mockClear();
 });
 
 afterEach(() => {
@@ -162,6 +165,42 @@ describe("Allow", () => {
     expect(button(/^Deny/).disabled).toBe(false);
     fireEvent.click(button(/^Deny/));
     expect(api.answerAccess).toHaveBeenCalledWith(7, false, false);
+  });
+});
+
+describe("quitting with unsaved changes", () => {
+  const quit = (names: string[]) =>
+    snapshot({ pendingQuit: { vaults: names.map((vaultName, vault) => ({ vault, vaultName })) } });
+
+  it("names the Vault and asks to save before quitting, Save and quit first", () => {
+    show(quit(["Personal"]));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(document.activeElement).toBe(button(/^Save and quit/));
+    fireEvent.click(button(/^Save and quit/));
+    expect(api.answerQuit).toHaveBeenCalledWith("save");
+  });
+
+  it("counts the Vaults when several have unsaved changes", () => {
+    show(quit(["Personal", "Work"]));
+
+    expect(screen.getByRole("alertdialog", { name: "2 Vaults have unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(screen.getByText("Personal")).toBeTruthy();
+    expect(screen.getByText("Work")).toBeTruthy();
+  });
+
+  it("stays with Escape, and quits without saving only on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(api.answerQuit).toHaveBeenCalledWith("cancel");
+  });
+
+  it("discards on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.click(button(/^Discard/));
+    expect(api.answerQuit).toHaveBeenCalledWith("discard");
   });
 });
 

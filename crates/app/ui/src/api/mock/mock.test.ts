@@ -13,6 +13,24 @@ describe("mock backend", () => {
     expect(Object.keys(mock.commands).sort()).toEqual(Object.keys(realCommands).sort());
   });
 
+  it("asks before quitting with unsaved changes, and stops asking once they are saved", async () => {
+    const api = unwrap(createMockBackend().commands);
+    await api.setAutosave(false);
+    await api.quit();
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title" });
+    await api.deleteEntry(personal.id, entry!.id);
+    await api.quit();
+    expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [{ vault: personal.id, vaultName: personal.name }] });
+
+    await api.answerQuit("save");
+    // The mock saves in 400 ms.
+    await new Promise((saved) => setTimeout(saved, 600));
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+  });
+
   it("refuses a wrong master password the way the app does", async () => {
     const api = unwrap(createMockBackend().commands);
     const locked = (await api.getWorkspace()).vaults.find((vault) => vault.state === "locked")!;

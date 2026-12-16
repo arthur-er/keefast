@@ -24,6 +24,7 @@ use crate::events::{
 };
 use crate::in_app_agents::InAppAgents;
 use crate::merge_notice;
+use crate::quitting::QuitWatch;
 
 /// What the command line asked to open first.
 #[derive(Debug, Clone, Default)]
@@ -45,7 +46,7 @@ pub struct AppCore {
     workspace: Mutex<Workspace>,
     clipboard: Mutex<SystemClipboard>,
     revision: AtomicU32,
-    notifier: Box<dyn Notifier>,
+    pub(crate) notifier: Box<dyn Notifier>,
     /// Where favicon downloads are queued for the download threads, once they run.
     favicons: Mutex<Option<std::sync::mpsc::Sender<PendingFavicon>>>,
     pub(crate) browser: Mutex<BrowserBridge>,
@@ -66,6 +67,8 @@ pub struct AppCore {
     agent_hosts: Mutex<AgentHosts>,
     /// Agents on this computer, served from the unlocked Vaults (`keefast-agent mcp`).
     in_app_agents: InAppAgents,
+    /// The saves keefast waits for before it quits, and whether it asked about unsaved changes.
+    pub(crate) quitting: QuitWatch,
 }
 
 /// The browser requests waiting for the user, by number: the one put to the user now of each
@@ -178,6 +181,7 @@ impl AppCore {
             plugin_store: Mutex::new(PluginStore::bundled_only()),
             agent_hosts: Mutex::new(AgentHosts::empty()),
             in_app_agents: InAppAgents::new(keefast_agent::ApproverHub::new()),
+            quitting: QuitWatch::default(),
         })
     }
 
@@ -385,6 +389,7 @@ impl AppCore {
             self.notifier
                 .emit(AppEvent::ClipboardCleared(ClipboardCleared {}));
         }
+        self.quit_if_ready();
     }
 
     /// Hands favicon downloads to the download threads from now on.
@@ -419,6 +424,7 @@ impl AppCore {
     pub fn run_saves(self: &Arc<Self>, saves: Vec<PendingSave>, failures: Failures) {
         for save in saves {
             let core = Arc::clone(self);
+            self.quitting.save_started();
             thread::spawn(move || {
                 let vault = save.vault_id();
                 let finished = save.run();
@@ -438,6 +444,9 @@ impl AppCore {
                     }));
                 }
                 core.autosave();
+                // After the autosave, so keefast quitting waits for the saves it started too.
+                core.quitting.save_finished();
+                core.quit_if_ready();
             });
         }
     }
@@ -500,6 +509,7 @@ pub(crate) mod tests {
     pub struct Recorder {
         pub events: Mutex<Vec<AppEvent>>,
         pub fronts: Mutex<u32>,
+        pub quits: Mutex<u32>,
     }
 
     impl Notifier for Arc<Recorder> {
@@ -509,6 +519,10 @@ pub(crate) mod tests {
 
         fn bring_to_front(&self) {
             *self.fronts.lock().unwrap() += 1;
+        }
+
+        fn quit(&self) {
+            *self.quits.lock().unwrap() += 1;
         }
     }
 

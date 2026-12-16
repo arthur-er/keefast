@@ -7,6 +7,7 @@ type Pending<K extends keyof WorkspaceSnapshot> = NonNullable<WorkspaceSnapshot[
 
 /** What waits for the user's answer, one at a time. */
 export type FrontRequest =
+  | { kind: "quit"; quit: Pending<"pendingQuit"> }
   | { kind: "lock"; lock: Pending<"pendingLock"> }
   | { kind: "pairing"; pairing: Pending<"pendingPairing"> }
   | { kind: "access"; access: Pending<"pendingAccess"> }
@@ -14,12 +15,14 @@ export type FrontRequest =
   | { kind: "agent"; prompt: Pending<"pendingAgentPrompt"> }
   | { kind: "agentConsent"; consent: Pending<"pendingAgentConsent"> };
 
-/** The request asked now: a Vault locking with unsaved changes, else an Agent host's prompt,
+/** The request asked now: quitting with unsaved changes, which the user just asked for and which
+ * covers a Vault locking too, else a Vault locking with unsaved changes, else an Agent host's prompt,
  * which is denied unanswered after a minute, else an MCP client asking an Agent host to pair by
  * OAuth, which waits ten, else a Pairing request over an Access request over a captured login, as
  * the GPUI app (and the backend's `browserRequest`) order them. The others wait their turn. */
 export function frontRequest(snapshot: WorkspaceSnapshot | undefined): FrontRequest | null {
   if (!snapshot) return null;
+  if (snapshot.pendingQuit) return { kind: "quit", quit: snapshot.pendingQuit };
   if (snapshot.pendingLock) return { kind: "lock", lock: snapshot.pendingLock };
   if (snapshot.pendingAgentPrompt) return { kind: "agent", prompt: snapshot.pendingAgentPrompt };
   if (snapshot.pendingAgentConsent) return { kind: "agentConsent", consent: snapshot.pendingAgentConsent };
@@ -32,6 +35,8 @@ export function frontRequest(snapshot: WorkspaceSnapshot | undefined): FrontRequ
 /** Tells requests apart, so a new one gets a fresh dialog. */
 export function requestKey(request: FrontRequest): string {
   switch (request.kind) {
+    case "quit":
+      return "quit";
     case "lock":
       return `lock-${request.lock.vault}`;
     case "pairing":
