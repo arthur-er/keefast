@@ -55,7 +55,9 @@ pub use bulk::{EntriesChanged, EntryRef};
 pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
-pub use config::{AppConfig, ConfigError, ConfigStore, FileConfigStore, PaneWidths, ThemeSetting};
+pub use config::{
+    AppConfig, ConfigError, ConfigStore, EntryListOrder, FileConfigStore, PaneWidths, ThemeSetting,
+};
 pub use dropbox::{
     Authorization, CodeAuthorization, ConnectCanceller, Dropbox, DropboxAccount, DropboxConfig,
     DropboxError, DropboxItem,
@@ -948,6 +950,19 @@ impl Workspace {
             self.config.collapsed_groups.remove(&hex)
         };
         if changed {
+            self.save_config();
+        }
+    }
+
+    /// How the user last sorted the Entry list.
+    pub fn entry_list_order(&self) -> EntryListOrder {
+        self.config.entry_list
+    }
+
+    /// Changes how the Entry list is sorted, and remembers it in the app config.
+    pub fn set_entry_list_order(&mut self, order: EntryListOrder) {
+        if self.config.entry_list != order {
+            self.config.entry_list = order;
             self.save_config();
         }
     }
