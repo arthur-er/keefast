@@ -109,7 +109,9 @@ fn on_event(core: &Arc<AppCore>, event: ServerEvent) {
 /// Sends a browser request's reply, then autosaves when the request edited a Vault, as a pick in
 /// the command palette remembers its Access decision and may add the site to the Entry
 /// (`keefast-pick-entry`, `keefast-fill-form`), and starts the clipboard's clear timer when
-/// keefast copied for the extension (`keefast-copy-field`).
+/// keefast copied for the extension (`keefast-copy-field`). The extension's Lock Vaults locks
+/// every Vault as the Tray's Lock all Vaults does (`lock-database`), and its Open keefast brings
+/// the window to the front (`keefast-focus-app`), from the Tray if it is hidden there.
 fn finish_message(core: &Arc<AppCore>, connection: ConnectionId, handled: BrowserHandled) {
     let bridge = core
         .browser
@@ -125,6 +127,12 @@ fn finish_message(core: &Arc<AppCore>, connection: ConnectionId, handled: Browse
     }
     if handled.copied && core.read(Workspace::clipboard_clears_in).is_some() {
         core.clear_clipboard_when_due();
+    }
+    if handled.lock_vaults {
+        core.lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+    }
+    if handled.bring_to_front {
+        core.bring_to_front();
     }
 }
 
@@ -198,7 +206,7 @@ mod tests {
             BrowserHandled {
                 reply: None,
                 edited,
-                copied: false,
+                ..BrowserHandled::default()
             },
         );
 
@@ -217,5 +225,74 @@ mod tests {
         assert_eq!(status_after_browser_edit(true, true), SaveStatus::Saved);
         assert_eq!(status_after_browser_edit(false, true), SaveStatus::Unsaved);
         assert_eq!(status_after_browser_edit(true, false), SaveStatus::Unsaved);
+    }
+
+    /// The fixture Vault, unlocked in a new core.
+    fn unlocked() -> (
+        std::sync::Arc<crate::core::AppCore>,
+        std::sync::Arc<crate::core::tests::Recorder>,
+        keefast_workspace::VaultId,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browser.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let (core, recorder) = core();
+        let vault = core.update(|workspace| {
+            workspace
+                .open_vault(
+                    &VaultLocation::Local(path.clone()),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap()
+        });
+        (core, recorder, vault, dir)
+    }
+
+    #[test]
+    fn lock_vaults_from_the_extension_locks_every_vault() {
+        let (core, recorder, vault, _dir) = unlocked();
+
+        finish_message(
+            &core,
+            ConnectionId(1),
+            BrowserHandled {
+                lock_vaults: true,
+                ..BrowserHandled::default()
+            },
+        );
+
+        assert!(core.read(|workspace| workspace.vault(vault).is_none()));
+        assert!(core.read(|workspace| workspace.locked_vault(vault).is_some()));
+        // Locking doesn't bring keefast to the front.
+        assert_eq!(*recorder.fronts.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn open_keefast_from_the_extension_brings_the_window_to_the_front() {
+        let (core, recorder, vault, _dir) = unlocked();
+
+        finish_message(
+            &core,
+            ConnectionId(1),
+            BrowserHandled {
+                bring_to_front: true,
+                ..BrowserHandled::default()
+            },
+        );
+
+        assert_eq!(*recorder.fronts.lock().unwrap(), 1);
+        // It changes nothing else.
+        assert!(core.read(|workspace| workspace.vault(vault).is_some()));
+
+        finish_message(&core, ConnectionId(1), BrowserHandled::default());
+        assert_eq!(*recorder.fronts.lock().unwrap(), 1);
     }
 }
