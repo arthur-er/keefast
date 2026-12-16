@@ -853,8 +853,8 @@ export type EncryptionSettings = {
 /**  What the Entry editor's Agents section shows for an Entry. */
 export type EntryAgentAccess = {
 	/**
-	 *  The Agent pairings that can use the Entry, from their own subgroup or one they read.
-	 *  Empty when the Entry is outside the Agent group.
+	 *  The Agent pairings that can use the Entry, from their own subgroup or a Group of their
+	 *  Pairing scope. Empty when no pairing's scope reaches it.
 	 */
 	pairings: AgentPairingView[],
 	/**  Its remembered decisions, by pairing name, then programs before hosts, then name. */

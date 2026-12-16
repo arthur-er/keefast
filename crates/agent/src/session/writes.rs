@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use super::{AgentError, AgentReply, AgentSession, SecretReference, VaultAccess};
 use crate::audit::{AuditAction, AuditEntry, AuditOutcome};
-use crate::scope::{Lookup, PairingScope};
+use crate::scope::{Lookup, PairingScope, group_path};
 use crate::{AgentPairing, PairingKind};
 
 /// What `create_entry` makes: an Entry with this title in the pairing's own subgroup.
@@ -41,7 +41,7 @@ pub struct CreateEntry {
 /// hides the value.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreSecret {
-    /// A Secret reference in the pairing's own subgroup, such as `claude/Fly.io#token`.
+    /// A Secret reference in the pairing's own subgroup, such as `Agents/claude/Fly.io#token`.
     pub reference: String,
     value: Zeroizing<String>,
 }
@@ -198,9 +198,13 @@ impl AgentSession {
             for name in request.fields.keys() {
                 check_custom_field(name)?;
             }
-            let own = scope
-                .own_path()
-                .ok_or_else(|| AgentError::NotOwnEntry(format!("{}/{title}", pairing.name())))?;
+            // Its own subgroup has left the Agent group: name where the Entry would have gone.
+            let own = scope.own_path().ok_or_else(|| {
+                let at = group_path(scope.vault(), pairing.group())
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or_else(|| pairing.name().to_owned());
+                AgentError::NotOwnEntry(format!("{at}/{title}"))
+            })?;
             let path = format!("{own}{title}");
             if scope.entries().iter().any(|known| known.path == path) {
                 return Err(AgentError::EntryExists(path));

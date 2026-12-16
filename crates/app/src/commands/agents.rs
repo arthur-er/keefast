@@ -324,8 +324,8 @@ pub struct AgentDecisionView {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryAgentAccess {
-    /// The Agent pairings that can use the Entry, from their own subgroup or one they read.
-    /// Empty when the Entry is outside the Agent group.
+    /// The Agent pairings that can use the Entry, from their own subgroup or a Group of their
+    /// Pairing scope. Empty when no pairing's scope reaches it.
     pub pairings: Vec<AgentPairingView>,
     /// Its remembered decisions, by pairing name, then programs before hosts, then name.
     pub decisions: Vec<AgentDecisionView>,

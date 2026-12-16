@@ -300,7 +300,7 @@ mod tests {
     }
 
     /// The desktop app with a Vault unlocked whose Agent group `Agents` holds the pairing
-    /// `claude`, and its Entry `claude/GitHub`; and that pairing's token.
+    /// `claude`, and its Entry `Agents/claude/GitHub`; and that pairing's token.
     struct App {
         core: Arc<AppCore>,
         clock: Arc<FakeClock>,

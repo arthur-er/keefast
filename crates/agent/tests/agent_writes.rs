@@ -285,6 +285,33 @@ fn create_entry_wont_make_a_second_entry_with_the_same_path() {
 }
 
 #[test]
+fn create_entry_once_the_own_subgroup_left_the_agent_group_is_refused_naming_its_path() {
+    let fixture = Fixture::new();
+    let own = fixture.own_group();
+    {
+        let mut workspace = fixture.workspace();
+        let root = workspace
+            .readable_vault(fixture.vault)
+            .unwrap()
+            .vault()
+            .root()
+            .id();
+        let archive = workspace
+            .create_group(fixture.vault, root, "Archive")
+            .unwrap();
+        workspace.move_group(fixture.vault, own, archive).unwrap();
+    }
+
+    let refused = fixture.create(&fixture.claude, new_entry("token"));
+
+    assert_eq!(
+        refused,
+        Err(AgentError::NotOwnEntry("Archive/claude/token".to_owned()))
+    );
+    assert!(fixture.entries_in(own).is_empty());
+}
+
+#[test]
 fn a_title_that_isnt_one_path_step_is_refused() {
     let fixture = Fixture::new();
 
