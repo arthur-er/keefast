@@ -27,9 +27,10 @@ Agent calls don't count as your activity, so the Vault still locks when you are 
 Prompts appear in the app, as coming from "this computer". To let an Agent work without them,
 give its pairing a **Standing approval** on a Group of its scope, under Vault settings → Agents →
 **Standing approvals…**: its `run` and `http_request` then use that Group's Entries, and its
-subgroups', without asking, until the end date you chose or until you remove it. Shells and
-interpreters still ask unless you tick "also shells and interpreters", and `reveal_secret` always
-asks. A remembered deny for an Entry and program still wins. How a use is decided, and how
+subgroups', without asking, until the end date you chose or until you remove it. A program
+keefast knows as a shell or an interpreter still asks unless you tick "also shells and
+interpreters", and `reveal_secret` always asks. Taking a Group out of the pairing's scope removes
+its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program still wins. How a use is decided, and how
 Standing approvals behave, is in [Running a Headless host](headless-host.md#working-unattended).
 
 What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:

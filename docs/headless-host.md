@@ -190,7 +190,11 @@ run anything, so no decision for them is ever remembered, and they ask unless a 
 with "also shells and interpreters" ticked covers them.
 
 When nothing allows or denies the use, the host asks its **Approvers** (below). With none
-connected, the use is denied at once, and `run` says why. A program can also be allowed ahead of
+connected, the use is denied at once, and `run` says why: for a shell or an interpreter, that only
+a Standing approval with its shells box ticked lets it run unasked. When a use names Entries that
+are allowed without asking and one that is asked about, the others are decided again once the user
+answers, and nothing is handed out unless each is still allowed: an approval that ended, or was
+removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A program can also be allowed ahead of
 time in the desktop app: open the Entry, and under **Agents** add the program for the pairing.
 The decision is saved in the Vault, and the host picks it up when it Merges the Vault file.
 
@@ -205,20 +209,30 @@ the pairing choose **Standing approvals… → Add a Standing approval…**:
 - **Ends after a day I choose**: the last day it allows. It stops at the end of that day in the
   desktop's time zone, kept in the Vault as that instant, so a host in another time zone, or one
   that never restarts, stops at the same moment. Without one, it lasts until you remove it.
-- **also shells and interpreters**: unticked by default, so `bash` and `python` still ask.
+- **also shells and interpreters**: unticked by default, so a program keefast knows as a shell or
+  an interpreter (`bash`, `python`…) still asks. A program it doesn't recognise as one is covered
+  like any other.
 
 Then `run` and `http_request` use that Group's Entries without a prompt, even with no Approver
 online. A `run` naming secrets from several Groups goes ahead unasked only if each is allowed. A
 Standing approval never covers `reveal_secret`, which always asks, and never widens what the
-pairing reaches: it allows only Entries its scope already reaches, and an approval whose Group
-leaves the scope, or goes to the Recycle Bin, allows nothing until the Group is back.
+pairing reaches: it allows only Entries its scope already reaches. Narrowing the pairing's Pairing
+scope removes its approvals on the Groups it no longer reaches, so widening it again doesn't bring
+them back. An approval whose Group is moved out of reach, or to the Recycle Bin, is kept but allows
+nothing until the Group is back.
 
 Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
 `Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
 Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
-Removing an approval holds from the next request, once the host has Merged the Vault file.
-Standing approvals live in the Vault, one per pairing and Group, so a Merge keeps those given on
-different desktops.
+An approval written by a later keefast that this one can't read in full allows nothing and,
+like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
+Removing an approval holds from the next request, once the host has Merged the Vault file, as
+long as the machines' clocks agree: a Merge keeps the newer change by each machine's clock, so a
+removal made on a machine whose clock is behind can lose to the older approval
+([#245](https://github.com/arthur-er/keefast/issues/245)). An end date is checked against each
+host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
+until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
+so a Merge keeps those given on different desktops.
 
 ## Using a secret in an HTTP request
 
