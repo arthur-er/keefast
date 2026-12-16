@@ -43,3 +43,15 @@ Clearing now empties the clipboard rather than copying an empty string over it, 
 ## Update 2026-12-16: Locking and raising keefast from the browser
 
 The Companion extension can now ask keefast to lock every Vault (`lock-database`) and to bring its window to the front (`keefast-focus-app`), when the user clicks for it (ADR 0003). Neither reveals anything. Locking is answered only for an extension that proved a Pairing with an open Vault, so the worst a paired extension acting on its own can do is lock the user out of filling until they unlock again; an unpaired one can't. Raising the window needs no Pairing, since every Vault may be locked, so any extension the native host relays for, or any process of the user's, which is out of scope anyway, can raise it: keefast then only shows its own window, ignores another request for 2 seconds, and shows nothing the extension sent, so a page can't use it to put words in front of the user, and pages can't send it at all.
+
+## Update 2026-12-16: Searching, Large Type, links in an Entry, and the command palette's memory
+
+Searching the Entry list now takes Search operators and also looks in an Entry's other URLs, its Group's name and, on the desktop only, its attachments' names. Protected values stay out of it all: a protected custom field, a protected other URL and a password are never matched, marked or named, with operators or without, and the cue on a row found by a word it doesn't show names the place ("Notes", "Tag dev", a custom field's name), never what the place holds. The Companion extension's search is unchanged: plain words, no operators, no Group or attachment names, so a page can't probe an Entry by more than it could before. "Search across all Vaults" searches the unlocked Vaults only, never a Recycle Bin.
+
+Large Type shows a password across the window, so it shows only when the user asks for it in the Entry detail, and closes on Escape, when the window loses focus and when the Vault locks, as a revealed password does. The password lives in the dialog's state while it shows; nothing writes it anywhere. The shortcut that shows the password follows the same rules as the eye button.
+
+The other URLs of an Entry and the web addresses written in its notes open through keefast's opener, like the Entry's URL: only `http` and `https` addresses, and for notes only an address the notes really hold, so a page or a crafted note can't make keefast open a `file:` path or another scheme. Notes are drawn as text, never as HTML.
+
+Copying the notes, the next TOTP code, a generated password from the standalone Password Generator and an attachment's text copies them as sensitive (the Clipboard history update above); an other URL is copied as a URL is. The Password Generator's password is dropped when its dialog closes or a Vault locks.
+
+What the command palette ran lately, listed first while nothing is typed, is kept in the app's memory for the session only: never written to the app config or anywhere else, and an Entry is forgotten once its Vault isn't unlocked. The Entry list's sort is kept in the app config with the other machine-local preferences; it names no Entry.
