@@ -389,7 +389,8 @@ fn locking_clears_what_keefast_copied_from_the_clipboard() {
 
     h.lock_all();
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
     assert_eq!(h.workspace.clipboard_clears_in(), None);
 }
 
