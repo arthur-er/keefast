@@ -875,6 +875,11 @@ mod operator {
             AuditOutcome::Allowed => "  allowed",
             AuditOutcome::Denied => "  denied",
         };
+        // A use no one was asked about, allowed ahead of time: say by what, so it reads apart
+        // from one answered at a prompt.
+        if record.decided_by == Some(keefast_agent::DecidingRule::StandingApproval) {
+            line += " by Standing approval";
+        }
         if let Some(reason) = &record.reason {
             line += &format!(": {reason}");
         }

@@ -1,6 +1,6 @@
 //! Agent settings kept in the Vault's custom data (ADR 0005 update 2026-11-16, ADR 0016): the
-//! Agent group, the Default agent policy, Agent pairings with their Pairing scopes and Agent
-//! access decisions. Each is read back after
+//! Agent group, the Default agent policy, Agent pairings with their Pairing scopes and Standing
+//! approvals, and Agent access decisions. Each is read back after
 //! the Vault is saved and opened again, and survives a Merge with changes made elsewhere.
 
 mod support;
@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use keefast_agent::{
     AgentCredential, AgentDecision, AgentPairing, AgentSettings, AgentSettingsError,
-    AgentSettingsExt, AgentUse, DefaultAgentPolicy, NewAgentPairing, PairingKind,
+    AgentSettingsExt, AgentUse, DefaultAgentPolicy, NewAgentPairing, PairingKind, StandingApproval,
+    StandingApprovalsExt,
 };
-use keefast_core::{EntryFields, EntryId, GroupId};
+use keefast_core::{EntryFields, EntryId, GroupId, Timestamp};
 use keefast_workspace::{VaultId, Workspace};
 use support::{FakeClock, KEEPASSXC_KDBX4, VaultFile};
 
@@ -973,6 +974,240 @@ fn narrowing_a_subgroup_list_takes_the_removed_groups_out_of_it_for_an_older_kee
                 .unwrap()
                 .scope(),
             [team, dev, shared]
+        );
+    }
+}
+
+/// A Vault file with an Agent pairing, `claude`, whose Pairing scope is the Whole Vault, and
+/// Groups `Dev` and `Ops` at the root: the pairing's id and those Groups.
+fn vault_with_whole_vault_pairing(
+    clock: &Arc<FakeClock>,
+) -> (VaultFile, keefast_agent::AgentPairingId, GroupId, GroupId) {
+    let (file, _) = vault_with_agent_group(clock);
+    let (mut workspace, vault) = file.open(clock);
+    let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+    let dev = workspace.create_group(vault, root, "Dev").unwrap();
+    let ops = workspace.create_group(vault, root, "Ops").unwrap();
+    let created = workspace
+        .create_agent_pairing(vault, "claude", vec![root], false)
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    (file, created.pairing.id().clone(), dev, ops)
+}
+
+fn approval(group: GroupId, ends_at: Option<i64>, shells: bool) -> StandingApproval {
+    StandingApproval {
+        group,
+        ends_at: ends_at.map(Timestamp::from_unix_seconds),
+        shells,
+    }
+}
+
+fn approvals_of(
+    workspace: &Workspace,
+    vault: VaultId,
+    pairing: &keefast_agent::AgentPairingId,
+) -> Vec<StandingApproval> {
+    let settings = workspace.agent_settings(vault).unwrap();
+    let mut approvals: Vec<StandingApproval> =
+        settings.standing_approvals(pairing).cloned().collect();
+    approvals.sort_by_key(|approval| approval.group.to_hex());
+    approvals
+}
+
+fn sorted(mut approvals: Vec<StandingApproval>) -> Vec<StandingApproval> {
+    approvals.sort_by_key(|approval| approval.group.to_hex());
+    approvals
+}
+
+#[test]
+fn standing_approvals_are_read_back_after_a_save_with_their_end_dates_and_shells_boxes() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, ops) = vault_with_whole_vault_pairing(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+
+    workspace
+        .set_standing_approval(vault, &pairing, approval(dev, Some(1_900_086_400), false))
+        .unwrap();
+    workspace
+        .set_standing_approval(vault, &pairing, approval(ops, None, true))
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    assert_eq!(
+        approvals_of(&reopened, vault, &pairing),
+        sorted(vec![
+            approval(dev, Some(1_900_086_400), false),
+            approval(ops, None, true),
+        ])
+    );
+}
+
+#[test]
+fn standing_approvals_given_to_two_groups_on_two_copies_are_both_kept_after_a_merge() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, ops) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    let (mut laptop, laptop_vault) = file.open(&clock);
+
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, false))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    laptop
+        .set_standing_approval(
+            laptop_vault,
+            &pairing,
+            approval(ops, Some(1_900_086_400), true),
+        )
+        .unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+
+    let both = sorted(vec![
+        approval(dev, None, false),
+        approval(ops, Some(1_900_086_400), true),
+    ]);
+    for (workspace, vault) in [file.open(&clock), (laptop, laptop_vault)] {
+        assert_eq!(approvals_of(&workspace, vault, &pairing), both);
+    }
+}
+
+#[test]
+fn a_standing_approval_removed_on_one_copy_and_another_edited_on_the_other_keep_both_changes() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, ops) = vault_with_whole_vault_pairing(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    workspace
+        .set_standing_approval(vault, &pairing, approval(dev, None, false))
+        .unwrap();
+    workspace
+        .set_standing_approval(vault, &pairing, approval(ops, None, false))
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+
+    // Removed on the desktop first, edited on the host later, and the other way round.
+    for desktop_first in [true, false] {
+        let (mut desktop, desktop_vault) = file.open(&clock);
+        let (mut host, host_vault) = file.open(&clock);
+        let mut remove_on_desktop = || {
+            desktop
+                .remove_standing_approval(desktop_vault, &pairing, dev)
+                .unwrap();
+            desktop.save_vault(desktop_vault).unwrap();
+        };
+        let mut edit_on_host = || {
+            host.set_standing_approval(
+                host_vault,
+                &pairing,
+                approval(ops, Some(1_900_086_400), true),
+            )
+            .unwrap();
+            host.save_vault(host_vault).unwrap();
+        };
+        clock.advance(Duration::from_secs(60));
+        if desktop_first {
+            remove_on_desktop();
+            clock.advance(Duration::from_secs(60));
+            edit_on_host();
+        } else {
+            edit_on_host();
+            clock.advance(Duration::from_secs(60));
+            remove_on_desktop();
+        }
+
+        let (reopened, vault) = file.open(&clock);
+        assert_eq!(
+            approvals_of(&reopened, vault, &pairing),
+            [approval(ops, Some(1_900_086_400), true)]
+        );
+        // Given back for the next round.
+        let (mut workspace, vault) = file.open(&clock);
+        clock.advance(Duration::from_secs(60));
+        workspace
+            .set_standing_approval(vault, &pairing, approval(dev, None, false))
+            .unwrap();
+        workspace
+            .set_standing_approval(vault, &pairing, approval(ops, None, false))
+            .unwrap();
+        workspace.save_vault(vault).unwrap();
+    }
+}
+
+#[test]
+fn a_removed_standing_approval_stays_removed_through_a_merge_with_a_copy_that_still_has_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .remove_standing_approval(vault, &pairing, dev)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(approvals_of(&workspace, vault, &pairing).is_empty());
+    }
+}
+
+#[test]
+fn a_pairing_made_again_after_a_revoke_takes_on_none_of_the_revoked_ones_standing_approvals() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [_, claude, _]) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let first = workspace
+        .create_agent_pairing(vault, "claude", vec![], false)
+        .unwrap();
+    workspace
+        .set_standing_approval(vault, first.pairing.id(), approval(claude, None, true))
+        .unwrap();
+
+    workspace
+        .revoke_agent_pairing(vault, first.pairing.id())
+        .unwrap();
+    let again = workspace
+        .create_agent_pairing(vault, "claude", vec![], false)
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    assert_eq!(again.pairing.group(), claude);
+    assert!(approvals_of(&reopened, vault, again.pairing.id()).is_empty());
+    assert!(approvals_of(&reopened, vault, first.pairing.id()).is_empty());
+}
+
+#[test]
+fn a_standing_approval_goes_only_to_an_agent_pairing_still_paired() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+    let gateway = workspace
+        .create_gateway_pairing(vault, "agentes", vec![root], false)
+        .unwrap();
+    let revoked = workspace
+        .create_agent_pairing(vault, "claude", vec![root], false)
+        .unwrap();
+    workspace
+        .revoke_agent_pairing(vault, revoked.pairing.id())
+        .unwrap();
+
+    for pairing in [gateway.pairing.id(), revoked.pairing.id()] {
+        assert_eq!(
+            workspace.set_standing_approval(vault, pairing, approval(root, None, false)),
+            Err(AgentSettingsError::PairingNotFound)
         );
     }
 }

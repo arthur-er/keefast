@@ -84,6 +84,8 @@ pub enum DecidingRule {
     AgentAccessDecision,
     /// A Gateway pairing's Groups, which are its approval to resolve their Entries (ADR 0015).
     GatewayGroups,
+    /// A Standing approval on the Entry's Group, or a Group above it.
+    StandingApproval,
     /// The Default agent policy.
     DefaultAgentPolicy,
     /// The user's answer at a prompt, or the lack of one: nobody answered in time, or no

@@ -9,18 +9,21 @@
 //! 1. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
 //! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 3. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
+//!    pairing, in force by the Workspace's clock ([`crate::standing`]).
+//! 4. The Default agent policy, which can't allow a shell or an interpreter: those ask.
 //!
-//! ADR 0016 puts Always ask before all of these, and Standing approvals, which a gateway's
-//! Groups become, before the Default agent policy; each is one more rule in [`decide`]'s chain.
+//! ADR 0016 puts Always ask before all of these, and makes a gateway's Groups Standing
+//! approvals; each is one more rule in [`decide`]'s chain.
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
 
-use keefast_core::EntryId;
+use keefast_core::{EntryId, Timestamp};
 
 use crate::audit::DecidingRule;
 use crate::programs::is_shell_or_interpreter;
 use crate::scope::PairingScope;
+use crate::standing;
 use crate::{AgentDecision, AgentUse, DefaultAgentPolicy};
 
 /// A use of an Entry, as the decision sees it.
@@ -32,7 +35,7 @@ pub(crate) enum Use<'a> {
 }
 
 impl Use<'_> {
-    fn is_shell_or_interpreter(&self) -> bool {
+    pub(crate) fn is_shell_or_interpreter(&self) -> bool {
         matches!(self, Self::Agent(AgentUse::Program(program)) if is_shell_or_interpreter(program))
     }
 }
@@ -58,10 +61,16 @@ pub(crate) struct Decision {
 }
 
 /// Decides `used` of the Entry `entry` by the pairing whose scope is `scope`, as the Vault is
-/// now.
-pub(crate) fn decide(scope: &PairingScope<'_>, entry: EntryId, used: &Use<'_>) -> Decision {
+/// at `now`, the Workspace's time.
+pub(crate) fn decide(
+    scope: &PairingScope<'_>,
+    entry: EntryId,
+    used: &Use<'_>,
+    now: Timestamp,
+) -> Decision {
     remembered_decision(scope, entry, used)
         .or_else(|| gateway_groups(used))
+        .or_else(|| standing::decide(scope, entry, used, now))
         .unwrap_or_else(|| default_agent_policy(scope, used))
 }
 

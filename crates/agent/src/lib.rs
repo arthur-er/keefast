@@ -12,6 +12,7 @@
 //! - `settings`: the Agent settings a Vault keeps: Agent group, policy, pairings, decisions.
 //! - `scope`: what one pairing, Agent or Gateway, reads and may write in a Vault.
 //! - `decision`: the one decision that allows, denies or asks about a pairing's use of an Entry.
+//! - `standing`: Standing approvals, which let a pairing use a Group's Entries unattended.
 //! - `approver`: who is asked when a use needs the user's say; `approver_client`: the desktop's
 //!   side of a Headless host's prompt stream.
 //! - `audit`: the audit log of every list and use.
@@ -52,6 +53,7 @@ mod scope;
 pub mod serve;
 mod session;
 mod settings;
+mod standing;
 pub mod store;
 pub mod trust;
 
@@ -77,3 +79,4 @@ pub use settings::{
     AgentSettings, AgentSettingsError, AgentSettingsExt, AgentUse, CreatedAgentPairing,
     DefaultAgentPolicy, NewAgentPairing, PairingKind, TOKEN_PREFIX,
 };
+pub use standing::{StandingApproval, StandingApprovalsExt, reaches_group};

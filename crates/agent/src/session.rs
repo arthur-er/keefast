@@ -186,8 +186,8 @@ pub enum AgentError {
     #[error(
         "the user hasn't allowed this Agent pairing to use {reference} with {program}, and there \
          is no Approver to ask them now: ask them to open keefast on their desktop, paired with \
-         this host as an Approver, or to allow it in keefast's Entry editor, under Agents, then \
-         try again"
+         this host as an Approver, to allow it in keefast's Entry editor, under Agents, or to \
+         give this pairing a Standing approval on its Group, to work unattended, then try again"
     )]
     NotAllowed { reference: String, program: String },
     #[error(
@@ -581,7 +581,12 @@ impl AgentSession {
         let agent_use = used_for
             .agent_use()
             .expect("a use with a program or at a host is decided by them");
-        let decision = decision::decide(scope, used.id, &decision::Use::Agent(&agent_use));
+        let decision = decision::decide(
+            scope,
+            used.id,
+            &decision::Use::Agent(&agent_use),
+            workspace.now(),
+        );
         let outcome = match decision.verdict {
             Verdict::Allow => AuditOutcome::Allowed,
             Verdict::Deny => AuditOutcome::Denied,

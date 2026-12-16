@@ -260,7 +260,8 @@ impl GatewaySession {
                 self.audit(workspace, pairing, &call, None, Some("not found"));
                 return Err(GatewayError::NotFound);
             };
-            let decision = decision::decide(scope, entry.id(), &decision::Use::Resolve);
+            let decision =
+                decision::decide(scope, entry.id(), &decision::Use::Resolve, workspace.now());
             let refusal = match decision.verdict {
                 Verdict::Allow => None,
                 // Unreachable today: no rule denies or asks about a gateway's resolve, because

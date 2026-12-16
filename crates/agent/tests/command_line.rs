@@ -2,7 +2,8 @@
 //! serve starts locked, unlock reads the Master key from its input and opens the Vault, a wrong
 //! Master key says so, and lock locks it again; `pairing` pairs an Agent and prints its token
 //! once, lists the pairings and revokes one; and `run` uses a secret once the desktop app
-//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine); and
+//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine), or
+//! gets it unattended under a Standing approval, which `log` names; and
 //! `pairing approve` lets an MCP client in by the code its OAuth consent page shows (#158);
 //! and `store` saves a piped value no tool call returned, only in the pairing's own subgroup
 //! (#160's "Done when").
@@ -22,7 +23,9 @@ use keefast_agent::approver::ApproverAnswer;
 use keefast_agent::approver_client::{
     AgentHost, ApproverClient, ApproverClientEvent, answer_prompt,
 };
-use keefast_agent::{AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse};
+use keefast_agent::{
+    AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse, StandingApproval, StandingApprovalsExt,
+};
 use keefast_core::EntryFields;
 use secrecy::SecretString;
 use support::{FakeClock, KEEPASSXC_KDBX4, PASSWORD, VaultFile};
@@ -746,6 +749,40 @@ fn run_with_token(url: &str, token: &str) -> Output {
         .env("KEEFAST_AGENT_TOKEN", token)
         .output()
         .unwrap()
+}
+
+#[test]
+fn run_under_a_standing_approval_gets_its_value_unattended_and_the_log_says_so() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let unattended = run_with_token(&url, &token);
+
+    assert!(unattended.status.success(), "{}", text(&unattended));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  allowed by Standing approval"),
+        "{log}"
+    );
 }
 
 #[test]

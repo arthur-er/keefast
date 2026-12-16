@@ -1,0 +1,654 @@
+//! Standing approvals through `AgentSession` (ADR 0016; spec Seam 1): an Agent pairing given a
+//! Standing approval on a Group of its Pairing scope uses that Group's Entries, and its
+//! subgroups', with `run` and `http_request` without the Approver being asked, so it works
+//! unattended. The nearest Group carrying one decides; a remembered Agent access decision wins
+//! over it; it lapses at its end date by the Workspace's clock; it covers shells and interpreters
+//! only when its shells box is ticked; it never covers `reveal_secret`; and it never widens what
+//! the pairing reaches. The audit log names it as the deciding rule.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, MutexGuard};
+use std::time::Duration;
+
+use keefast_agent::http::HttpRequest;
+use keefast_agent::{
+    AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsError,
+    AgentSettingsExt, AgentUse, Approval, AuditOutcome, DecidingRule, StandingApproval,
+    StandingApprovalsExt, UseSecrets,
+};
+use keefast_core::{EntryFields, EntryId, GroupId, Timestamp};
+use keefast_workspace::{VaultId, Workspace};
+use secrecy::SecretString;
+use support::{
+    FakeApprover, FakeClock, FakeNetwork, KEEPASSXC_KDBX4, MemoryAudit, SharedVault, VaultFile,
+};
+
+const START: u64 = 1_900_000_000;
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// A Vault whose root Group holds `Agents` (the Agent group, with `claude`'s own subgroup),
+/// `Dev` with its subgroup `CI`, and `Personal`, an Entry in each; and an Agent pairing,
+/// `claude`, whose Pairing scope is the Whole Vault, with nobody to ask unless a test scripts
+/// the Approver.
+struct Fixture {
+    shared: Arc<SharedVault>,
+    vault: VaultId,
+    clock: Arc<FakeClock>,
+    session: AgentSession,
+    audit: Arc<MemoryAudit>,
+    approver: Arc<FakeApprover>,
+    network: Arc<FakeNetwork>,
+    root: GroupId,
+    dev: GroupId,
+    ci: GroupId,
+    personal: GroupId,
+    github: EntryId,
+    _file: VaultFile,
+}
+
+const GITHUB: &str = "Dev/GitHub#password";
+const DEPLOY_KEY: &str = "Dev/CI/deploy key#password";
+const BANK: &str = "Personal/bank#password";
+
+impl Fixture {
+    fn new() -> Self {
+        let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+        let clock = FakeClock::at_unix_seconds(START);
+        let (mut workspace, vault) = file.open(&clock);
+        let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+        let agents = workspace.create_group(vault, root, "Agents").unwrap();
+        let dev = workspace.create_group(vault, root, "Dev").unwrap();
+        let ci = workspace.create_group(vault, dev, "CI").unwrap();
+        let personal = workspace.create_group(vault, root, "Personal").unwrap();
+        workspace.set_agent_group(vault, agents).unwrap();
+        let claude = workspace
+            .create_agent_pairing(vault, "claude", vec![root], false)
+            .unwrap();
+        let github = add(&mut workspace, vault, dev, "GitHub");
+        add(&mut workspace, vault, ci, "deploy key");
+        add(&mut workspace, vault, personal, "bank");
+        add(&mut workspace, vault, claude.pairing.group(), "token");
+        workspace
+            .set_agent_allowed_hosts(vault, github, &["api.github.com".to_owned()])
+            .unwrap();
+        let audit = Arc::new(MemoryAudit::default());
+        let approver = FakeApprover::answering([]);
+        let network = FakeNetwork::new();
+        network.resolves("api.github.com", &["140.82.112.6"]);
+        Self {
+            session: AgentSession::new(claude.pairing.id().clone(), audit.clone())
+                .with_approver(approver.clone())
+                .with_transport(network.clone()),
+            audit,
+            approver,
+            network,
+            shared: SharedVault::new(workspace, vault),
+            vault,
+            clock,
+            root,
+            dev,
+            ci,
+            personal,
+            github,
+            _file: file,
+        }
+    }
+
+    fn workspace(&self) -> MutexGuard<'_, Workspace> {
+        self.shared.workspace()
+    }
+
+    fn pairing(&self) -> AgentPairingId {
+        self.session.pairing().clone()
+    }
+
+    /// Gives `claude` a Standing approval on `group`, ending at `ends_at` if any, covering
+    /// shells and interpreters if `shells`.
+    fn approve(&self, group: GroupId, ends_at: Option<Timestamp>, shells: bool) {
+        let pairing = self.pairing();
+        self.workspace()
+            .set_standing_approval(
+                self.vault,
+                &pairing,
+                StandingApproval {
+                    group,
+                    ends_at,
+                    shells,
+                },
+            )
+            .unwrap();
+    }
+
+    fn remove(&self, group: GroupId) {
+        let pairing = self.pairing();
+        self.workspace()
+            .remove_standing_approval(self.vault, &pairing, group)
+            .unwrap();
+    }
+
+    fn give(&self, scope: Vec<GroupId>) {
+        let pairing = self.pairing();
+        self.workspace()
+            .set_agent_pairing_access(self.vault, &pairing, scope, false)
+            .unwrap();
+    }
+
+    fn remember(&self, entry: EntryId, program: &str, decision: AgentDecision) {
+        let pairing = self.pairing();
+        self.workspace()
+            .remember_agent_decision(
+                self.vault,
+                entry,
+                &pairing,
+                &AgentUse::Program(program.to_owned()),
+                decision,
+            )
+            .unwrap();
+    }
+
+    fn entry(&self, title: &str) -> EntryId {
+        let workspace = self.workspace();
+        let vault = workspace.readable_vault(self.vault).unwrap().vault();
+        vault
+            .root()
+            .all_entries()
+            .find(|entry| entry.title() == title)
+            .unwrap()
+            .id()
+    }
+
+    fn now(&self) -> Timestamp {
+        self.workspace().now()
+    }
+
+    /// Runs `program` with the values `references` name: the values, or why not.
+    fn run(&self, program: &str, references: &[&str]) -> Result<Vec<String>, AgentError> {
+        self.session
+            .handle(
+                &*self.shared,
+                AgentRequest::UseSecrets(UseSecrets {
+                    references: references.iter().map(|r| r.to_string()).collect(),
+                    command: vec![program.to_owned()],
+                }),
+            )
+            .map(|reply| {
+                reply
+                    .into_values()
+                    .iter()
+                    .map(|value| value.value().to_owned())
+                    .collect()
+            })
+    }
+
+    /// The titles of the Entries the Approver was asked about, in order.
+    fn asked_about(&self) -> Vec<String> {
+        self.approver
+            .prompts()
+            .into_iter()
+            .map(|prompt| prompt.entry_title)
+            .collect()
+    }
+
+    /// Each record about an Entry: its title, outcome and deciding rule.
+    fn decided(&self) -> Vec<(String, AuditOutcome, Option<DecidingRule>)> {
+        self.audit
+            .records()
+            .into_iter()
+            .filter_map(|record| {
+                let entry = record.entry?;
+                Some((entry.title, record.outcome, record.decided_by))
+            })
+            .collect()
+    }
+}
+
+fn add(workspace: &mut Workspace, vault: VaultId, group: GroupId, title: &str) -> EntryId {
+    let fields = EntryFields {
+        title: title.to_owned(),
+        password: SecretString::from(format!("{title}-value")),
+        ..EntryFields::default()
+    };
+    workspace.create_entry(vault, group, &fields).unwrap()
+}
+
+fn not_allowed(error: AgentError) -> bool {
+    matches!(error, AgentError::NotAllowed { .. })
+}
+
+fn by_standing_approval(title: &str) -> (String, AuditOutcome, Option<DecidingRule>) {
+    (
+        title.to_owned(),
+        AuditOutcome::Allowed,
+        Some(DecidingRule::StandingApproval),
+    )
+}
+
+#[test]
+fn a_use_of_an_entry_in_an_approved_group_or_its_subgroups_is_allowed_without_asking() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+
+    let values = fixture.run("gh", &[GITHUB, DEPLOY_KEY]).unwrap();
+
+    assert_eq!(values, ["GitHub-value", "deploy key-value"]);
+    assert!(fixture.asked_about().is_empty(), "the Approver was asked");
+    assert_eq!(
+        fixture.decided(),
+        [
+            by_standing_approval("GitHub"),
+            by_standing_approval("deploy key"),
+        ]
+    );
+}
+
+#[test]
+fn a_use_outside_every_approved_group_asks_as_before() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+
+    let refused = fixture.run("gh", &[BANK]).unwrap_err();
+
+    assert!(not_allowed(refused));
+    assert_eq!(fixture.asked_about(), ["bank"]);
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "bank".to_owned(),
+            AuditOutcome::Denied,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+}
+
+#[test]
+fn an_approval_on_the_root_group_covers_the_whole_vault() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, false);
+
+    let values = fixture
+        .run(
+            "gh",
+            &[GITHUB, DEPLOY_KEY, BANK, "Agents/claude/token#password"],
+        )
+        .unwrap();
+
+    assert_eq!(values.len(), 4);
+    assert!(fixture.asked_about().is_empty());
+}
+
+#[test]
+fn a_remembered_deny_for_the_entry_and_program_beats_the_standing_approval() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    fixture.remember(fixture.github, "curl", AgentDecision::Deny);
+
+    let denied = fixture.run("curl", &[GITHUB]).unwrap_err();
+    let other_program = fixture.run("gh", &[GITHUB]);
+
+    assert!(matches!(denied, AgentError::Denied { .. }), "{denied:?}");
+    assert!(other_program.is_ok());
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [
+            (
+                "GitHub".to_owned(),
+                AuditOutcome::Denied,
+                Some(DecidingRule::AgentAccessDecision)
+            ),
+            by_standing_approval("GitHub"),
+        ]
+    );
+}
+
+#[test]
+fn a_remembered_allow_works_where_no_standing_approval_does() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    let bank = fixture.entry("bank");
+    fixture.remember(bank, "gh", AgentDecision::Allow);
+
+    let values = fixture.run("gh", &[BANK]).unwrap();
+
+    assert_eq!(values, ["bank-value"]);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "bank".to_owned(),
+            AuditOutcome::Allowed,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
+}
+
+#[test]
+fn an_approval_allows_until_its_end_date_and_not_from_then_on_without_a_restart() {
+    let fixture = Fixture::new();
+    let ends_at = Timestamp::from_unix_seconds(START as i64 + 2 * 3600);
+    fixture.approve(fixture.dev, Some(ends_at), false);
+
+    let before = fixture.run("gh", &[GITHUB]);
+    fixture.clock.advance(2 * HOUR - Duration::from_secs(1));
+    let last_second = fixture.run("gh", &[GITHUB]);
+    fixture.clock.advance(Duration::from_secs(1));
+    let at_the_end = fixture.run("gh", &[GITHUB]);
+
+    assert!(before.is_ok());
+    assert!(last_second.is_ok());
+    assert!(not_allowed(at_the_end.unwrap_err()));
+    assert_eq!(fixture.asked_about(), ["GitHub"]);
+    assert_eq!(fixture.now(), ends_at);
+}
+
+#[test]
+fn an_ended_approval_given_a_later_end_date_allows_again() {
+    let fixture = Fixture::new();
+    let ends_at = Timestamp::from_unix_seconds(START as i64 + 3600);
+    fixture.approve(fixture.dev, Some(ends_at), false);
+    fixture.clock.advance(2 * HOUR);
+    assert!(fixture.run("gh", &[GITHUB]).is_err());
+
+    fixture.approve(fixture.dev, None, false);
+
+    assert!(fixture.run("gh", &[GITHUB]).is_ok());
+}
+
+#[test]
+fn shells_and_interpreters_ask_unless_the_approvals_shells_box_is_ticked() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    let asked = fixture.run("bash", &[GITHUB]).unwrap();
+    let unanswered = fixture.run("python3", &[GITHUB]).unwrap_err();
+    fixture.approve(fixture.dev, None, true);
+    let ticked = fixture.run("bash", &[GITHUB, DEPLOY_KEY]).unwrap();
+
+    assert_eq!(asked, ["GitHub-value"]);
+    assert!(not_allowed(unanswered));
+    // Asked as today: once for each, never offering to remember the answer.
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.iter().all(|prompt| !prompt.can_remember));
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.decisions_on(fixture.github).count(), 0);
+    assert_eq!(ticked, ["GitHub-value", "deploy key-value"]);
+    assert_eq!(
+        fixture.decided()[2..],
+        [
+            by_standing_approval("GitHub"),
+            by_standing_approval("deploy key"),
+        ]
+    );
+}
+
+#[test]
+fn a_run_naming_secrets_from_several_groups_proceeds_unasked_only_if_each_is_allowed() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+
+    let unattended = fixture.run("gh", &[GITHUB, BANK]).unwrap_err();
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let answered = fixture.run("gh", &[GITHUB, BANK]).unwrap();
+
+    assert!(not_allowed(unattended));
+    assert_eq!(answered, ["GitHub-value", "bank-value"]);
+    // Only the Entry no approval covers was asked about, each time.
+    assert_eq!(fixture.asked_about(), ["bank", "bank"]);
+}
+
+#[test]
+fn reveal_secret_still_asks_every_time_whatever_the_standing_approval() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, true);
+    fixture
+        .workspace()
+        .set_agents_may_reveal(fixture.vault, fixture.github, true)
+        .unwrap();
+
+    let unattended = fixture
+        .session
+        .handle(&*fixture.shared, AgentRequest::Reveal(GITHUB.to_owned()))
+        .unwrap_err();
+    fixture.approver.answer(Approval::Allow { remember: true });
+    let answered = fixture
+        .session
+        .handle(&*fixture.shared, AgentRequest::Reveal(GITHUB.to_owned()));
+
+    assert!(
+        matches!(unattended, AgentError::NoApproverToReveal(_)),
+        "{unattended:?}"
+    );
+    assert!(answered.is_ok());
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.iter().all(|prompt| prompt.reveal));
+    assert!(
+        fixture
+            .decided()
+            .iter()
+            .all(|(_, _, by)| *by == Some(DecidingRule::Prompt))
+    );
+}
+
+#[test]
+fn a_nearer_approval_narrows_a_farther_one() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, true);
+    fixture.approve(fixture.ci, None, false);
+
+    let shell_in_dev = fixture.run("bash", &[GITHUB]);
+    let shell_in_ci = fixture.run("bash", &[DEPLOY_KEY]);
+    let gh_in_ci = fixture.run("gh", &[DEPLOY_KEY]);
+
+    assert!(shell_in_dev.is_ok());
+    assert!(not_allowed(shell_in_ci.unwrap_err()));
+    assert!(gh_in_ci.is_ok());
+    assert_eq!(fixture.asked_about(), ["deploy key"]);
+}
+
+#[test]
+fn an_ended_nearer_approval_leaves_its_group_to_ask_whatever_a_farther_one_allows() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, false);
+    let ends_at = Timestamp::from_unix_seconds(START as i64 + 3600);
+    fixture.approve(fixture.ci, Some(ends_at), false);
+    fixture.clock.advance(HOUR);
+
+    assert!(not_allowed(fixture.run("gh", &[DEPLOY_KEY]).unwrap_err()));
+    assert!(fixture.run("gh", &[GITHUB]).is_ok());
+}
+
+#[test]
+fn removing_an_approval_takes_effect_on_the_next_request() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, false);
+    fixture.approve(fixture.ci, None, true);
+    assert!(fixture.run("bash", &[DEPLOY_KEY]).is_ok());
+
+    fixture.remove(fixture.ci);
+    // The farther approval answers again once the nearer one is gone: it covers no shells.
+    let shell = fixture.run("bash", &[DEPLOY_KEY]);
+    let program = fixture.run("gh", &[DEPLOY_KEY]);
+    fixture.remove(fixture.root);
+    let none_left = fixture.run("gh", &[DEPLOY_KEY]);
+
+    assert!(not_allowed(shell.unwrap_err()));
+    assert!(program.is_ok());
+    assert!(not_allowed(none_left.unwrap_err()));
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.standing_approvals(&fixture.pairing()).count(), 0);
+}
+
+#[test]
+fn http_request_to_an_allowed_host_proceeds_unasked_under_a_standing_approval() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+
+    let response = fixture
+        .session
+        .handle(
+            &*fixture.shared,
+            AgentRequest::Http(HttpRequest {
+                method: "GET".to_owned(),
+                url: "https://api.github.com/user".to_owned(),
+                headers: BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    format!("Bearer {{{{secret:{GITHUB}}}}}"),
+                )]),
+                ..HttpRequest::default()
+            }),
+        )
+        .unwrap()
+        .into_http()
+        .unwrap();
+
+    assert_eq!(response.status, 200);
+    assert_eq!(fixture.network.sent().len(), 1);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(fixture.decided(), [by_standing_approval("GitHub")]);
+}
+
+#[test]
+fn an_approval_never_widens_what_the_pairing_reaches() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.personal, None, false);
+    fixture.approve(fixture.root, None, false);
+
+    fixture.give(vec![fixture.dev]);
+
+    let outside = fixture.run("gh", &[BANK]).unwrap_err();
+    assert!(
+        matches!(outside, AgentError::UnknownReference(_)),
+        "{outside:?}"
+    );
+    // The approval on the root Group, now outside its scope, no longer answers in Dev.
+    assert!(not_allowed(fixture.run("gh", &[GITHUB]).unwrap_err()));
+    // Given back the Whole Vault, both approvals answer again.
+    fixture.give(vec![fixture.root]);
+    assert!(fixture.run("gh", &[BANK, GITHUB]).is_ok());
+}
+
+#[test]
+fn an_approval_follows_its_group_when_it_moves_and_answers_only_while_it_is_in_scope() {
+    let fixture = Fixture::new();
+    fixture.give(vec![fixture.dev]);
+    fixture.approve(fixture.ci, None, false);
+
+    // Moved out of the scope, its Entries are unknown to the pairing.
+    fixture
+        .workspace()
+        .move_group(fixture.vault, fixture.ci, fixture.personal)
+        .unwrap();
+    let moved_out = fixture.run("gh", &["Personal/CI/deploy key#password"]);
+    // Moved back in, the approval answers for them again.
+    fixture
+        .workspace()
+        .move_group(fixture.vault, fixture.ci, fixture.dev)
+        .unwrap();
+    let moved_back = fixture.run("gh", &[DEPLOY_KEY]);
+    // In the Recycle Bin, they are out of every scope.
+    fixture
+        .workspace()
+        .delete_group(fixture.vault, fixture.ci)
+        .unwrap();
+    let deleted = fixture.run("gh", &[DEPLOY_KEY]);
+
+    assert!(matches!(moved_out, Err(AgentError::UnknownReference(_))));
+    assert_eq!(moved_back.unwrap(), ["deploy key-value"]);
+    assert!(matches!(deleted, Err(AgentError::UnknownReference(_))));
+    assert!(fixture.asked_about().is_empty());
+}
+
+#[test]
+fn an_approval_goes_only_on_a_group_the_pairing_reaches() {
+    let fixture = Fixture::new();
+    fixture.give(vec![fixture.dev]);
+    let pairing = fixture.pairing();
+    let outside = |group| {
+        fixture.workspace().set_standing_approval(
+            fixture.vault,
+            &pairing,
+            StandingApproval {
+                group,
+                ends_at: None,
+                shells: false,
+            },
+        )
+    };
+
+    assert_eq!(
+        outside(fixture.personal),
+        Err(AgentSettingsError::NotInPairingScope)
+    );
+    assert_eq!(
+        outside(fixture.root),
+        Err(AgentSettingsError::NotInPairingScope)
+    );
+    fixture.approve(fixture.ci, None, false);
+    let own = fixture
+        .workspace()
+        .agent_settings(fixture.vault)
+        .unwrap()
+        .pairing(&pairing)
+        .unwrap()
+        .group();
+    fixture.approve(own, None, false);
+    assert!(
+        fixture
+            .run("gh", &[DEPLOY_KEY, "Agents/claude/token#password"])
+            .is_ok()
+    );
+}
+
+#[test]
+fn one_pairings_standing_approval_allows_nothing_for_another() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, true);
+    let codex = fixture
+        .workspace()
+        .create_agent_pairing(fixture.vault, "codex", vec![fixture.root], false)
+        .unwrap();
+    let session = AgentSession::new(codex.pairing.id().clone(), fixture.audit.clone())
+        .with_approver(fixture.approver.clone());
+
+    let refused = session
+        .handle(
+            &*fixture.shared,
+            AgentRequest::UseSecrets(UseSecrets {
+                references: vec![GITHUB.to_owned()],
+                command: vec!["gh".to_owned()],
+            }),
+        )
+        .unwrap_err();
+
+    assert!(not_allowed(refused));
+}
+
+#[test]
+fn the_log_file_names_a_standing_approval_as_the_deciding_rule_and_never_a_value() {
+    let fixture = Fixture::new();
+    let log = fixture._file.audit_log();
+    let session = AgentSession::new(fixture.pairing(), log);
+    fixture.approve(fixture.dev, None, false);
+
+    session
+        .handle(
+            &*fixture.shared,
+            AgentRequest::UseSecrets(UseSecrets {
+                references: vec![GITHUB.to_owned()],
+                command: vec!["gh".to_owned()],
+            }),
+        )
+        .unwrap();
+
+    let file = std::fs::read_to_string(fixture._file.path.with_file_name("audit.log")).unwrap();
+    assert!(
+        file.contains(r#""decided_by":"standing_approval""#),
+        "{file}"
+    );
+    assert!(!file.contains("GitHub-value"), "{file}");
+}
