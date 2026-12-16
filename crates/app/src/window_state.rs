@@ -9,6 +9,7 @@
 //! to quit, nor holds quitting up (`quitting.rs`).
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use keefast_workspace::{MonitorArea, WindowGeometry, Workspace, place_window};
 use tauri::{
@@ -33,6 +34,8 @@ struct Tracked {
     /// The window's place the last time it was neither minimized nor maximized.
     normal: Option<WindowGeometry>,
     maximized: bool,
+    /// When the window last lost the focus: a click on the Tray icon takes it.
+    lost_focus_at: Option<Instant>,
 }
 
 impl WindowTracker {
@@ -48,14 +51,26 @@ impl WindowTracker {
             ..normal
         })
     }
+
+    /// When the window last lost the focus, if it did.
+    pub fn lost_focus_at(&self) -> Option<Instant> {
+        self.state().lost_focus_at
+    }
 }
 
-/// Follows the main window's moves and resizes.
+/// Follows the main window's moves, resizes and focus.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if window.label() == MAIN_WINDOW
-        && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
-    {
-        follow(window);
+    if window.label() != MAIN_WINDOW {
+        return;
+    }
+    match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => follow(window),
+        WindowEvent::Focused(false) => {
+            if let Some(tracker) = window.try_state::<WindowTracker>() {
+                tracker.state().lost_focus_at = Some(Instant::now());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -209,6 +224,33 @@ pub fn raise(window: &impl Raise, raised: Raised) {
     }
 }
 
+/// What a left click on the Tray icon does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayClick {
+    Show,
+    Hide,
+}
+
+/// How long after losing the focus the window still counts as the one the user was in: clicking
+/// the Tray icon takes the focus from it on its way.
+const FOCUS_GRACE: Duration = Duration::from_millis(400);
+
+/// A left click on the Tray icon hides a window the user is in, and shows it otherwise: hidden,
+/// minimized, or behind other windows.
+pub fn tray_click(
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+    lost_focus: Option<Duration>,
+) -> TrayClick {
+    let in_it = focused || lost_focus.is_some_and(|ago| ago <= FOCUS_GRACE);
+    if visible && !minimized && in_it {
+        TrayClick::Hide
+    } else {
+        TrayClick::Show
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -270,6 +312,22 @@ mod tests {
         raise(&window, Raised::ForPrompt);
 
         assert!(!window.calls.borrow().contains(&"attention"));
+    }
+
+    #[test]
+    fn a_tray_click_hides_the_window_the_user_is_in() {
+        assert_eq!(tray_click(true, false, true, None), TrayClick::Hide);
+        // The click itself took the focus a moment ago.
+        let moment = Some(Duration::from_millis(50));
+        assert_eq!(tray_click(true, false, false, moment), TrayClick::Hide);
+    }
+
+    #[test]
+    fn a_tray_click_shows_a_hidden_minimized_or_buried_window() {
+        assert_eq!(tray_click(false, false, false, None), TrayClick::Show);
+        assert_eq!(tray_click(true, true, false, None), TrayClick::Show);
+        let long_ago = Some(Duration::from_secs(30));
+        assert_eq!(tray_click(true, false, false, long_ago), TrayClick::Show);
     }
 
     #[test]

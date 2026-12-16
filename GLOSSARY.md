@@ -103,7 +103,7 @@ _Avoid_: Default login, primary account, favourite
 ### The desktop app
 
 **Tray**:
-The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. Its menu shows keefast, locks all Vaults, or quits.
+The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. It says how many Vaults are unlocked and locked and how many requests wait, never their names, and is greyed while none is unlocked. Its menu shows keefast, locks all Vaults, clears the clipboard while keefast still has something there to clear, or quits.
 _Avoid_: System tray icon, status icon, menu bar
 
 **Start on boot**:

@@ -185,6 +185,7 @@ struct TauriNotifier(AppHandle);
 impl Notifier for TauriNotifier {
     fn emit(&self, event: AppEvent) {
         let app = &self.0;
+        let is_change = matches!(event, AppEvent::WorkspaceChanged(_));
         let emitted = match event {
             AppEvent::WorkspaceChanged(event) => event.emit(app),
             AppEvent::MergeNotice(event) => event.emit(app),
@@ -195,6 +196,10 @@ impl Notifier for TauriNotifier {
         };
         if let Err(error) = emitted {
             eprintln!("keefast: can't tell the window: {error}");
+        }
+        // Every change of the Workspace or of the Agent hosts' prompts comes with this one.
+        if is_change {
+            tray::refresh_later(app);
         }
     }
 
