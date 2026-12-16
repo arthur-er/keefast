@@ -879,6 +879,14 @@ describe("the popup on any tab, the palette's modes and the keyboard commands", 
     });
     expect(back.mode).toBe("entries");
     expect(back.entries.map(({ uuid }) => uuid)).toEqual(["0011"]);
+
+    // Copying is opened from the context menu, for one field: the palette can't switch to it.
+    const url = paletteUrl(1)!;
+    const refused = await mock.sendRuntimeMessage<{ ok: boolean }>(
+      { type: "palette", token: new URL(url).hash.slice(1), request: { type: "switch", mode: "copy" } },
+      { id: "ext-id", tab: { id: 1 }, url },
+    );
+    expect(refused.ok).toBe(false);
   });
 
   it("opens the palette from its keyboard command even on a site with one Entry", async () => {

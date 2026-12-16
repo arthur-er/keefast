@@ -428,6 +428,10 @@ async function answerPalette(
     case "open":
       return paletteStart(tab, palette);
     case "switch":
+      // Only to what the palette's own tabs offer: copying is opened from the context menu.
+      if (!["entries", "generate", "payment"].includes(request.mode)) {
+        throw new KeefastError("failed", "The palette can't switch to that");
+      }
       palette.mode = request.mode;
       // What the palette was opened for from the context menu no longer applies.
       palette.fillPart = undefined;
