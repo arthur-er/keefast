@@ -125,7 +125,6 @@ interface PaneWidths {
   save(widths?: PaneWidthsView): void;
 }
 
-/** The panes' widths: the saved ones, or the ones being dragged. */
 /** Starts the Entry list in the order the user last chose (`AppSettings.entryList`), and
  * remembers each change of it on this machine. */
 function useRememberedOrder() {
@@ -150,6 +149,7 @@ function useRememberedOrder() {
   }, [actions, saved]);
 }
 
+/** The panes' widths: the saved ones, or the ones being dragged. */
 function usePaneWidths(): PaneWidths {
   const client = useQueryClient();
   const saved = useSettings().data?.paneWidths;

@@ -519,6 +519,15 @@ fn copying_another_url_copies_that_one() {
     assert_eq!(h.clipboard.text(), Some("https://api.github.com"));
     assert_eq!(h.clipboard.sensitive(), Some(false));
 
+    // One kept in a protected field is copied as that field is: out of clipboard history.
+    fields.custom_fields[1].protected = true;
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+    h.copy(CopyField::AdditionalUrl(1));
+    assert_eq!(h.clipboard.text(), Some("https://api.github.com"));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+
     let missing = h.workspace.copy_field(
         &mut h.clipboard,
         h.vault,

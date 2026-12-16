@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/api";
 import { Button, Dialog, toast } from "@/kit";
-import { CommandPalette } from "@/screens/command-palette/CommandPalette";
+import { CommandPalette, useRecentForgetsLocked } from "@/screens/command-palette/CommandPalette";
 import { GeneratorDialog, useOpenGeneratorCommand } from "@/screens/password-generator/GeneratorDialog";
 import { DeleteDialog } from "@/screens/dialogs/DeleteDialog";
 import { MoveDialog } from "@/screens/dialogs/MoveDialog";
@@ -20,6 +20,7 @@ import { type AttachmentOverlay, type ConfirmOverlay, useShell } from "./state";
 export function Overlays() {
   const { state, actions } = useShell();
   useOpenGeneratorCommand();
+  useRecentForgetsLocked();
   const overlay = state.overlay;
   if (!overlay) return null;
   const close = (open: boolean) => !open && actions.closeOverlay();

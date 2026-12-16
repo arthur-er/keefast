@@ -410,6 +410,14 @@ impl Entry {
         &self.additional_urls
     }
 
+    /// The custom fields the other URLs are kept in, in the order of [`Self::additional_urls`]:
+    /// whether one is protected is the field's to say.
+    pub fn additional_url_fields(&self) -> impl Iterator<Item = &CustomField> {
+        self.custom_fields.iter().filter(|field| {
+            field.name.starts_with(ADDITIONAL_URL_PREFIX) && !field.value.expose_secret().is_empty()
+        })
+    }
+
     /// The Entry's TOTP settings, if it has any, or why they can't be read.
     pub fn totp(&self) -> Option<Result<&Totp, TotpError>> {
         self.totp

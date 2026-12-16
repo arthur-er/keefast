@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { EntrySummary } from "@/bindings";
-
-import { forgetUses, recentUses, rememberUse } from "./recent";
+import { entryUse, forgetLockedEntries, forgetUses, recentUses, rememberUse } from "./recent";
 
 const HOUR = 60 * 60 * 1000;
-const entry = (vault: number) => ({ vault, id: "e" }) as EntrySummary;
+const entry = (vault: number) => ({ vault, entry: "e" });
 
 describe("recentUses", () => {
   afterEach(forgetUses);
@@ -24,11 +22,19 @@ describe("recentUses", () => {
     expect(recentUses(new Set(), 2, now)).toHaveLength(2);
   });
 
-  it("forgets an Entry once its Vault isn't unlocked, even after it unlocks again", () => {
-    rememberUse("entry:1:e", entry(1), 0);
+  it("forgets an Entry as its Vault locks, and doesn't have it back once it unlocks", () => {
+    rememberUse(entryUse(entry(1)), entry(1), 0);
     rememberUse("action", undefined, 0);
     expect(recentUses(new Set([1]), 5, 0).map((use) => use.value)).toEqual(["entry:1:e", "action"]);
-    expect(recentUses(new Set(), 5, 0).map((use) => use.value)).toEqual(["action"]);
+
+    // The lock itself forgets it, whether or not the palette is looked at meanwhile.
+    forgetLockedEntries(new Set());
+
     expect(recentUses(new Set([1]), 5, 0).map((use) => use.value)).toEqual(["action"]);
+  });
+
+  it("keeps of an Entry only which one it is", () => {
+    rememberUse(entryUse(entry(1)), entry(1), 0);
+    expect(recentUses(new Set([1]), 5, 0)).toEqual([{ value: "entry:1:e", entry: { vault: 1, entry: "e" } }]);
   });
 });

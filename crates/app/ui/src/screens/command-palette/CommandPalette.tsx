@@ -16,7 +16,7 @@
 // to change. Sections the palette doesn't know yet are listed by name before "App".
 
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { EntryDetail, EntrySummary, GroupId, GroupNode, Scope, SortOrder, VaultId } from "@/bindings";
+import type { EntryDetail, EntryQuery, EntrySummary, GroupId, GroupNode, Scope, SortOrder, VaultId } from "@/bindings";
 import { keys, useEntry, useGroups, usePaletteSearch, useTotpCode, useWorkspace } from "@/api/queries";
 import { colorVar, Kbd, toast } from "@/kit";
 import { hostOf } from "@/lib/format";
@@ -43,7 +43,7 @@ import { showView, useView } from "@/shell/view";
 
 import { type Jump, type JumpKind, jumpTargets } from "./jumps";
 import { entriesIn, moveTargets } from "./move";
-import { recentUses, rememberUse } from "./recent";
+import { entryUse, forgetLockedEntries, recentUses, rememberUse } from "./recent";
 import { foundEntries, highlightRuns, isConfident, orderSections, rankByTitle } from "./rank";
 
 import "./palette.css";
@@ -112,6 +112,22 @@ const SORTS: { order: SortOrder; name: string; phrase: string; icon: LucideIcon 
 
 const MASK = "••••••••••";
 
+/** Every Entry of the unlocked Vaults, outside their Recycle Bins: where Recent reads its Entries. */
+const EVERY_ENTRY: EntryQuery = { scope: { kind: "allVaults" }, search: "", sort: "title", reversed: false };
+
+/** Has the palette's Recent forget a Vault's Entries as the Vault locks, open or not: mounted
+ * with the shell. */
+export function useRecentForgetsLocked() {
+  const vaults = useWorkspace().data?.vaults;
+  const unlocked = vaults
+    ?.filter((vault) => vault.state === "unlocked")
+    .map((vault) => vault.id)
+    .join(",");
+  useEffect(() => {
+    if (unlocked !== undefined) forgetLockedEntries(new Set(unlocked ? unlocked.split(",").map(Number) : []));
+  }, [unlocked]);
+}
+
 export function CommandPalette({ onClose }: { onClose: () => void }) {
   const { state, actions } = useShell();
   const view = useView();
@@ -131,6 +147,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const pageDetail = useEntry(pageEntry?.vault, pageEntry?.id).data;
   const moveGroups = useGroups(page?.kind === "move" ? page.entry.vault : undefined).data;
   const unlocked = (snapshot?.vaults ?? []).filter((vault) => vault.state === "unlocked");
+  // What the palette ran lately. Of an Entry it knows only which one, so what shows of it is read
+  // afresh: one renamed shows its new title, and one gone to the Recycle Bin or deleted isn't
+  // listed.
+  const recent = recentUses(new Set(unlocked.map((vault) => vault.id)));
+  const recentEntries = useQuery({
+    queryKey: keys.entries(EVERY_ENTRY),
+    queryFn: () => api.listEntries(EVERY_ENTRY),
+    enabled: recent.some((use) => use.entry !== undefined),
+  });
   const trees = useQueries({ queries: unlocked.map((vault) => ({ queryKey: keys.groups(vault.id), queryFn: () => api.listGroups(vault.id) })) });
   const groupTrees = new Map<VaultId, GroupNode>(unlocked.flatMap((vault, index) => (trees[index]?.data ? [[vault.id, trees[index].data] as const] : [])));
   const jumps = jumpTargets(snapshot?.vaults ?? [], groupTrees, snapshot?.tags ?? []);
@@ -340,12 +365,16 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     };
   }
 
-  /** What the palette ran lately, best first: commands still listed, and Entries of unlocked
-   * Vaults. */
+  /** What the palette ran lately, best first: commands still listed, places still there to go
+   * to, and Entries of unlocked Vaults as they are now. */
   function recentItems(): Item[] {
-    const byValue = new Map(all.map((action) => [action.value, action]));
-    return recentUses(new Set(unlocked.map((vault) => vault.id))).flatMap(({ value, entry }): Item[] => {
-      if (entry) return [{ kind: "entry", value: `recent:${value}`, entry, positions: [], score: 0 }];
+    const byValue = new Map([...jumps.map((jump) => jumpAction(jump, "Go to")), ...all].map((action) => [action.value, action]));
+    const entries = new Map((recentEntries.data ?? []).map((entry) => [entryUse({ vault: entry.vault, entry: entry.id }), entry]));
+    return recent.flatMap(({ value, entry }): Item[] => {
+      if (entry) {
+        const now = entries.get(value);
+        return now ? [{ kind: "entry", value: `recent:${value}`, entry: now, positions: [], score: 0 }] : [];
+      }
       const action = byValue.get(value);
       return action?.enabled ? [{ ...action, value: `recent:${value}` }] : [];
     });
@@ -371,10 +400,14 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const back = () => openPage(page?.kind === "move" ? page.from : null);
 
   const run = (item: Item) => {
-    // What the palette's first page runs is remembered for its Recent section.
+    // What the palette's first page runs is remembered for its Recent section, and a place gone
+    // to from "Go to…" as one typed for is.
     const value = item.value.replace(/^recent:/, "");
-    if (page === null && item.kind === "entry") rememberUse(`entry:${item.entry.vault}:${item.entry.id}`, item.entry);
-    else if (page === null && item.kind === "action" && item.enabled && !item.page && /^(cmd|own|go):/.test(value)) rememberUse(value);
+    const remembered = page === null ? /^(cmd|own|go):/.test(value) : page.kind === "go" && value.startsWith("go:");
+    if (page === null && item.kind === "entry") {
+      const key = { vault: item.entry.vault, entry: item.entry.id };
+      rememberUse(entryUse(key), key);
+    } else if (item.kind === "action" && item.enabled && !item.page && remembered) rememberUse(value);
     if (item.kind === "entry") return openPage({ kind: "entry", entry: item.entry });
     if (!item.enabled) return;
     if (item.page) return item.run();

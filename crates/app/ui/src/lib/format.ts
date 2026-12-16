@@ -68,7 +68,6 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** The parts of `text` around the first case-insensitive occurrence of `query`, to mark it. */
 /** The exact date and time, for a tooltip on a short date: "Oct 7, 2026, 14:32:05". */
 export function formatDateTime(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString("en", {
@@ -84,10 +83,12 @@ export function formatDateTime(seconds: number): string {
 
 /** Text split into runs of plain text and the `http://` and `https://` addresses in it, which
  * stop at whitespace, quotes and angle brackets, and leave out punctuation that ends a sentence
- * after them. Any other scheme stays text. */
+ * after them. They stop too at a control character and at one that reorders the text shown
+ * (Unicode's bidirectional formatting), so a link never reads as another address. Any other
+ * scheme stays text. */
 export function linkRuns(text: string): { text: string; link: boolean }[] {
   const runs: { text: string; link: boolean }[] = [];
-  const pattern = /https?:\/\/[^\s<>"'`]+/gi;
+  const pattern = /https?:\/\/[^\s<>"'`\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gi;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     let url = match[0];
@@ -102,6 +103,7 @@ export function linkRuns(text: string): { text: string; link: boolean }[] {
   return runs;
 }
 
+/** The parts of `text` around the first case-insensitive occurrence of `query`, to mark it. */
 export function highlight(text: string, query: string): { before: string; match: string; after: string } | null {
   const needle = query.trim().toLowerCase();
   if (!needle) return null;

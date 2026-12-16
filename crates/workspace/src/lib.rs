@@ -1301,13 +1301,14 @@ impl Workspace {
                     (field.value.expose_secret(), field.protected)
                 }),
             CopyField::Notes => (entry.notes(), true),
-            CopyField::AdditionalUrl(index) => (
-                entry
-                    .additional_urls()
-                    .get(index)
-                    .map_or("", String::as_str),
-                false,
-            ),
+            // As the field it is kept in is copied: a protected one stays out of clipboard
+            // history.
+            CopyField::AdditionalUrl(index) => entry
+                .additional_url_fields()
+                .nth(index)
+                .map_or(("", false), |field| {
+                    (field.value.expose_secret(), field.protected)
+                }),
             CopyField::TotpCode | CopyField::NextTotpCode => {
                 let next = field == CopyField::NextTotpCode;
                 totp_code = zeroize::Zeroizing::new(

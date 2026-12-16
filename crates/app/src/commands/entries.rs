@@ -1207,11 +1207,22 @@ fn note_link(notes: &str, url: &str) -> Option<String> {
         .flatten()
 }
 
+/// Whether `c` is one of Unicode's bidirectional formatting characters, which show the text
+/// around them in another order: an address holding one could read as another address.
+fn reorders(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The web address an Entry's URL is for, if it is one: an `http` or `https` URL as it is, and a
-/// bare host (perhaps with a port and path) over `https`.
+/// bare host (perhaps with a port and path) over `https`. One holding a control character, or a
+/// character that reorders the text shown, is none.
 fn web_address(url: &str) -> Option<String> {
     let url = url.trim();
-    if url.is_empty() || url.chars().any(char::is_whitespace) {
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || reorders(c))
+    {
         return None;
     }
     if let Some((scheme, rest)) = url.split_once("://") {
@@ -1686,6 +1697,19 @@ mod tests {
             "two words",
         ] {
             assert_eq!(web_address(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_would_read_as_another_is_refused() {
+        // A right-to-left override shows what follows it backwards, a zero-width mark hides.
+        for url in [
+            "https://example.com/\u{202E}moc.knab//:sptth",
+            "https://bank.example\u{2066}.evil.example",
+            "https://example.com/\u{200F}",
+            "https://example.com/\u{7}",
+        ] {
+            assert_eq!(web_address(url), None, "{url:?}");
         }
     }
 

@@ -96,7 +96,10 @@ describe("the Password Generator", SLOW, () => {
     await palette("password generator");
     fireEvent.click(await option("Password Generator"));
     const dialog = await screen.findByRole("dialog", { name: "Password Generator" }, WAIT);
-    fireEvent.click(within(dialog).getByRole("button", { name: /Copy password/ }));
+    // The button waits for the generator's first password.
+    const copyPassword = within(dialog).getByRole("button", { name: /Copy password/ });
+    await waitFor(() => expect(copyPassword.hasAttribute("disabled")).toBe(false), WAIT);
+    fireEvent.click(copyPassword);
     await waitFor(() => expect(copy).toHaveBeenCalledWith(expect.any(String), true), WAIT);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Password Generator" })).toBeNull(), WAIT);
 
@@ -140,6 +143,36 @@ describe("going places from the palette", SLOW, () => {
 
     await palette();
     await waitFor(() => expect(section("Recent")).toEqual(["Password Generator"]), WAIT);
+  });
+
+  it("lists a place gone to under Recent, typed for or picked from Go to…", async () => {
+    await app();
+    await palette("red entries");
+    fireEvent.click(await option("Red Entries"));
+    await waitFor(() => expect(query()).toBeNull(), WAIT);
+
+    await palette();
+    await waitFor(() => expect(section("Recent")).toEqual(["Red Entries"]), WAIT);
+  });
+
+  it("lists an Entry it ran under Recent as it is now, and not once it is in the Recycle Bin", async () => {
+    const api = await app();
+    await palette("netflix");
+    fireEvent.click(await option("Netflix"));
+    fireEvent.keyDown(query(), { key: "Escape" });
+    fireEvent.keyDown(query() ?? window, { key: "Escape" });
+    await waitFor(() => expect(query()).toBeNull(), WAIT);
+    await palette();
+    await waitFor(() => expect(section("Recent")).toEqual(["Netflix"]), WAIT);
+    fireEvent.keyDown(query(), { key: "Escape" });
+    await waitFor(() => expect(query()).toBeNull(), WAIT);
+
+    const [netflix] = await api.listEntries({ scope: { kind: "allVaults" }, search: "Netflix", sort: "title", reversed: false });
+    await api.deleteEntry(netflix!.vault, netflix!.id);
+
+    await palette();
+    await waitFor(() => expect(options().length).toBeGreaterThan(3), WAIT);
+    await waitFor(() => expect(section("Recent")).toEqual([]), WAIT);
   });
 
   it("shows every match in the Entry list from N more matches", async () => {
