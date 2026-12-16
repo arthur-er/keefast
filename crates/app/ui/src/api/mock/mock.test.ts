@@ -13,6 +13,20 @@ describe("mock backend", () => {
     expect(Object.keys(mock.commands).sort()).toEqual(Object.keys(realCommands).sort());
   });
 
+  it("keeps Recycle Bin Entries out of every Vault's list and one Vault's, but not the Recycle Bin's", async () => {
+    const api = unwrap(createMockBackend().commands);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [github] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "GitHub", sort: "title" });
+    await api.deleteEntry(personal.id, github!.id);
+
+    const ids = async (scope: Parameters<typeof api.listEntries>[0]["scope"]) =>
+      (await api.listEntries({ scope, search: "", sort: "title" })).filter((entry) => entry.vault === personal.id).map((entry) => entry.id);
+    expect(await ids({ kind: "allVaults" })).not.toContain(github!.id);
+    expect(await ids({ kind: "vault", vault: personal.id })).not.toContain(github!.id);
+    const bin = (await api.getWorkspace()).vaults.find((vault) => vault.id === personal.id)!.recycleBin!;
+    expect(await ids({ kind: "group", vault: personal.id, group: bin })).toContain(github!.id);
+  });
+
   it("asks before quitting with unsaved changes, and stops asking once they are saved", async () => {
     const api = unwrap(createMockBackend().commands);
     await api.setAutosave(false);
