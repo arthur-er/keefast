@@ -93,6 +93,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::icons::list_custom_icons,
             commands::icons::import_custom_icon,
             commands::clipboard::copy_field,
+            commands::clipboard::copy_text,
+            commands::clipboard::clear_clipboard_now,
             commands::generator::generator_limits,
             commands::generator::set_generator_settings,
             commands::generator::generate_password,
