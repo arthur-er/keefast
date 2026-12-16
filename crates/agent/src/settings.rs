@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use keefast_core::{EntryId, GroupId, Vault};
+use keefast_core::{EntryId, Group, GroupId, Vault};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -452,6 +452,14 @@ fn tidy_scope(scope: Vec<GroupId>) -> Vec<GroupId> {
     kept
 }
 
+/// Whether `group` is below `parent`, at any depth.
+fn holds(parent: &Group, group: GroupId) -> bool {
+    parent
+        .groups()
+        .iter()
+        .any(|child| child.id() == group || holds(child, group))
+}
+
 /// A Vault's Agent settings, as read from it at one moment.
 #[derive(Debug, Clone)]
 pub struct AgentSettings {
@@ -470,6 +478,11 @@ impl AgentSettings {
         let get = |key: &str| items.get(key).map(String::as_str).unwrap_or_default();
         let agent_group = GroupId::from_hex(get(AGENT_GROUP_KEY))
             .filter(|group| matches!(vault.is_group_in_recycle_bin(*group), Ok(false)));
+        let agent_group_holds = |group: GroupId| {
+            agent_group
+                .and_then(|agents| vault.group(agents))
+                .is_some_and(|agents| holds(agents, group))
+        };
         let mut pairings: Vec<AgentPairing> = items
             .iter()
             .filter_map(|(key, value)| {
@@ -480,10 +493,15 @@ impl AgentSettings {
                 // A pairing that can't be read, as one edited by hand, is left out.
                 let stored: StoredPairing = serde_json::from_str(value).ok()?;
                 // One stored before scopes had an item of their own reaches the subgroups it
-                // read, which are Groups like any other.
+                // read while they are in the Agent group, as it always did.
                 let scope = match items.get(&format!("{SCOPE_PREFIX}{id}")) {
                     Some(scope) => scope_from_value(scope),
-                    None => stored.readable.clone(),
+                    None => stored
+                        .readable
+                        .iter()
+                        .copied()
+                        .filter(|group| agent_group_holds(*group))
+                        .collect(),
                 };
                 Some(AgentPairing {
                     id: AgentPairingId(id.to_owned()),
@@ -830,15 +848,19 @@ impl AgentSettingsExt for Workspace {
             .ok_or(AgentSettingsError::PairingNotFound)?;
         let scope = tidy_scope(scope);
         let mut items = Vec::new();
+        let mut stored = pairing.stored.clone();
+        stored.create = can_create;
         if scope != pairing.scope {
             items.push(item(
                 format!("{SCOPE_PREFIX}{}", pairing.id.0),
                 scope_value(&scope),
             ));
+            // An older keefast ignores the scope item and reads the subgroup list a pairing was
+            // stored with: a Group taken out of the scope leaves the list too, so that it never
+            // reaches more than was left. None is added, so it never reaches more than before.
+            stored.readable.retain(|group| scope.contains(group));
         }
-        if can_create != pairing.stored.create {
-            let mut stored = pairing.stored.clone();
-            stored.create = can_create;
+        if stored.create != pairing.stored.create || stored.readable != pairing.stored.readable {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
             items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         }

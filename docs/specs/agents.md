@@ -151,7 +151,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 - **`AgentSession`** is the single entry point, shaped like `BrowserSession`. It is built for one Agent pairing and handles requests against a `Workspace`. It is given its collaborators: an `Approver` (prompt → allow/deny, once or remembered, or timeout), an HTTP transport, an audit sink, and the workspace's clock. Every host, whether `serve`, the in-app relay or the CLI's remote calls, translates its transport into `AgentSession` requests and back.
 - **Requests the session handles**: `list_secrets`, `use_secrets` (for `run`: references plus program and arguments → values), `http_request`, `create_entry`, `store`, and `reveal_secret`.
 - **Agent settings in the Vault's custom data** (ADR 0005 update). Stored there:
-  - Agent pairings: id, name, readable subgroups, create right, token hash or OAuth client id. *(Since ADR 0016 each pairing's Pairing scope is an item of its own, `keefast_AGENT_SCOPE_<pairing id>`, holding Group UUIDs; a pairing stored with a subgroup list and no such item reaches those Groups.)*
+  - Agent pairings: id, name, readable subgroups, create right, token hash or OAuth client id. *(Since ADR 0016 each pairing's Pairing scope is an item of its own, `keefast_AGENT_SCOPE_<pairing id>`, holding Group UUIDs; a pairing stored with a subgroup list and no such item reaches those Groups while they are in the Agent group.)*
   - The Agent group.
   - Agent access decisions on each Entry, keyed by pairing and program or host.
   - The Default agent policy.

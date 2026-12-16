@@ -840,3 +840,139 @@ fn an_emptied_scope_stays_empty_through_a_merge_and_doesnt_fall_back_to_a_subgro
         assert!(reached(&workspace, vault, &id).is_empty());
     }
 }
+
+/// Stores `readable` as the subgroup list of a pairing `claude` with its own subgroup `claude`,
+/// as keefast stored pairings before a Pairing scope had an item of its own; its id.
+fn store_subgroup_list(
+    workspace: &mut Workspace,
+    vault: VaultId,
+    claude: GroupId,
+    readable: &[GroupId],
+) -> keefast_agent::AgentPairingId {
+    let hexes: Vec<String> = readable.iter().map(|group| group.to_hex()).collect();
+    let stored = serde_json::json!({
+        "name": "claude",
+        "group": claude.to_hex(),
+        "readable": hexes,
+        "create": true,
+        "token_sha256": "00",
+    });
+    workspace
+        .set_vault_custom_data(
+            vault,
+            &[(
+                "keefast_AGENT_PAIRING_0123456789abcdef".to_owned(),
+                stored.to_string(),
+            )],
+        )
+        .unwrap();
+    workspace.agent_settings(vault).unwrap().pairings()[0]
+        .id()
+        .clone()
+}
+
+/// The subgroup list in the pairing `id`'s JSON, which an older keefast reads as its scope.
+fn stored_subgroup_list(
+    workspace: &Workspace,
+    vault: VaultId,
+    id: &keefast_agent::AgentPairingId,
+) -> Vec<GroupId> {
+    let key = format!("keefast_AGENT_PAIRING_{}", id.as_str());
+    let (_, json) = workspace
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .custom_data()
+        .find(|(item, _)| *item == key)
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&json).unwrap();
+    stored["readable"]
+        .as_array()
+        .map(|hexes| {
+            hexes
+                .iter()
+                .filter_map(|hex| GroupId::from_hex(hex.as_str()?))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_subgroup_list_reaches_only_the_groups_still_in_the_agent_group() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [agents, claude, shared]) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+    workspace
+        .create_entry(vault, claude, &titled("own"))
+        .unwrap();
+    workspace
+        .create_entry(vault, shared, &titled("shared"))
+        .unwrap();
+    let id = store_subgroup_list(&mut workspace, vault, claude, &[shared]);
+    assert_eq!(reached(&workspace, vault, &id), ["own", "shared"]);
+
+    // Moved out of the Agent group, `shared` is cut off, as it always was.
+    workspace.move_group(vault, shared, root).unwrap();
+    assert_eq!(reached(&workspace, vault, &id), ["own"]);
+    assert!(
+        workspace
+            .agent_settings(vault)
+            .unwrap()
+            .pairing(&id)
+            .unwrap()
+            .scope()
+            .is_empty()
+    );
+
+    // Back in it, it is reached again.
+    workspace.move_group(vault, shared, agents).unwrap();
+    assert_eq!(reached(&workspace, vault, &id), ["own", "shared"]);
+
+    // With another Group as the Agent group, neither is.
+    let other = workspace.create_group(vault, root, "Other").unwrap();
+    workspace.set_agent_group(vault, other).unwrap();
+    assert!(reached(&workspace, vault, &id).is_empty());
+}
+
+#[test]
+fn narrowing_a_subgroup_list_takes_the_removed_groups_out_of_it_for_an_older_keefast() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [agents, claude, shared]) = vault_with_agent_group(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    let team = desktop.create_group(vault, agents, "team").unwrap();
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let dev = desktop.create_group(vault, root, "Dev").unwrap();
+    let id = store_subgroup_list(&mut desktop, vault, claude, &[shared, team]);
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_agent_pairing_access(vault, &id, vec![team], true)
+        .unwrap();
+    assert_eq!(stored_subgroup_list(&desktop, vault, &id), [team]);
+    // Widening it adds nothing to the list: an older keefast never reaches past it.
+    desktop
+        .set_agent_pairing_access(vault, &id, vec![team, dev, shared], true)
+        .unwrap();
+    assert_eq!(stored_subgroup_list(&desktop, vault, &id), [team]);
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert_eq!(stored_subgroup_list(&workspace, vault, &id), [team]);
+        assert_eq!(
+            workspace
+                .agent_settings(vault)
+                .unwrap()
+                .pairing(&id)
+                .unwrap()
+                .scope(),
+            [team, dev, shared]
+        );
+    }
+}
