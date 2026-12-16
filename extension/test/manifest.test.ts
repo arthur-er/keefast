@@ -33,6 +33,16 @@ describe.each(["chrome", "firefox"] as const)("the %s manifest", (browser) => {
     expect(manifest.optional_host_permissions).toEqual(["<all_urls>"]);
   });
 
+  it("declares its other keyboard commands with no key, for the user to bind", async () => {
+    const { commands } = await manifestFor(browser);
+
+    expect(commands?.fill?.suggested_key).toEqual({ default: "Alt+Shift+K" });
+    for (const name of ["open-palette", "fill-totp", "generate-password", "fill-card"]) {
+      expect(commands?.[name]?.description, name).toBeTypeOf("string");
+      expect(commands?.[name], name).not.toHaveProperty("suggested_key");
+    }
+  });
+
   it("adds its context menu items without a host permission", async () => {
     const manifest = await manifestFor(browser);
 

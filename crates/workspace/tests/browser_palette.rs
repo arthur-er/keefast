@@ -1,7 +1,7 @@
 //! The Companion extension's command palette over keefast's protocol extensions:
 //! `keefast-search-entries` finding Entries in the paired Vaults whatever their site, and
 //! `keefast-pick-entry` giving the one the user picks to the site, the pick remembered as its
-//! Access decision.
+//! Access decision. The popup searches the same way, also on a tab with no site, naming none.
 //!
 //! The Vault is KeePassXC's browser fixture: "Example", "Remembered" and "Shown again" are for
 //! https://example.com, "Other site" for https://other.test, and "Hidden", "In hidden group"
@@ -201,6 +201,75 @@ fn only_vaults_the_extension_is_paired_with_are_searched() {
         .search_entries("other", UNRELATED, &[("Home", &stranger)]);
 
     assert!(titles(&browser.send(&sent)).is_empty());
+}
+
+#[test]
+fn search_results_name_the_vault_each_entry_is_in() {
+    let mut browser = Browser::paired();
+    let name = browser
+        .workspace
+        .vault(browser.vault)
+        .unwrap()
+        .display_name();
+    let sent = browser
+        .extension
+        .search_entries("other", UNRELATED, &[browser.key()]);
+
+    let message = browser.send(&sent);
+
+    assert!(!name.is_empty());
+    assert_eq!(message["entries"][0]["vault"], name.as_str());
+}
+
+/// The titles of the Entries searching for `query` with no site finds, as from the popup on a
+/// new tab page.
+fn search_without_site(browser: &mut Browser, query: &str, keys: &[(&str, &str)]) -> Vec<String> {
+    let sent = browser.extension.search_entries_without_site(query, keys);
+    titles(&browser.send(&sent))
+}
+
+#[test]
+fn searching_with_no_site_finds_entries_whatever_their_site_and_no_password() {
+    let mut browser = Browser::paired();
+    let key = (browser.pairing.0.clone(), browser.pairing.1.clone());
+    let keys = [(key.0.as_str(), key.1.as_str())];
+
+    assert_eq!(
+        search_without_site(&mut browser, "other", &keys),
+        ["Other site"]
+    );
+    // Denied evil.example.com, but no site asks for it here.
+    assert_eq!(
+        search_without_site(&mut browser, "remembered", &keys),
+        ["Remembered"]
+    );
+    assert!(search_without_site(&mut browser, "", &keys).is_empty());
+
+    let sent = browser
+        .extension
+        .search_entries_without_site("other", &keys);
+    let entry = &browser.send(&sent)["entries"][0];
+    assert!(entry.get("password").is_none());
+    assert!(entry.get("totp").is_none());
+}
+
+#[test]
+fn searching_with_no_site_reaches_only_what_a_search_for_a_site_does() {
+    let mut browser = Browser::paired();
+    let key = (browser.pairing.0.clone(), browser.pairing.1.clone());
+    let keys = [(key.0.as_str(), key.1.as_str())];
+
+    assert!(search_without_site(&mut browser, "hidden", &keys).is_empty());
+    assert!(search_without_site(&mut browser, "deleted", &keys).is_empty());
+    let stranger = FakeExtension::new().id_key();
+    assert!(search_without_site(&mut browser, "other", &[("Home", &stranger)]).is_empty());
+
+    let vault = browser.vault;
+    browser
+        .workspace
+        .set_default_access_policy(vault, DefaultAccessPolicy::AlwaysDeny)
+        .unwrap();
+    assert!(search_without_site(&mut browser, "other", &keys).is_empty());
 }
 
 #[test]

@@ -109,9 +109,10 @@ fn on_event(core: &Arc<AppCore>, event: ServerEvent) {
 /// Sends a browser request's reply, then autosaves when the request edited a Vault, as a pick in
 /// the command palette remembers its Access decision and may add the site to the Entry
 /// (`keefast-pick-entry`, `keefast-fill-form`), and starts the clipboard's clear timer when
-/// keefast copied for the extension (`keefast-copy-field`). The extension's Lock Vaults locks
-/// every Vault as the Tray's Lock all Vaults does (`lock-database`), and its Open keefast brings
-/// the window to the front (`keefast-focus-app`), from the Tray if it is hidden there.
+/// keefast copied for the extension (`keefast-copy-field`, `keefast-copy-generated`). The
+/// extension's Lock Vaults locks every Vault as the Tray's Lock all Vaults does (`lock-database`),
+/// and its Open keefast brings the window to the front (`keefast-focus-app`), from the Tray if it
+/// is hidden there.
 fn finish_message(core: &Arc<AppCore>, connection: ConnectionId, handled: BrowserHandled) {
     let bridge = core
         .browser
