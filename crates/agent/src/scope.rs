@@ -4,8 +4,10 @@
 //!
 //! A pairing reads the Entries in its own subgroup of the Agent group and in the Groups it was
 //! given, anywhere in the Vault and up to the whole Vault (the root Group), with their
-//! subgroups, never the Recycle Bin's. The Agent group only holds the own subgroups: it bounds
-//! nothing. A pairing writes only Entries directly in its own subgroup, and only while that
+//! subgroups, never the Recycle Bin's and never one Hidden from Agents: an Entry so marked, or
+//! any Entry in a Group so marked, at any depth, is left out of the walk as the Recycle Bin is,
+//! so every pairing is told of it exactly what it is told of an Entry that doesn't exist, and
+//! never writes it. The Agent group only holds the own subgroups: it bounds nothing. A pairing writes only Entries directly in its own subgroup, and only while that
 //! subgroup is still in the Agent group. That subgroup is known by its Group, never by its name
 //! or its path: two Groups may share a path, and an Entry in the one the pairing only reads then
 //! has a path that looks like one of its own.
@@ -98,6 +100,7 @@ impl<'v> PairingScope<'v> {
         let pairing = settings.pairing_of_kind(pairing, kind)?.clone();
         let mut walk = Walk {
             vault,
+            settings: &settings,
             pairing: &pairing,
             agent_group: settings.agent_group(),
             readable: Vec::new(),
@@ -188,7 +191,7 @@ impl<'v> PairingScope<'v> {
 
     /// The path of the pairing's own subgroup from the root Group, ending in `/` as Secret
     /// references go on from it; `None` once it is no longer in the Agent group, or is in the
-    /// Recycle Bin.
+    /// Recycle Bin or Hidden from Agents, so that nothing is created there.
     pub fn own_path(&self) -> Option<&str> {
         self.own_path.as_deref()
     }
@@ -217,6 +220,8 @@ pub enum GroupPathError {
     Ambiguous(String),
     #[error("{0} is in the Recycle Bin, which is never in a Pairing scope")]
     InRecycleBin(String),
+    #[error("{0} is Hidden from Agents: no pairing reaches it while it is")]
+    HiddenFromAgents(String),
 }
 
 /// `group`'s path from the root Group, which it leaves out: the names of the Groups down to it,
@@ -241,9 +246,12 @@ pub fn group_path(vault: &Vault, group: GroupId) -> Option<String> {
 
 /// How a Group of a Pairing scope is shown, as `pairing list` and a gateway's `whoami` show
 /// it: its path from the root Group, or [`WHOLE_VAULT`] for the root Group itself. `None` for a
-/// Group the pairing can't reach: one the Vault no longer has, or one in the Recycle Bin.
+/// Group the pairing can't reach: one the Vault no longer has, one in the Recycle Bin, or one
+/// Hidden from Agents.
 pub fn scope_group_path(vault: &Vault, group: GroupId) -> Option<String> {
-    if !matches!(vault.is_group_in_recycle_bin(group), Ok(false)) {
+    if !matches!(vault.is_group_in_recycle_bin(group), Ok(false))
+        || hidden_group(vault, &AgentSettings::of(vault), group)
+    {
         return None;
     }
     let path = group_path(vault, group)?;
@@ -256,7 +264,8 @@ pub fn scope_group_path(vault: &Vault, group: GroupId) -> Option<String> {
 /// The one Group at `path` from the root Group, as [`group_path`] writes it, and [`WHOLE_VAULT`]
 /// for the root Group. Empty steps and spaces around names are ignored, but a path with no name
 /// in it other than `/` is refused, so a path left empty never means the whole Vault. A Group in
-/// the Recycle Bin is refused, as it is never in a Pairing scope.
+/// the Recycle Bin is refused, as it is never in a Pairing scope, and so is one Hidden from
+/// Agents, which no pairing reaches while it is.
 pub fn group_at_path(vault: &Vault, path: &str) -> Result<GroupId, GroupPathError> {
     let names: Vec<&str> = path
         .split('/')
@@ -280,15 +289,62 @@ pub fn group_at_path(vault: &Vault, path: &str) -> Result<GroupId, GroupPathErro
         [group] if matches!(vault.is_group_in_recycle_bin(group.id()), Ok(true)) => {
             Err(GroupPathError::InRecycleBin(named()))
         }
+        [group] if hidden_group(vault, &AgentSettings::of(vault), group.id()) => {
+            Err(GroupPathError::HiddenFromAgents(named()))
+        }
         [group] => Ok(group.id()),
         _ => Err(GroupPathError::Ambiguous(named())),
     }
+}
+
+/// Whether `group` is Hidden from Agents: marked so, or below a Group that is, at any depth.
+/// `false` for a Group the Vault doesn't have.
+pub fn hidden_group(vault: &Vault, settings: &AgentSettings, group: GroupId) -> bool {
+    groups_down_to(vault, |at| at.id() == group).is_some_and(|groups| {
+        groups
+            .iter()
+            .any(|at| settings.group_marked_hidden(at.id()))
+    })
+}
+
+/// Whether `entry` is Hidden from Agents: marked so, or in a Group that is, at any depth.
+/// `false` for an Entry the Vault doesn't have.
+pub fn hidden_entry(vault: &Vault, settings: &AgentSettings, entry: EntryId) -> bool {
+    settings.entry_marked_hidden(entry) || in_hidden_group(vault, settings, entry)
+}
+
+/// Whether `entry` is in a Group Hidden from Agents, whether or not it is marked itself.
+pub fn in_hidden_group(vault: &Vault, settings: &AgentSettings, entry: EntryId) -> bool {
+    groups_down_to(vault, |at| {
+        at.entries().iter().any(|held| held.id() == entry)
+    })
+    .is_some_and(|groups| {
+        groups
+            .iter()
+            .any(|at| settings.group_marked_hidden(at.id()))
+    })
+}
+
+/// The Groups from the root Group down to the first one `found` picks, both included; `None`
+/// if it picks none.
+fn groups_down_to(vault: &Vault, found: impl Fn(&Group) -> bool) -> Option<Vec<&Group>> {
+    fn down<'v>(at: &'v Group, found: &impl Fn(&Group) -> bool, path: &mut Vec<&'v Group>) -> bool {
+        path.push(at);
+        if found(at) || at.groups().iter().any(|child| down(child, found, path)) {
+            return true;
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    down(vault.root(), &found, &mut path).then_some(path)
 }
 
 /// The walk down the Vault from its root Group that finds what a pairing reads, and where its
 /// own subgroup is.
 struct Walk<'v, 'p> {
     vault: &'v Vault,
+    settings: &'p AgentSettings,
     pairing: &'p AgentPairing,
     agent_group: Option<GroupId>,
     readable: Vec<Readable<'v>>,
@@ -306,7 +362,12 @@ impl<'v> Walk<'v, '_> {
         parent_read: bool,
         in_agent_group: bool,
     ) {
-        if self.vault.recycle_bin() == Some(group.id()) {
+        // Neither the Recycle Bin nor a Group Hidden from Agents is walked into: no pairing
+        // reaches them, their subgroups or any of their Entries, nor finds its own subgroup
+        // there to create in.
+        if self.vault.recycle_bin() == Some(group.id())
+            || self.settings.group_marked_hidden(group.id())
+        {
             return;
         }
         let path = match parent_path {
@@ -321,12 +382,17 @@ impl<'v> Walk<'v, '_> {
         }
         let read = parent_read || own || self.pairing.scope().contains(&group.id());
         if read {
-            self.readable
-                .extend(group.entries().iter().map(|entry| Readable {
-                    entry,
-                    path: format!("{path}{}", entry.title()),
-                    own,
-                }));
+            self.readable.extend(
+                group
+                    .entries()
+                    .iter()
+                    .filter(|entry| !self.settings.entry_marked_hidden(entry.id()))
+                    .map(|entry| Readable {
+                        entry,
+                        path: format!("{path}{}", entry.title()),
+                        own,
+                    }),
+            );
         }
         let in_agent_group = in_agent_group || self.agent_group == Some(group.id());
         for subgroup in group.groups() {

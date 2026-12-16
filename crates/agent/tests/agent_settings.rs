@@ -976,3 +976,113 @@ fn narrowing_a_subgroup_list_takes_the_removed_groups_out_of_it_for_an_older_kee
         );
     }
 }
+
+#[test]
+fn hidden_from_agents_on_a_group_and_an_entry_is_read_back_after_a_save() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let private = desktop.create_group(vault, root, "Private").unwrap();
+    let settings = desktop.agent_settings(vault).unwrap();
+    assert!(!settings.group_marked_hidden(private));
+    assert!(!settings.entry_marked_hidden(entry));
+
+    desktop
+        .set_group_hidden_from_agents(vault, private, true)
+        .unwrap();
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.group_marked_hidden(private));
+    assert!(settings.entry_marked_hidden(entry));
+}
+
+#[test]
+fn hidden_from_agents_set_on_either_copy_survives_a_merge_with_a_change_made_on_the_other() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [_, _, shared], entry) = {
+        let (file, groups) = vault_with_agent_group(&clock);
+        let (mut workspace, vault) = file.open(&clock);
+        let entry = workspace
+            .create_entry(vault, groups[1], &EntryFields::default())
+            .unwrap();
+        workspace.save_vault(vault).unwrap();
+        (file, groups, entry)
+    };
+
+    // The Entry marked on the desktop, the Group on the host later: both stay.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_entry_hidden_from_agents(desktop_vault, entry, true)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_group_hidden_from_agents(host_vault, shared, true)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(settings.entry_marked_hidden(entry));
+        assert!(settings.group_marked_hidden(shared));
+    }
+
+    // Then the other way round: the Group cleared on the desktop, the Entry on the host.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_group_hidden_from_agents(desktop_vault, shared, false)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_entry_hidden_from_agents(host_vault, entry, false)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(!settings.entry_marked_hidden(entry));
+        assert!(!settings.group_marked_hidden(shared));
+    }
+}
+
+#[test]
+fn a_cleared_hidden_from_agents_mark_stays_cleared_through_a_merge_with_a_copy_that_still_has_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(
+        host.agent_settings(host_vault)
+            .unwrap()
+            .entry_marked_hidden(entry)
+    );
+
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, false)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(!settings.entry_marked_hidden(entry));
+        assert_eq!(settings.default_agent_policy(), DefaultAgentPolicy::Deny);
+    }
+}

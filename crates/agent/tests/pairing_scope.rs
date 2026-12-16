@@ -562,3 +562,125 @@ impl Clipboard for NoClipboard {
 
     fn write_text(&mut self, _text: &str) {}
 }
+
+#[test]
+fn an_entry_or_a_group_hidden_from_agents_is_out_of_scope_until_its_mark_is_cleared() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let github = fixture.group(dev, "GitHub");
+    let ci = fixture.group(github, "CI");
+    fixture.give(vec![fixture.root]);
+    fixture.add_titled(dev, "npm");
+    let token = fixture.add_titled(github, "token");
+    fixture.add_titled(ci, "deploy key");
+    fixture.add_titled(fixture.own, "mine");
+
+    let workspace = &mut fixture.workspace;
+    workspace
+        .set_entry_hidden_from_agents(fixture.vault, token, true)
+        .unwrap();
+    workspace
+        .set_group_hidden_from_agents(fixture.vault, ci, true)
+        .unwrap();
+    let hidden = seen(&fixture.scope());
+    let workspace = &mut fixture.workspace;
+    workspace
+        .set_entry_hidden_from_agents(fixture.vault, token, false)
+        .unwrap();
+    workspace
+        .set_group_hidden_from_agents(fixture.vault, ci, false)
+        .unwrap();
+    let cleared = seen(&fixture.scope());
+
+    let paths = |seen: &[(String, bool)]| -> Vec<String> {
+        seen.iter()
+            .map(|(path, _)| path.clone())
+            .filter(|path| path.starts_with("Dev/") || path.starts_with("Agents/"))
+            .collect()
+    };
+    assert_eq!(paths(&hidden), ["Agents/bot/mine", "Dev/npm"]);
+    assert_eq!(
+        paths(&cleared),
+        [
+            "Agents/bot/mine",
+            "Dev/GitHub/CI/deploy key",
+            "Dev/GitHub/token",
+            "Dev/npm"
+        ]
+    );
+}
+
+#[test]
+fn a_hidden_entry_is_unknown_by_uuid_and_by_path_and_makes_no_path_ambiguous() {
+    let mut fixture = Fixture::new();
+    let visible = fixture.add_titled(fixture.shared, "token");
+    let twin = fixture.add_titled(fixture.shared, "token");
+    fixture
+        .workspace
+        .set_entry_hidden_from_agents(fixture.vault, twin, true)
+        .unwrap();
+    let scope = fixture.scope();
+
+    assert!(scope.entry(twin).is_none());
+    assert_eq!(scope.find(&twin.to_hex()).err(), Some(Lookup::Unknown));
+    assert_eq!(
+        scope
+            .find("Agents/shared/token")
+            .map(|found| found.entry.id()),
+        Ok(visible)
+    );
+    assert_eq!(
+        scope.resolve(&format!("{}#password", twin.to_hex())).err(),
+        Some(ReferenceError::Unknown(format!(
+            "{}#password",
+            twin.to_hex()
+        )))
+    );
+}
+
+#[test]
+fn a_pairing_whose_own_subgroup_is_hidden_has_nowhere_to_create() {
+    let mut fixture = Fixture::new();
+    let agents = fixture.agents;
+    for hidden in [fixture.own, agents] {
+        fixture
+            .workspace
+            .set_group_hidden_from_agents(fixture.vault, hidden, true)
+            .unwrap();
+        let scope = fixture.scope();
+        assert_eq!(scope.own_path(), None);
+        assert_eq!(scope.new_title("Agents/bot/token"), None);
+        drop(scope);
+        fixture
+            .workspace
+            .set_group_hidden_from_agents(fixture.vault, hidden, false)
+            .unwrap();
+    }
+    assert_eq!(fixture.scope().own_path(), Some("Agents/bot/"));
+}
+
+#[test]
+fn a_group_hidden_from_agents_cant_be_named_for_a_pairing_scope() {
+    let mut fixture = Fixture::new();
+    let private = fixture.group(fixture.root, "Private");
+    let mail = fixture.group(private, "Mail");
+    fixture
+        .workspace
+        .set_group_hidden_from_agents(fixture.vault, private, true)
+        .unwrap();
+    let vault = fixture
+        .workspace
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault();
+
+    assert_eq!(
+        group_at_path(vault, "Private"),
+        Err(GroupPathError::HiddenFromAgents("Private".to_owned()))
+    );
+    assert_eq!(
+        group_at_path(vault, "Private/Mail"),
+        Err(GroupPathError::HiddenFromAgents("Private/Mail".to_owned()))
+    );
+    assert_eq!(group_path(vault, mail).as_deref(), Some("Private/Mail"));
+}
