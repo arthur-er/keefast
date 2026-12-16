@@ -5,7 +5,7 @@
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { type ChosenFrame, Companion, type PaymentFrame, type Tabs } from "../companion";
-import type { Credentials } from "../forms";
+import { type Credentials, isPaymentShortcut } from "../forms";
 import { KeefastClient, KeefastError, HOST_NAME, type NativePort } from "../keefast";
 import type { CardValues } from "../payment";
 import type {
@@ -449,7 +449,7 @@ export default defineBackground(() => {
     if (command !== "fill" || tab?.id === undefined) return;
     // A payment form gets the palette to pick a Card: a Card is never filled unpicked.
     const page = await tabs.inspect(tab.id);
-    const payment = page?.fields.payment === true && !page.fields.login && !page.fields.totp;
+    const payment = page !== undefined && isPaymentShortcut(page.fields);
     const outcome = payment
       ? "choose"
       : await companion.shortcut(tab.id).catch(() => "choose" as const);

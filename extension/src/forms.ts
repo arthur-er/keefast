@@ -26,6 +26,8 @@ export interface LoginFields {
 export interface PageFields {
   /** A login form, or one step of it: a username or a password field. */
   login: boolean;
+  /** A password field in the login form, as opposed to a lone username or email field. */
+  password?: boolean;
   /** A field for a TOTP code, as a 2FA step of a sign-in has. */
   totp: boolean;
   /** Fields for a new password, as sign-up and password change forms have. */
@@ -59,10 +61,21 @@ export function isTwoFactorStep({ login, totp }: PageFields): boolean {
   return totp && !login;
 }
 
+/**
+ * Whether the shortcut should open the Card Command palette rather than fill a login: the page
+ * has payment fields and neither a 2FA field nor a password field (an email field on a guest
+ * checkout is not a sign-in form).
+ */
+export function isPaymentShortcut({ password, totp, payment }: PageFields): boolean {
+  return payment && !password && !totp;
+}
+
 /** What the page has for the extension to fill. */
 export function pageFields(document: Document): PageFields {
+  const login = findLoginFields(document);
   return {
-    login: findLoginFields(document) !== undefined,
+    login: login !== undefined,
+    password: login?.password !== undefined,
     totp: findTotpFields(document).length > 0,
     newPassword: findNewPasswordFields(document).length > 0,
     payment: findPaymentFields(document).length > 0,

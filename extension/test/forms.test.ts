@@ -7,6 +7,7 @@ import {
   findLoginFields,
   findNewPasswordFields,
   findTotpFields,
+  isPaymentShortcut,
   pageFields,
 } from "../src/forms";
 
@@ -541,6 +542,7 @@ describe("pageFields", () => {
     page(`<form><input type="text" autocomplete="one-time-code"></form>`);
     expect(pageFields(document)).toEqual({
       login: false,
+      password: false,
       totp: true,
       newPassword: false,
       payment: false,
@@ -549,6 +551,7 @@ describe("pageFields", () => {
     page(`<form><input type="email"><input type="password" autocomplete="new-password"></form>`);
     expect(pageFields(document)).toEqual({
       login: true,
+      password: true,
       totp: false,
       newPassword: true,
       payment: false,
@@ -556,5 +559,31 @@ describe("pageFields", () => {
 
     page(`<form><input autocomplete="cc-number"><input autocomplete="cc-csc"></form>`);
     expect(pageFields(document).payment).toBe(true);
+  });
+
+  it("treats a guest checkout with an email field as a payment shortcut target, not a sign-in", () => {
+    page(`
+      <form>
+        <input type="email" name="email" autocomplete="email">
+        <input autocomplete="cc-number">
+        <input autocomplete="cc-csc">
+      </form>`);
+    const guestCheckout = pageFields(document);
+    expect(guestCheckout).toEqual({
+      login: true,
+      password: false,
+      totp: false,
+      newPassword: false,
+      payment: true,
+    });
+    expect(isPaymentShortcut(guestCheckout)).toBe(true);
+
+    page(`
+      <form>
+        <input type="email" name="email">
+        <input type="password">
+        <input autocomplete="cc-number">
+      </form>`);
+    expect(isPaymentShortcut(pageFields(document))).toBe(false);
   });
 });
