@@ -9,16 +9,17 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError, api, errorMessage } from "@/api";
+import { api } from "@/api";
 import type { Location, LocationView, WorkspaceSnapshot } from "@/bindings";
 import { keys, useLaunch } from "@/api/queries";
-import { Badge, Button, Kbd, Tooltip } from "@/kit";
+import { Badge, Button, CapsLockHint, Kbd, Tooltip, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DropboxDialog } from "@/screens/dropbox/DropboxDialog";
 import type { OpenVaultMode } from "@/shell/state";
 
 import { NewVault } from "./NewVault";
+import { useUnlockForm } from "./useUnlockForm";
 import "./open-vault.css";
 
 interface Choice extends LocationView {
@@ -30,7 +31,7 @@ const sameLocation = (a: Location | null, b: Location | null) => !!a && !!b && a
 /** A Vault file chosen from disk, named as the Vault would be. */
 export function locationOfPath(path: string): LocationView {
   const file = path.split(/[\\/]/).pop() ?? path;
-  return { provider: "local", path, name: file.replace(/\.kdbx$/i, ""), description: path };
+  return { provider: "local", path, name: file.replace(/\.kdbx$/i, ""), description: path, keyFile: null };
 }
 
 /** A Vault file in Dropbox, named as the Vault would be. */
@@ -210,7 +211,7 @@ export function OpenVault({
             key={`${chosen.provider}:${chosen.path}`}
             location={chosen}
             locked={chosenLocked}
-            initialKeyFile={sameLocation(chosen, launch?.vaultFile ?? null) ? launchKeyFile : null}
+            initialKeyFile={(sameLocation(chosen, launch?.vaultFile ?? null) ? launchKeyFile : null) ?? chosen.keyFile}
             onDone={onDone}
           />
         ) : (
@@ -264,30 +265,9 @@ function UnlockPane({
   initialKeyFile: string | null;
   onDone: () => void;
 }) {
-  const [password, setPassword] = useState("");
-  const [shown, setShown] = useState(false);
-  const [keyFile, setKeyFile] = useState<string | null>(initialKeyFile);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [shake, setShake] = useState(0);
-
-  const unlock = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const unlocked = await api.unlockVault({ provider: location.provider, path: location.path }, { password, keyFile });
-      setPassword("");
-      // `null`: the OS locked while the key was derived, so the Vault stays locked, to unlock again.
-      if (unlocked !== null) onDone();
-    } catch (failure) {
-      const apiError = failure instanceof ApiError ? failure : new ApiError({ kind: "unavailable", message: errorMessage(failure), detail: null });
-      setError(apiError);
-      if (apiError.kind === "wrongKey") setShake((count) => count + 1);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const form = useUnlockForm(location, initialKeyFile, onDone);
+  const [shown, setShown] = useRevealed();
+  const { busy, error, keyFile } = form;
 
   const dropbox = location.provider === "dropbox";
   return (
@@ -296,7 +276,7 @@ function UnlockPane({
         className="b-pane"
         onSubmit={(event) => {
           event.preventDefault();
-          void unlock();
+          void form.unlock();
         }}
       >
         <div className="b-id">
@@ -317,19 +297,20 @@ function UnlockPane({
         <div className="b-form">
           <div className="field">
             <label htmlFor="master-password">Master password</label>
-            <div key={shake} className={cn("pw", shake > 0 && "shake")}>
+            <div key={form.shake} className={cn("pw", form.shake > 0 && "shake")}>
               <div className={cn("input lg pr-1", error?.kind === "wrongKey" && "invalid")}>
                 <input
+                  ref={form.inputRef}
                   id="master-password"
                   type={shown ? "text" : "password"}
                   className={cn(shown && "revealed")}
-                  value={password}
+                  value={form.password}
                   placeholder="Type your master password"
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => form.setPassword(event.target.value)}
                 />
                 <button
                   type="button"
@@ -342,6 +323,7 @@ function UnlockPane({
                 </button>
               </div>
             </div>
+            <CapsLockHint />
           </div>
           <div className="field">
             <label>Key file</label>
@@ -353,7 +335,10 @@ function UnlockPane({
                     {keyFile}
                   </span>
                   <span className="spacer" />
-                  <button type="button" className="btn ghost icon sm" aria-label="Remove the Key file" onClick={() => setKeyFile(null)}>
+                  {keyFile === location.keyFile && (
+                    <Badge title="The Key file that last unlocked this Vault file. Remove it, and unlock without it, to forget it.">Remembered</Badge>
+                  )}
+                  <button type="button" className="btn ghost icon sm" aria-label="Remove the Key file" onClick={() => form.setKeyFile(null)}>
                     <X />
                   </button>
                 </>
@@ -361,14 +346,7 @@ function UnlockPane({
                 <>
                   <span className="text-sm">None (optional)</span>
                   <span className="spacer" />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={async () => {
-                      const picked = await api.chooseKeyFile().catch(() => null);
-                      if (picked) setKeyFile(picked);
-                    }}
-                  >
+                  <Button variant="ghost" size="sm" onClick={() => void form.chooseKeyFile()}>
                     Choose Key file…
                   </Button>
                 </>
