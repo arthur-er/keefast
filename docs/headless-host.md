@@ -175,17 +175,50 @@ through; it exits with 125 when keefast refuses or can't be reached. The values 
 `[redacted by keefast]` in the program's output, even when written in pieces. That is best
 effort: a program that encodes a value, or writes it to a file, gets past it.
 
-The host checks every use against the **Agent access decisions** for that pairing, Entry and
-program (by its executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`), then the
-Vault's **Default agent policy**. Approving `gh` doesn't approve `curl`. Shells and interpreters
-(`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can run anything, so no
-decision for them is ever remembered, and they always ask.
+The host decides every use of each Entry by these rules, in order; the first that answers
+decides:
 
-When neither answers, or the program is a shell or interpreter, the host asks its **Approvers**
-(below). With none connected, the use is denied at once, and `run` says why. A program can also
-be allowed ahead of time in the desktop app: open the Entry, and under **Agents** add the program
-for the pairing. The decision is saved in the Vault, and the host picks it up when it Merges the
-Vault file.
+1. The **Agent access decision** remembered for that pairing, Entry and program (by its
+   executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`). Approving `gh` doesn't
+   approve `curl`, and a remembered deny wins over a Standing approval.
+2. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
+   carries one (see [Working unattended](#working-unattended)).
+3. The Vault's **Default agent policy**.
+
+Shells and interpreters (`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can
+run anything, so no decision for them is ever remembered, and they ask unless a Standing approval
+with "also shells and interpreters" ticked covers them.
+
+When nothing allows or denies the use, the host asks its **Approvers** (below). With none
+connected, the use is denied at once, and `run` says why. A program can also be allowed ahead of
+time in the desktop app: open the Entry, and under **Agents** add the program for the pairing.
+The decision is saved in the Vault, and the host picks it up when it Merges the Vault file.
+
+## Working unattended
+
+An Agent that must work while nobody is at an Approver, such as a nightly job on another machine,
+needs a **Standing approval**. In keefast on a desktop, open Vault settings → Agents, and under
+the pairing choose **Standing approvals… → Add a Standing approval…**:
+
+- **Group**: one the pairing reaches, from its own subgroup to the Whole Vault. The approval
+  covers the Group's subgroups too.
+- **Ends after a day I choose**: the last day it allows. It stops at the end of that day in the
+  desktop's time zone, kept in the Vault as that instant, so a host in another time zone, or one
+  that never restarts, stops at the same moment. Without one, it lasts until you remove it.
+- **also shells and interpreters**: unticked by default, so `bash` and `python` still ask.
+
+Then `run` and `http_request` use that Group's Entries without a prompt, even with no Approver
+online. A `run` naming secrets from several Groups goes ahead unasked only if each is allowed. A
+Standing approval never covers `reveal_secret`, which always asks, and never widens what the
+pairing reaches: it allows only Entries its scope already reaches, and an approval whose Group
+leaves the scope, or goes to the Recycle Bin, allows nothing until the Group is back.
+
+Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
+`Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
+Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
+Removing an approval holds from the next request, once the host has Merged the Vault file.
+Standing approvals live in the Vault, one per pairing and Group, so a Merge keeps those given on
+different desktops.
 
 ## Using a secret in an HTTP request
 
@@ -285,7 +318,8 @@ keeps showing prompts, which it can no longer answer, until it reconnects (withi
 Every list, use, `http_request`, `create_entry`, `store` and `reveal_secret` is recorded, with
 the time, the pairing, the Entry, the program (or an HTTP request's method and host, or the
 field stored or revealed), whether it was allowed and what decided it (a prompt's answer, a
-remembered decision, the Default agent policy), never a value, in `audit.log` in the state
+remembered decision, a Standing approval, the Default agent policy), never a value, in `audit.log`
+in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
 writes are recorded too, with whom the gateway said they were for, marked unverified. The log is
 append-only and readable only by the host's user. Read it over the admin socket:
@@ -294,6 +328,8 @@ append-only and readable only by the host's user. Read it over the admin socket:
 keefast-agent log              # the last 50 records
 keefast-agent log --lines 500
 ```
+
+A use no one was asked about reads `allowed by Standing approval`.
 
 or in keefast on an [Approver](#approvers), under **Settings → Agent hosts → Activity**, which
 filters it by pairing, Entry and outcome.

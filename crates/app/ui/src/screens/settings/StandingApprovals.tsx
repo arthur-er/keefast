@@ -152,7 +152,7 @@ export function StandingApprovalsDialog({
           ) : approvals.isPending ? (
             <div className="hint">Reading its Standing approvals…</div>
           ) : given.length === 0 ? (
-            <div className="hint">No Standing approval: each use asks you, unless an Agent access decision answers it.</div>
+            <div className="hint">No Standing approval: each use follows its Agent access decisions and the Vault's Default agent policy.</div>
           ) : (
             <ul className="flex flex-col gap-2" aria-label="Standing approvals">
               {given.map((approval) => (

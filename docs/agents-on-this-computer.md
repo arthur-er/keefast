@@ -24,6 +24,14 @@ The tools are those of a Headless host ([Running a Headless host](headless-host.
 or the Vault is locked, every call answers that keefast is locked; the Agent can't unlock it.
 Agent calls don't count as your activity, so the Vault still locks when you are idle.
 
-Prompts appear in the app, as coming from "this computer". What Agents asked for, and whether
-they got it, is under Vault settings → Agents → Activity…: each Vault's own log, kept in
-keefast's data directory, never with a value.
+Prompts appear in the app, as coming from "this computer". To let an Agent work without them,
+give its pairing a **Standing approval** on a Group of its scope, under Vault settings → Agents →
+**Standing approvals…**: its `run` and `http_request` then use that Group's Entries, and its
+subgroups', without asking, until the end date you chose or until you remove it. Shells and
+interpreters still ask unless you tick "also shells and interpreters", and `reveal_secret` always
+asks. A remembered deny for an Entry and program still wins. How a use is decided, and how
+Standing approvals behave, is in [Running a Headless host](headless-host.md#working-unattended).
+
+What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:
+each Vault's own log, kept in keefast's data directory, never with a value. A use a Standing
+approval allowed reads "by Standing approval".
