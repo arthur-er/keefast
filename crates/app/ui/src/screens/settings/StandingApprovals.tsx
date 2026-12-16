@@ -3,7 +3,7 @@
 // unattended, each with an end date and the "also shells and interpreters" box, unticked unless
 // the user ticks it. Added, changed and removed here; a removal holds from the next request.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Plus } from "lucide-react";
 
@@ -12,11 +12,14 @@ import type { AgentPairingView, AgentSettingsView, GroupId, StandingApprovalView
 import { Badge, Button, Check, Dialog, Field, Select, toast } from "@/kit";
 
 import {
-  approvableGroups, dayIn, endOfDay, endText, groupLabel, lastDay, unattendedText, validDay,
+  type Draft, approvableGroups, dayIn, draftEnd, draftError, editDraft, endText, groupLabel, holdsBack, keepsEnd, newDraft, startsADay,
+  unattendedText,
 } from "./standingApprovals";
 
 export const SHELLS_LABEL = "also shells and interpreters";
-const SHELLS_NOTE = "bash, python, node and the like can do anything with a secret. Unticked, they still ask you every time.";
+const SHELLS_NOTE =
+  "bash, python, node and the like can do anything with a secret. With this unticked, a program keefast knows as a shell or an interpreter still asks you every time.";
+const HELD_BACK_NOTE = "Its Group's Entries ask, whatever a Standing approval on a Group above allows.";
 const DIALOG_NOTE =
   "Its run and http_request use the Entries in these Groups, and in their subgroups, without asking you, so its agents work unattended, on every host serving this Vault. A reveal always asks.";
 const END_NOTE = "It allows through the end of that day, in this computer's time zone.";
@@ -28,30 +31,26 @@ export function useStandingApprovals(vault: VaultId, pairing: string) {
   return useQuery({ queryKey: standingApprovalsKey(vault, pairing), queryFn: () => api.getStandingApprovals(vault, pairing) });
 }
 
+/** The time now, in seconds since 1970 UTC, taken again as the next of `approvals`' ends
+ * passes, so what is shown of them stays true without the Vault changing. */
+function useNow(approvals: readonly StandingApprovalView[]): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  const next = Math.min(...approvals.map((approval) => approval.endsAt ?? Infinity).filter((end) => end > now));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now() / 1000), Math.min(Math.max(0, (next - Date.now() / 1000) * 1000), 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [next, now]);
+  return now;
+}
+
 /** What the pairing's row says of its Standing approvals, if any is in force. */
 export function UnattendedLine({ vault, pairing }: { vault: VaultId; pairing: string }) {
   const approvals = useStandingApprovals(vault, pairing);
-  const text = unattendedText(approvals.data ?? []);
+  const given = approvals.data ?? [];
+  const now = useNow(given);
+  const text = unattendedText(given, now);
   return text ? <div className="desc pair-meta truncate">{text}</div> : null;
-}
-
-/** An approval being added or changed. */
-interface Draft {
-  group: GroupId;
-  /** Whether it was there already: its Group can't change. */
-  existing: boolean;
-  ends: boolean;
-  /** `YYYY-MM-DD`, the last day it allows. */
-  day: string;
-  shells: boolean;
-}
-
-/** Why `draft` can't be saved, or null. */
-export function draftError(draft: Draft, now = Date.now() / 1000): string | null {
-  if (!draft.ends) return null;
-  if (!validDay(draft.day)) return "Write the last day it allows as YYYY-MM-DD.";
-  if (endOfDay(draft.day) <= now) return "Choose today or a later day.";
-  return null;
 }
 
 export function StandingApprovalsDialog({
@@ -71,6 +70,7 @@ export function StandingApprovalsDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const given = approvals.data ?? [];
+  const now = useNow(given);
   const free = approvableGroups(settings, pairing).filter((group) => !given.some((approval) => approval.group === group.id));
   const refresh = () => client.invalidateQueries({ queryKey: standingApprovalsKey(vault, pairing.id) });
 
@@ -78,17 +78,11 @@ export function StandingApprovalsDialog({
     const first = free[0];
     if (!first) return;
     setError(null);
-    setDraft({ group: first.id, existing: false, ends: false, day: dayIn(30), shells: false });
+    setDraft(newDraft(first.id));
   };
   const startEditing = (approval: StandingApprovalView) => {
     setError(null);
-    setDraft({
-      group: approval.group,
-      existing: true,
-      ends: approval.endsAt !== null,
-      day: approval.endsAt === null ? dayIn(30) : lastDay(approval.endsAt),
-      shells: approval.shells,
-    });
+    setDraft(editDraft(approval));
   };
   const save = async () => {
     if (!draft) return;
@@ -99,7 +93,7 @@ export function StandingApprovalsDialog({
     }
     setBusy(true);
     try {
-      await api.setStandingApproval(vault, pairing.id, draft.group, draft.ends ? endOfDay(draft.day) : null, draft.shells);
+      await api.setStandingApproval(vault, pairing.id, draft.group, draftEnd(draft), draft.shells);
       setDraft(null);
       await refresh();
     } catch (caught) {
@@ -160,15 +154,18 @@ export function StandingApprovalsDialog({
                   <div className="txt">
                     <div className="lbl truncate">{groupLabel(approval.path)}</div>
                     <div className="desc pair-meta flex flex-wrap items-center gap-1.5">
-                      <span>{endText(approval)}</span>
+                      <span>{endText(approval, now)}</span>
                       {approval.shells && <Badge tone="warn">{SHELLS_LABEL}</Badge>}
                       {!approval.inScope && <Badge tone="danger">Not in its scope: allows nothing</Badge>}
                     </div>
+                    {holdsBack(approval, now) && <div className="desc pair-meta">{HELD_BACK_NOTE}</div>}
                   </div>
                   <div className="ctl">
-                    <Button size="sm" variant="ghost" aria-label={`Change the Standing approval on ${groupLabel(approval.path)}`} onClick={() => startEditing(approval)}>
-                      Change…
-                    </Button>
+                    {approval.readable && (
+                      <Button size="sm" variant="ghost" aria-label={`Change the Standing approval on ${groupLabel(approval.path)}`} onClick={() => startEditing(approval)}>
+                        Change…
+                      </Button>
+                    )}
                     <Button size="sm" aria-label={`Remove the Standing approval on ${groupLabel(approval.path)}`} onClick={() => void remove(approval)}>
                       Remove
                     </Button>
@@ -186,6 +183,14 @@ export function StandingApprovalsDialog({
       )}
     </Dialog>
   );
+}
+
+/** What the form says of the end: through the day picked, or, for one set in another time zone and
+ * kept, the moment it ends. */
+function endNote(draft: Draft): string {
+  if (!keepsEnd(draft) || draft.endsAt === null || startsADay(draft.endsAt)) return END_NOTE;
+  const moment = new Date(draft.endsAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `It ends ${moment} here, as it was set elsewhere. Pick another day to have it allow through the end of that day, in this computer's time zone.`;
 }
 
 function DraftForm({
@@ -241,7 +246,7 @@ function DraftForm({
                 </button>
               ))}
             </div>
-            {error ? <div className="error-msg">{error}</div> : <div className="hint">{END_NOTE}</div>}
+            {error ? <div className="error-msg">{error}</div> : <div className="hint">{endNote(draft)}</div>}
           </>
         ) : (
           <>

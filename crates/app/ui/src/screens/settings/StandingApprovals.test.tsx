@@ -13,7 +13,7 @@ vi.mock("@/api", () => ({
   },
 }));
 
-const { StandingApprovalsDialog } = await import("./StandingApprovals");
+const { StandingApprovalsDialog, UnattendedLine } = await import("./StandingApprovals");
 const { endOfDay } = await import("./standingApprovals");
 const { api } = await import("@/api");
 
@@ -34,7 +34,7 @@ const settings: AgentSettingsView = {
 
 const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false };
 
-const ON_DEV: StandingApprovalView = { group: "dev", path: "Dev", inScope: true, endsAt: null, ended: false, shells: false };
+const ON_DEV: StandingApprovalView = { group: "dev", path: "Dev", inScope: true, readable: true, endsAt: null, ended: false, shells: false };
 
 function show(approvals: StandingApprovalView[]) {
   vi.mocked(api.getStandingApprovals).mockResolvedValue(approvals);
@@ -101,8 +101,8 @@ describe("an Agent pairing's Standing approvals", () => {
   it("lists each with its Group, end date and shells box, and changes or removes one", async () => {
     show([
       ON_DEV,
-      { group: "ci", path: "Dev/CI", inScope: true, endsAt: endOfDay("2099-12-20"), ended: false, shells: true },
-      { group: "personal", path: "Personal", inScope: false, endsAt: null, ended: false, shells: false },
+      { ...ON_DEV, group: "ci", path: "Dev/CI", endsAt: endOfDay("2099-12-20"), shells: true },
+      { ...ON_DEV, group: "personal", path: "Personal", inScope: false },
     ]);
 
     const list = await screen.findByRole("list", { name: "Standing approvals" });
@@ -131,5 +131,65 @@ describe("an Agent pairing's Standing approvals", () => {
 
     await waitFor(() => expect(api.setStandingApproval).toHaveBeenCalled());
     expect(vi.mocked(api.setStandingApproval).mock.calls[0]![2]).not.toBe("dev");
+  });
+
+  it("says what the shells box does: with it unticked, a program keefast knows as a shell or an interpreter still asks", async () => {
+    show([]);
+
+    fireEvent.click(await addButton());
+
+    expect(screen.getByText(/With this unticked, a program keefast knows as a shell or an interpreter still asks you every time/)).toBeTruthy();
+  });
+
+  it("keeps the end one has when only its shells box changes, and says when it ends if that isn't the end of a day here", async () => {
+    const end = endOfDay("2099-12-20") + 3 * 3600;
+    show([{ ...ON_DEV, endsAt: end }]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change the Standing approval on Dev" }));
+    expect(screen.getByText(/as it was set elsewhere/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "also shells and interpreters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.setStandingApproval).toHaveBeenCalledWith(1, "p1", "dev", end, true));
+  });
+
+  it("says on an ended approval's line that its Group's Entries ask whatever a Group above allows", async () => {
+    show([
+      { ...ON_DEV, group: "root", path: "" },
+      { ...ON_DEV, group: "ci", path: "Dev/CI", endsAt: endOfDay("2020-01-01"), ended: true },
+    ]);
+
+    const list = await screen.findByRole("list", { name: "Standing approvals" });
+    const rows = within(list).getAllByRole("listitem").map((row) => row.textContent ?? "");
+    expect(rows[0]).not.toContain("ask");
+    expect(rows[1]).toContain("Ended after");
+    expect(rows[1]).toContain("Its Group's Entries ask, whatever a Standing approval on a Group above allows.");
+  });
+
+  it("shows one this version can't read as such, to be removed but not changed", async () => {
+    show([{ ...ON_DEV, readable: false }]);
+
+    const list = await screen.findByRole("list", { name: "Standing approvals" });
+    expect(within(list).getByRole("listitem").textContent).toContain("This version of keefast can't read it");
+    expect(screen.queryByRole("button", { name: "Change the Standing approval on Dev" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove the Standing approval on Dev" }));
+
+    await waitFor(() => expect(api.removeStandingApproval).toHaveBeenCalledWith(1, "p1", "dev"));
+  });
+});
+
+describe("an Agent pairing's row", () => {
+  it("stops saying it works unattended once its approval's end passes, without the Vault changing", async () => {
+    const end = Math.ceil(Date.now() / 1000) + 1;
+    vi.mocked(api.getStandingApprovals).mockResolvedValue([{ ...ON_DEV, endsAt: end }]);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <UnattendedLine vault={1} pairing="p1" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Works unattended in Dev")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Works unattended in Dev")).toBeNull(), { timeout: 4000 });
+    expect(api.getStandingApprovals).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,9 +4,10 @@
 //
 // An end date is a day the user picks. The approval allows through the end of that day in this
 // computer's time zone: it is stored as the instant the next day starts here, which every host
-// compares with its own clock, whatever its time zone.
+// compares with its own clock, whatever its time zone. An approval changed without picking
+// another day keeps the instant it has, and one set in another time zone shows that instant.
 
-import type { AgentPairingView, AgentSettingsView, ScopeGroup, StandingApprovalView } from "@/bindings";
+import type { AgentPairingView, AgentSettingsView, GroupId, ScopeGroup, StandingApprovalView } from "@/bindings";
 
 import { isWholeVault, scopeMarks } from "./PairingScope";
 
@@ -58,21 +59,112 @@ export function dayIn(days: number, from = Date.now() / 1000): string {
   return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() + days));
 }
 
-/** How long an approval lasts, as its row says it. */
-export function endText(approval: Pick<StandingApprovalView, "endsAt" | "ended">): string {
+/** The latest end the app can give an approval, in seconds since 1970 UTC: early on 2106-02-07. */
+export const LATEST_END = 4_294_967_295;
+
+/** Whether `seconds` is the instant a day starts here. */
+export function startsADay(seconds: number): boolean {
+  const date = new Date(seconds * 1000);
+  return date.getHours() === 0 && date.getMinutes() === 0 && date.getSeconds() === 0;
+}
+
+type Shown = Pick<StandingApprovalView, "endsAt" | "ended" | "readable">;
+
+/** Whether an approval has ended at `now` (seconds): it had when read, or its end has passed since. */
+export function hasEnded(approval: Shown, now: number): boolean {
+  return approval.ended || (approval.endsAt !== null && approval.endsAt <= now);
+}
+
+/** How long an approval lasts, as its line says it: through a day, when it ends as a day starts
+ * here, or until the moment it ends, as one set in another time zone does. */
+export function endText(approval: Shown, now = Date.now() / 1000): string {
+  if (!approval.readable) return "This version of keefast can't read it, so it allows nothing";
   if (approval.endsAt === null) return "No end date";
-  const day = new Date((approval.endsAt - 1) * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
-  return approval.ended ? `Ended after ${day}` : `Until the end of ${day}`;
+  const ended = hasEnded(approval, now);
+  if (startsADay(approval.endsAt)) {
+    const day = new Date((approval.endsAt - 1) * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
+    return ended ? `Ended after ${day}` : `Until the end of ${day}`;
+  }
+  const moment = new Date(approval.endsAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return ended ? `Ended ${moment}` : `Until ${moment}`;
 }
 
-/** Whether an approval still lets the pairing work unattended. */
-export function inForce(approval: StandingApprovalView): boolean {
-  return approval.inScope && !approval.ended;
+/** Whether an approval still lets the pairing work unattended at `now`. */
+export function inForce(approval: StandingApprovalView, now = Date.now() / 1000): boolean {
+  return approval.readable && approval.inScope && !hasEnded(approval, now);
 }
 
-/** What a pairing's row says of its Standing approvals, or null when none is in force. */
-export function unattendedText(approvals: readonly StandingApprovalView[]): string | null {
-  const live = approvals.filter(inForce);
+/** Whether an approval allows nothing, yet still answers for its Group, ended or unreadable: its
+ * Entries ask, whatever an approval on a Group above allows. */
+export function holdsBack(approval: StandingApprovalView, now = Date.now() / 1000): boolean {
+  return approval.inScope && !inForce(approval, now);
+}
+
+/** Whether the Group at `path` is inside the one at `above`. */
+function inside(path: string, above: string): boolean {
+  return above === "" ? path !== "" : path.startsWith(`${above}/`);
+}
+
+/** What a pairing's row says of its Standing approvals at `now`, or null when none is in force:
+ * the Groups it works unattended in, and those inside them that ask all the same. */
+export function unattendedText(approvals: readonly StandingApprovalView[], now = Date.now() / 1000): string | null {
+  const live = approvals.filter((approval) => inForce(approval, now));
   if (live.length === 0) return null;
-  return `Works unattended in ${live.map((approval) => groupLabel(approval.path)).join(", ")}`;
+  const names = (some: readonly StandingApprovalView[]) => some.map((approval) => groupLabel(approval.path)).join(", ");
+  const except = approvals.filter(
+    (approval) =>
+      holdsBack(approval, now) && approval.path !== null && live.some((above) => above.path !== null && inside(approval.path!, above.path)),
+  );
+  return `Works unattended in ${names(live)}${except.length > 0 ? `, except ${names(except)}` : ""}`;
+}
+
+/** An approval being added or changed. */
+export interface Draft {
+  group: GroupId;
+  /** Whether it was there already: its Group can't change. */
+  existing: boolean;
+  ends: boolean;
+  /** `YYYY-MM-DD`, the last day it allows. */
+  day: string;
+  shells: boolean;
+  /** The end it has, kept unless the user picks another day. */
+  endsAt: number | null;
+}
+
+/** A new approval on `group`: no end date, the shells box unticked. */
+export function newDraft(group: GroupId): Draft {
+  return { group, existing: false, ends: false, day: dayIn(30), shells: false, endsAt: null };
+}
+
+/** `approval`, to be changed. */
+export function editDraft(approval: StandingApprovalView): Draft {
+  return {
+    group: approval.group,
+    existing: true,
+    ends: approval.endsAt !== null,
+    day: approval.endsAt === null ? dayIn(30) : lastDay(approval.endsAt),
+    shells: approval.shells,
+    endsAt: approval.endsAt,
+  };
+}
+
+/** Whether `draft` keeps the end it has: the user picked no other day. */
+export function keepsEnd(draft: Draft): boolean {
+  return draft.ends && draft.endsAt !== null && draft.day === lastDay(draft.endsAt);
+}
+
+/** The end `draft` saves, in seconds since 1970 UTC, or null for no end date. */
+export function draftEnd(draft: Draft): number | null {
+  if (!draft.ends) return null;
+  return keepsEnd(draft) ? draft.endsAt : endOfDay(draft.day);
+}
+
+/** Why `draft` can't be saved, or null. */
+export function draftError(draft: Draft, now = Date.now() / 1000): string | null {
+  if (!draft.ends || keepsEnd(draft)) return null;
+  if (!validDay(draft.day)) return "Write the last day it allows as YYYY-MM-DD.";
+  const end = endOfDay(draft.day);
+  if (end <= now) return "Choose today or a later day.";
+  if (end > LATEST_END) return "Choose a last day no later than 2106-02-05.";
+  return null;
 }

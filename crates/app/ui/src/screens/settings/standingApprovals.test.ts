@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentPairingView, AgentSettingsView, StandingApprovalView } from "@/bindings";
 
-import { draftError } from "./StandingApprovals";
-import { approvableGroups, dayIn, endOfDay, endText, groupLabel, lastDay, unattendedText, validDay } from "./standingApprovals";
+import {
+  LATEST_END, approvableGroups, dayIn, draftEnd, draftError, editDraft, endOfDay, endText, groupLabel, lastDay, unattendedText, validDay,
+} from "./standingApprovals";
 
 const settings: AgentSettingsView = {
   agentGroup: "agents",
@@ -23,7 +24,19 @@ const settings: AgentSettingsView = {
 const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false };
 
 function approval(overrides: Partial<StandingApprovalView>): StandingApprovalView {
-  return { group: "dev", path: "Dev", inScope: true, endsAt: null, ended: false, shells: false, ...overrides };
+  return { group: "dev", path: "Dev", inScope: true, readable: true, endsAt: null, ended: false, shells: false, ...overrides };
+}
+
+/** Runs `run` with this computer's time zone set to `zone`. */
+function inZone<T>(zone: string, run: () => T): T {
+  const was = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return run();
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 }
 
 describe("a pairing's Standing approvals", () => {
@@ -52,7 +65,7 @@ describe("a pairing's Standing approvals", () => {
 
   it("take a real day written YYYY-MM-DD, from today on, or no end date", () => {
     const now = new Date(2026, 11, 16, 15).getTime() / 1000;
-    const draft = { group: "dev", existing: false, ends: true, shells: false };
+    const draft = { group: "dev", existing: false, ends: true, shells: false, endsAt: null };
     expect(validDay("2026-02-30")).toBe(false);
     expect(validDay("20/12/2026")).toBe(false);
     expect(draftError({ ...draft, day: "2026-12-16" }, now)).toBeNull();
@@ -78,7 +91,70 @@ describe("a pairing's Standing approvals", () => {
         approval({ path: "Dev/CI", ended: true }),
         approval({ path: "Personal", inScope: false }),
       ]),
-    ).toBe("Works unattended in Whole Vault, Dev");
+    ).toBe("Works unattended in Whole Vault, Dev, except Dev/CI");
     expect(unattendedText([approval({ ended: true })])).toBeNull();
+  });
+
+  it("keep the end one has when it is changed without picking another day, and show it as a moment in another time zone", () => {
+    const end = inZone("America/Sao_Paulo", () => endOfDay("2026-12-31"));
+    expect(end).toBe(Date.parse("2027-01-01T03:00:00Z") / 1000);
+    expect(inZone("America/Sao_Paulo", () => endText(approval({ endsAt: end }), end - 60))).toMatch(/^Until the end of Dec 31, 2026$/);
+
+    inZone("Europe/Berlin", () => {
+      const draft = { ...editDraft(approval({ endsAt: end })), shells: true };
+      expect(draft.day).toBe("2027-01-01");
+      expect(draftError(draft, end - 60)).toBeNull();
+      expect(draftEnd(draft)).toBe(end);
+      // Picking another day ends it at the end of that day here.
+      expect(draftEnd({ ...draft, day: "2027-01-02" })).toBe(new Date(2027, 0, 3).getTime() / 1000);
+      const moment = new Date(end * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+      expect(moment).toContain("4:00");
+      expect(endText(approval({ endsAt: end }), end - 60)).toBe(`Until ${moment}`);
+      expect(endText(approval({ endsAt: end }), end)).toBe(`Ended ${moment}`);
+    });
+  });
+
+  it("keep an ended one's end when only its shells box changes", () => {
+    const end = endOfDay("2026-12-20");
+    const draft = { ...editDraft(approval({ endsAt: end, ended: true })), shells: true };
+    expect(draftError(draft, end + 86_400)).toBeNull();
+    expect(draftEnd(draft)).toBe(end);
+  });
+
+  it("refuse a last day past what an end date can be", () => {
+    const now = new Date(2026, 11, 16, 15).getTime() / 1000;
+    const draft = { group: "dev", existing: false, ends: true, shells: false, endsAt: null };
+    expect(endOfDay("2106-02-05")).toBeLessThanOrEqual(LATEST_END);
+    expect(draftError({ ...draft, day: "2106-02-05" }, now)).toBeNull();
+    expect(draftError({ ...draft, day: "2106-02-08" }, now)).toBe("Choose a last day no later than 2106-02-05.");
+    expect(draftError({ ...draft, day: "9999-12-31" }, now)).toBe("Choose a last day no later than 2106-02-05.");
+  });
+
+  it("say one has ended once its end passes, without being read again", () => {
+    const end = endOfDay("2026-12-20");
+    const day = new Date(2026, 11, 20).toLocaleDateString(undefined, { dateStyle: "medium" });
+    const live = approval({ endsAt: end });
+    expect(endText(live, end - 1)).toBe(`Until the end of ${day}`);
+    expect(endText(live, end)).toBe(`Ended after ${day}`);
+    expect(unattendedText([live], end - 1)).toBe("Works unattended in Dev");
+    expect(unattendedText([live], end)).toBeNull();
+  });
+
+  it("show one this version can't read as allowing nothing", () => {
+    const unreadable = approval({ readable: false });
+    expect(endText(unreadable)).toBe("This version of keefast can't read it, so it allows nothing");
+    expect(unattendedText([unreadable])).toBeNull();
+  });
+
+  it("make the row name the Groups inside an approved one that ask all the same", () => {
+    expect(
+      unattendedText([
+        approval({ path: "", group: "root" }),
+        approval({ path: "Dev/CI", group: "ci", ended: true }),
+        approval({ path: "Personal", group: "personal", readable: false }),
+        approval({ path: "Agents", group: "agents", inScope: false, ended: true }),
+      ]),
+    ).toBe("Works unattended in Whole Vault, except Dev/CI, Personal");
+    expect(unattendedText([approval({ path: "Dev" }), approval({ path: "Dev2", group: "dev2", ended: true })])).toBe("Works unattended in Dev");
   });
 });
