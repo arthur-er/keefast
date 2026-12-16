@@ -251,6 +251,10 @@ impl Workspace {
         for &id in ids {
             self.lock_one(id);
         }
+        // Passwords the generator gave go with any lock, as what is copied does.
+        if self.locked.len() > before {
+            self.forget_generated();
+        }
         if self.locked.len() > before {
             self.announce_locked();
             self.forget_unused_favicons();

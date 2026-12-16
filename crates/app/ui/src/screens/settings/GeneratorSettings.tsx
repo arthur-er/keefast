@@ -1,5 +1,6 @@
 // General Settings' password generator: the settings keefast and the Companion extension
-// generate passwords with, and a password made with them to show what they make.
+// generate passwords with, and a password made with them to show what they make. Its choices and
+// ranges are the generator popover's (password-generator/generator.ts).
 
 import { type CSSProperties, useEffect, useState } from "react";
 import { Check as CheckIcon, CircleAlert, RefreshCw } from "lucide-react";
@@ -10,18 +11,7 @@ import type { AppSettings, GeneratedPassword, GeneratorOptions } from "@/binding
 import { keys } from "@/api/queries";
 import { IconButton, Segmented, StrengthMeter } from "@/kit";
 import { cn } from "@/lib/utils";
-
-/** The sliders' ranges; the number fields go up to the generator's limits. */
-const LENGTH_SLIDER = [4, 64] as const;
-const WORDS_SLIDER = [3, 12] as const;
-
-type Classes = "lowercase" | "uppercase" | "digits" | "symbols";
-const CLASSES: readonly [Classes, string][] = [
-  ["lowercase", "a–z"],
-  ["uppercase", "A–Z"],
-  ["digits", "0–9"],
-  ["symbols", "!@#$"],
-];
+import { CLASSES, SEPARATORS, sliderRange, toggleClass } from "@/screens/password-generator/generator";
 
 export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
   const client = useQueryClient();
@@ -45,6 +35,7 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
   const characters = options.characters;
   const setCharacters = (patch: Partial<GeneratorOptions["characters"]>) => change({ ...options, characters: { ...characters, ...patch } });
   const setPassphrase = (patch: Partial<GeneratorOptions["passphrase"]>) => change({ ...options, passphrase: { ...options.passphrase, ...patch } });
+  const range = sliderRange(options, limits);
 
   return (
     <>
@@ -87,7 +78,7 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
             <NumberSlider
               label="Length"
               value={characters.length}
-              slider={LENGTH_SLIDER}
+              slider={[range.min, range.max]}
               max={limits?.maxLength ?? 256}
               onChange={(length) => setCharacters({ length })}
             />
@@ -100,7 +91,7 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
                   role="checkbox"
                   aria-checked={characters[key]}
                   className={cn("chip", characters[key] && "is-on")}
-                  onClick={() => setCharacters({ [key]: !characters[key] })}
+                  onClick={() => change(toggleClass(options, key))}
                 >
                   {characters[key] && <CheckIcon />}
                   {label}
@@ -118,6 +109,19 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
               />
               Exclude look-alikes {limits && <span className="mono">({limits.lookalikes})</span>}
             </label>
+            <span className="k">Leave out</span>
+            <div className="hstack">
+              <div className="input mono w-32">
+                <input
+                  value={characters.exclude}
+                  aria-label="Characters to leave out"
+                  placeholder="e.g. <>&quot;'"
+                  spellCheck={false}
+                  onChange={(event) => setCharacters({ exclude: event.target.value })}
+                />
+              </div>
+              <span className="hint">Characters no password has, such as symbols your sites refuse</span>
+            </div>
           </>
         ) : (
           <>
@@ -125,7 +129,7 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
             <NumberSlider
               label="Words"
               value={options.passphrase.words}
-              slider={WORDS_SLIDER}
+              slider={[range.min, range.max]}
               max={limits?.maxWords ?? 40}
               onChange={(words) => setPassphrase({ words })}
             />
@@ -141,10 +145,43 @@ export function GeneratorSettings({ options }: { options: GeneratorOptions }) {
                   onChange={(event) => setPassphrase({ separator: event.target.value })}
                 />
               </div>
-              <span className="hint">
-                Between words, e.g. <span className="mono">-</span> <span className="mono">.</span> or a space
-              </span>
+              <div className="chips" role="group" aria-label="Separators">
+                {SEPARATORS.map((separator) => (
+                  <button
+                    key={separator}
+                    type="button"
+                    aria-pressed={options.passphrase.separator === separator}
+                    aria-label={separator === " " ? "Space" : separator}
+                    className={cn("chip mono", options.passphrase.separator === separator && "is-on")}
+                    onClick={() => setPassphrase({ separator })}
+                  >
+                    {separator === " " ? "␣" : separator}
+                  </button>
+                ))}
+              </div>
             </div>
+            <span />
+            <label className="check-line">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={options.passphrase.capitalize}
+                className={cn("check", options.passphrase.capitalize && "is-on")}
+                onClick={() => setPassphrase({ capitalize: !options.passphrase.capitalize })}
+              />
+              Capitalize each word
+            </label>
+            <span />
+            <label className="check-line">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={options.passphrase.digit}
+                className={cn("check", options.passphrase.digit && "is-on")}
+                onClick={() => setPassphrase({ digit: !options.passphrase.digit })}
+              />
+              Add a digit after one word
+            </label>
           </>
         )}
       </div>
@@ -178,7 +215,7 @@ function NumberSlider({
         max={top}
         value={shown}
         aria-label={label}
-        style={{ "--fill": `${((shown - min) / (top - min)) * 100}%` } as CSSProperties}
+        style={{ "--fill": `${((shown - min) / Math.max(1, top - min)) * 100}%` } as CSSProperties}
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <div className={cn("input num mono", !valid(Number(text)) && "invalid")}>

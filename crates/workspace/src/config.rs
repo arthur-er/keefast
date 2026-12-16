@@ -312,8 +312,12 @@ struct GeneratorFile {
     digits: bool,
     symbols: bool,
     exclude_lookalikes: bool,
+    /// More characters to leave out, such as symbols sites refuse.
+    exclude: String,
     words: u32,
     separator: String,
+    capitalize: bool,
+    digit: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -343,10 +347,13 @@ impl From<GeneratorFile> for GeneratorSettings {
                 digits: file.digits,
                 symbols: file.symbols,
                 exclude_lookalikes: file.exclude_lookalikes,
+                exclude: file.exclude,
             },
             passphrase: PassphraseRecipe {
                 words: file.words,
                 separator: file.separator,
+                capitalize: file.capitalize,
+                digit: file.digit,
             },
         }
     }
@@ -361,6 +368,7 @@ impl From<&GeneratorSettings> for GeneratorFile {
             digits,
             symbols,
             exclude_lookalikes,
+            ref exclude,
         } = settings.characters;
         Self {
             mode: match settings.mode {
@@ -373,8 +381,11 @@ impl From<&GeneratorSettings> for GeneratorFile {
             digits,
             symbols,
             exclude_lookalikes,
+            exclude: exclude.clone(),
             words: settings.passphrase.words,
             separator: settings.passphrase.separator.clone(),
+            capitalize: settings.passphrase.capitalize,
+            digit: settings.passphrase.digit,
         }
     }
 }

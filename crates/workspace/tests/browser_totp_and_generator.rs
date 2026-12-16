@@ -494,6 +494,7 @@ fn generate_password_makes_a_passphrase_in_passphrase_mode() {
     let passphrase = PassphraseRecipe {
         words: 7,
         separator: "+".into(),
+        ..PassphraseRecipe::default()
     };
     browser.workspace.set_generator_settings(GeneratorSettings {
         mode: GeneratorMode::Passphrase,
