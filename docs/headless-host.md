@@ -91,8 +91,8 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
 ```
 
 The Agent then sees, through `list_secrets`, the Entries in its subgroup and the subgroups it
-reads: titles, usernames, URLs, tags, field names and Secret references, and the last four
-characters of a long password. Never values, never notes, and nothing outside the Agent group.
+reads: titles, usernames, URLs, tags, field names and Secret references. Never values or any
+part of one, never notes, and nothing outside the Agent group.
 
 ### Pairing by OAuth
 
