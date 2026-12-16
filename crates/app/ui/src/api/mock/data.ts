@@ -2,7 +2,7 @@
 // (feat/linear-style-ui-prototypes, crates/app/prototype-linear-ui/kit/kit.js, `KF.data`), so
 // screens built against the mock can be compared with the prototype's screenshots.
 
-import type { Color, Location, MasterKeyParts, SyncState } from "@/bindings";
+import type { Color, Location, MasterKeyParts, SyncState, VaultTrouble } from "@/bindings";
 
 export interface MockTotp {
   secret: string;
@@ -37,6 +37,9 @@ export interface MockVersion {
   fields: MockField[];
   totp: MockTotp | null;
   attachments: string[];
+  /** Its icon and expiry date; the Entry's own when not given. */
+  icon?: MockEntry["icon"];
+  expires?: number | null;
 }
 
 export interface MockEntry {
@@ -63,6 +66,7 @@ export interface MockEntry {
   previousGroup: string | null;
   history: MockVersion[];
   access: { host: string; allowed: boolean }[];
+  hiddenFromBrowser?: boolean;
 }
 
 export interface MockGroup {
@@ -75,6 +79,8 @@ export interface MockGroup {
 
 export interface MockPairing {
   name: string;
+  /** The name the user renamed it to, if they did. */
+  label?: string;
   /** Seconds since 1970. */
   created: number | null;
   lastUsed: number | null;
@@ -94,6 +100,10 @@ export interface MockVault {
   saving: boolean;
   saveFailed: boolean;
   sync: SyncState | null;
+  /** Why the last save or sync failed, as the backend words it. */
+  trouble?: VaultTrouble | null;
+  /** Why the Vault file isn't watched, when it can't be. */
+  unwatched?: string | null;
   masterKey: MasterKeyParts;
   pairings: MockPairing[];
   policy: "ask" | "alwaysAllow" | "alwaysDeny";
@@ -237,7 +247,7 @@ function entry(seed: Seed): MockEntry {
 /** GitHub's story in the prototype's Entry history: created in 2024, then a new username and
  * password, the CI token, a TOTP. */
 const GITHUB_VERSIONS: Seed["versions"] = [
-  { at: "2024-03-02T10:04:00", title: "Github", username: "arthur.rezende", password: "github2024", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
+  { at: "2024-03-02T10:04:00", title: "Github", icon: { kind: "standard", number: 0 }, expires: Date.parse("2025-03-02T00:00:00") / 1000, username: "arthur.rezende", password: "github2024", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
   { at: "2025-11-02T18:40:00", username: "arthur.rezende", password: "Gh!2025-kq81mZ", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
   { at: "2026-03-14T08:15:00", password: "Gh!2025-kq81mZ", url: "https://github.com/login", totp: null, tags: [], fields: [] },
   { at: "2026-06-03T21:02:00", password: "Gh!2025-kq81mZ", totp: null, tags: [] },

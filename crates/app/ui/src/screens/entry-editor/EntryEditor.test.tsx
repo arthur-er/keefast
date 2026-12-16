@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -134,5 +134,57 @@ describe("the password generator", SLOW, () => {
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Generate a password" })).toBeNull());
     expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe(generated);
+  });
+});
+
+describe("editing an Entry", SLOW, () => {
+  it("puts the focus on Title", async () => {
+    const title = await editing();
+    await waitFor(() => expect(document.activeElement).toBe(title));
+  });
+
+  it("copies a changed password before Done, through the auto-clearing clipboard", async () => {
+    await editing();
+    const { api } = await import("@/api");
+    const copy = vi.spyOn(api, "copyText");
+    const save = vi.spyOn(api, "updateEntry");
+    const field = screen.getByLabelText<HTMLInputElement>("Password");
+    fireEvent.change(field, { target: { value: "not-saved-yet-91" } });
+
+    fireEvent.click(within(field.parentElement!).getByRole("button", { name: "Copy" }));
+
+    await waitFor(() => expect(copy).toHaveBeenCalledWith("not-saved-yet-91", true));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("saves another URL the Entry is for as a KP2A_URL field", async () => {
+    await editing();
+    const { api } = await import("@/api");
+    const save = vi.spyOn(api, "updateEntry");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add another URL the Entry is for" }));
+    fireEvent.change(await screen.findByLabelText("Other URL 1"), { target: { value: "https://gist.github.com" } });
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]![2].customFields).toContainEqual(expect.objectContaining({ name: "KP2A_URL", value: "https://gist.github.com" }));
+  });
+
+  it("asks before removing an attachment, Cancel first", async () => {
+    await editing();
+    const { api } = await import("@/api");
+    const remove = vi.spyOn(api, "removeAttachment");
+    const attachments = screen.getByLabelText("Attachments");
+
+    fireEvent.click(within(attachments).getByRole("button", { name: "Remove" }));
+    const asked = await screen.findByRole("dialog", { name: /Remove github-recovery-codes.txt\?/ });
+    expect(document.activeElement).toBe(within(asked).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Remove github/ })).toBeNull());
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(within(attachments).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: /Remove github/ })).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
   });
 });

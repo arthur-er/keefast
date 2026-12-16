@@ -336,7 +336,7 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
               Already paired:
               {known.map((known) => (
                 <span key={known.name} className="badge">
-                  {known.name}
+                  {known.shownName}
                 </span>
               ))}
             </div>

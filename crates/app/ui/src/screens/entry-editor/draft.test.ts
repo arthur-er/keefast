@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { EntryDetail } from "@/bindings";
 
-import { addTags, draftExpired, draftOf, isDirty, newDraft, problems, splitTags, toInput, validDate } from "./draft";
+import { addTags, draftExpired, draftOf, isDirty, newDraft, problems, splitTags, tagOptions, toInput, validDate } from "./draft";
 import { filterStandardIcons, STANDARD_ICON_NAMES } from "./icons";
 
 const entry = (overrides: Partial<EntryDetail> = {}): EntryDetail => ({
@@ -43,6 +43,7 @@ const entry = (overrides: Partial<EntryDetail> = {}): EntryDetail => ({
   rememberedAccess: [],
   groupPath: ["Personal"],
   deletesForGood: false,
+  hiddenFromBrowser: false,
   ...overrides,
 });
 
@@ -83,7 +84,7 @@ describe("isDirty", () => {
 
 describe("problems", () => {
   it("finds empty, standard and repeated field names, and a bad date", () => {
-    const draft = newDraft();
+    const draft = newDraft("g");
     const rows = ["", "Password", "Recovery", "Recovery"].map((name, key) => ({
       key,
       name,
@@ -98,7 +99,7 @@ describe("problems", () => {
   });
 
   it("keeps names TOTP's fields use for them", () => {
-    const draft = newDraft();
+    const draft = newDraft("g");
     const row = { key: 1, name: "otp", value: "", protected: false, original: null, savedValue: null };
     expect(problems({ ...draft, fields: [row] }, ["otp"])?.errors).toEqual(["fieldNameTaken"]);
     expect(problems({ ...draft, fields: [row] })).toBeNull();
@@ -144,8 +145,96 @@ describe("toInput", () => {
   });
 
   it("makes a new Entry with no password unless one is typed", () => {
-    expect(toInput(newDraft({ tags: ["work"], color: "red" }), null)).toMatchObject({ password: null, tags: ["work"], color: "red", customFields: [] });
-    expect(toInput({ ...newDraft(), password: "pw" }, null).password).toBe("pw");
+    expect(toInput(newDraft("g", { tags: ["work"], color: "red" }), null)).toMatchObject({ password: null, tags: ["work"], color: "red", customFields: [] });
+    expect(toInput({ ...newDraft("g"), password: "pw" }, null).password).toBe("pw");
+  });
+});
+
+describe("other URLs", () => {
+  const withUrls = () =>
+    entry({
+      customFields: [
+        { name: "KP2A_URL", protected: false, value: "https://gist.github.com", isEmpty: false, totpStorage: false },
+        { name: "Account", protected: false, value: "42", isEmpty: false, totpStorage: false },
+        { name: "KP2A_URL_1", protected: false, value: "https://api.github.com", isEmpty: false, totpStorage: false },
+      ],
+      totp: null,
+    });
+
+  it("edits the Entry's KP2A_URL fields as URLs, not as custom fields", () => {
+    const draft = draftOf(withUrls());
+    expect(draft.urls.map((row) => row.value)).toEqual(["https://gist.github.com", "https://api.github.com"]);
+    expect(draft.fields.map((row) => row.name)).toEqual(["Account"]);
+  });
+
+  it("keeps the URLs it didn't change as they are, and saves an edited one under its name", () => {
+    const saved = draftOf(withUrls());
+    const draft = { ...saved, urls: saved.urls.map((row, i) => (i === 1 ? { ...row, value: "https://status.github.com" } : row)) };
+    expect(isDirty(saved, draft)).toBe(true);
+    expect(toInput(draft, withUrls()).customFields).toEqual([
+      { name: "Account", value: null, protected: false, original: 1 },
+      { name: "KP2A_URL", value: null, protected: false, original: 0 },
+      { name: "KP2A_URL_1", value: "https://status.github.com", protected: false, original: null },
+    ]);
+  });
+
+  it("gives a new URL the first KP2A_URL name free, and drops a blanked one", () => {
+    const saved = draftOf(withUrls());
+    const draft = {
+      ...saved,
+      urls: [{ ...saved.urls[0]!, value: " " }, saved.urls[1]!, { key: 99, value: "https://docs.github.com ", original: null }],
+    };
+    expect(toInput(draft, withUrls()).customFields.map((field) => [field.name, field.value])).toEqual([
+      ["Account", null],
+      ["KP2A_URL_1", null],
+      ["KP2A_URL", "https://docs.github.com"],
+    ]);
+  });
+
+  it("gives a New Entry's URLs KP2A_URL, KP2A_URL_1 and so on", () => {
+    const draft = { ...newDraft("g"), urls: [{ key: 1, value: "https://a.example", original: null }, { key: 2, value: "https://b.example", original: null }] };
+    expect(toInput(draft, null).customFields.map((field) => field.name)).toEqual(["KP2A_URL", "KP2A_URL_1"]);
+  });
+
+  it("won't let a custom field take a URL's field name", () => {
+    const saved = draftOf(withUrls());
+    const draft = { ...saved, fields: [...saved.fields, { key: 7, name: "KP2A_URL_1", value: "x", protected: false, original: null, savedValue: null }] };
+    expect(problems(draft)?.errors).toEqual(["fieldNameTaken"]);
+  });
+
+  it("leaves a protected KP2A_URL field a custom field, masked as the user chose", () => {
+    const draft = draftOf(entry({ customFields: [{ name: "KP2A_URL", protected: true, value: null, isEmpty: false, totpStorage: false }], totp: null }));
+    expect(draft.urls).toEqual([]);
+    expect(draft.fields.map((row) => row.name)).toEqual(["KP2A_URL"]);
+  });
+});
+
+describe("the Group", () => {
+  it("starts at the Entry's Group, and moving it is a change to save", () => {
+    const saved = draftOf(entry());
+    expect(saved.group).toBe("g");
+    expect(isDirty(saved, { ...saved, group: "g2" })).toBe(true);
+  });
+});
+
+describe("tagOptions", () => {
+  const known = ["dev", "finance", "work", "home"];
+
+  it("offers the Vault's tags the Entry doesn't have as soon as the field has the focus", () => {
+    expect(tagOptions("", known, ["dev"]).map((option) => option.tag)).toEqual(["finance", "work", "home"]);
+  });
+
+  it("offers the tags holding what is typed, and creating it when no tag is called that", () => {
+    expect(tagOptions("o", known, [])).toEqual([
+      { tag: "work", create: false },
+      { tag: "home", create: false },
+      { tag: "o", create: true },
+    ]);
+    expect(tagOptions("Work", known, [])).toEqual([{ tag: "work", create: false }]);
+  });
+
+  it("goes by the last of several tags typed with commas", () => {
+    expect(tagOptions("dev, fin", known, []).map((option) => option.tag)).toEqual(["finance", "fin"]);
   });
 });
 
@@ -158,7 +247,7 @@ describe("dates and tags", () => {
   });
 
   it("says when the expiry has passed", () => {
-    const draft = { ...newDraft(), expires: true, expiry: "2026-10-01" };
+    const draft = { ...newDraft("g"), expires: true, expiry: "2026-10-01" };
     expect(draftExpired(draft, Date.UTC(2026, 9, 10) / 1000)).toBe(true);
     expect(draftExpired(draft, Date.UTC(2026, 8, 30) / 1000)).toBe(false);
     expect(draftExpired({ ...draft, expires: false }, Date.UTC(2026, 9, 10) / 1000)).toBe(false);

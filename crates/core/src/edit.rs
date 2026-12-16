@@ -443,6 +443,46 @@ impl Vault {
         Ok(())
     }
 
+    /// Deletes versions from the Entry's history for good, by their indexes in it, oldest first;
+    /// the Entry itself doesn't change. Attachments only those versions had go from the Vault
+    /// file with them. An index the history doesn't have deletes nothing and is refused.
+    pub fn delete_entry_versions(
+        &mut self,
+        entry: EntryId,
+        versions: &[usize],
+    ) -> Result<(), EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        let count = self
+            .at(&path)
+            .child("History")
+            .map_or(0, |history| history.children_named("Entry").count());
+        if versions.iter().any(|&version| version >= count) {
+            return Err(EditError::VersionNotFound);
+        }
+        if versions.is_empty() {
+            return Ok(());
+        }
+        let element = self.at_mut(&path);
+        let history = element
+            .child_mut("History")
+            .ok_or(EditError::VersionNotFound)?;
+        let mut index = 0;
+        history.children.retain(|node| {
+            let Node::Element(version) = node else {
+                return true;
+            };
+            if version.name != "Entry" {
+                return true;
+            }
+            let keep = !versions.contains(&index);
+            index += 1;
+            keep
+        });
+        self.drop_unused_attachments();
+        self.refresh();
+        Ok(())
+    }
+
     /// Drops attachment contents that no Entry or history version refers to any more, as
     /// KeePass does, so removed attachments don't stay in the Vault file.
     pub(crate) fn drop_unused_attachments(&mut self) {

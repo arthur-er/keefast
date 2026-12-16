@@ -2,22 +2,24 @@
 // clearing, the save status (a popover with each open Vault, to save or lock it), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
-import { Command, GitMerge, Hash, LayoutGrid, Lock, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
+import { Command, FileSearch, GitMerge, Hash, LayoutGrid, Lock, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Scope } from "@/bindings";
 import { useGroups, useWorkspace } from "@/api/queries";
 import { Button, colorVar, IconButton, Popover, PopoverContent, PopoverTrigger, toast } from "@/kit";
 import { cn } from "@/lib/utils";
+import { checkVaultFile, syncNow } from "@/screens/dropbox/sync";
 import { SyncDetail } from "@/screens/dropbox/SyncDetail";
 
 import { ClipboardIndicator } from "./ClipboardIndicator";
+import { useAppCommand } from "./commands";
 import { scopeVault } from "./hooks";
 import { COLOR_NAMES, dotClass, groupPath } from "./Sidebar";
 import { smartListName } from "./smartLists";
 import { useShell } from "./state";
 import { showView, useShowScope, useView } from "./view";
-import { toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
+import { syncDetails, toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
 
 export function Toolbar() {
   const { actions } = useShell();
@@ -123,6 +125,17 @@ function StatusButton() {
   const status = toolbarStatus(vaults, shown);
   const open = vaults.filter((vault) => vault.state !== "locked");
   const anyDropbox = open.some((vault) => vault.location.provider === "dropbox");
+  const synced = syncDetails(vaults, shown);
+  const syncing = open.some((vault) => vault.syncStatus === "syncing");
+  const checkable = shown?.state === "unlocked" ? shown : null;
+  useAppCommand({
+    id: "checkVaultFile",
+    title: "Check Vault file for changes",
+    section: "Vault",
+    icon: FileSearch,
+    enabled: checkable !== null,
+    run: () => checkable && void checkVaultFile(checkable.id, checkable.name),
+  });
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -136,7 +149,9 @@ function StatusButton() {
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="vb-status-pop">
-        {shown?.state === "unlocked" && shown.syncStatus && <SyncDetail vault={shown} />}
+        {synced.map((vault) => (
+          <SyncDetail key={vault.id} vault={vault} />
+        ))}
         {open.map((vault) => {
           const Icon = vaultIcon(vault);
           const own = vaultStatus(vault);
@@ -148,7 +163,15 @@ function StatusButton() {
               <div className="vstack min-w-0 flex-1 gap-0">
                 <span className="name truncate">{vault.name}</span>
                 <span className="file truncate">{vault.location.description}</span>
+                {/* A Dropbox Vault's says why in its Sync status. */}
+                {vault.trouble && !vault.syncStatus && <span className="why text-danger">{vault.trouble.reason}</span>}
+                {vault.unwatched && <span className="why">{vault.unwatched}</span>}
               </div>
+              {vault.state === "unlocked" && !vault.syncStatus && (
+                <IconButton size="sm" label={`Check ${vault.name}'s Vault file for changes`} onClick={() => void checkVaultFile(vault.id, vault.name)}>
+                  <FileSearch />
+                </IconButton>
+              )}
               <span className={cn("hstack gap-1.5 text-sm", own.tone === "failed" ? "text-danger" : "text-fg-1")}>
                 <span className={cn("status-dot", dotClass(own.tone))} />
                 {own.short}
@@ -174,8 +197,8 @@ function StatusButton() {
         <div className="menu-sep" />
         <div className="hstack gap-1 p-1">
           {anyDropbox && (
-            <Button variant="ghost" size="sm" onClick={() => void api.syncNow().catch(showError)}>
-              <RefreshCw /> Sync now
+            <Button variant="ghost" size="sm" disabled={syncing} onClick={() => void syncNow()}>
+              <RefreshCw className={cn(syncing && "dbx-spin")} /> {syncing ? "Syncing…" : "Sync now"}
             </Button>
           )}
           <span className="spacer" />

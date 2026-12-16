@@ -240,6 +240,7 @@ fn without_overrides_the_palette_gets_what_the_settings_make() {
         passphrase: PassphraseRecipe {
             words: 5,
             separator: "+".into(),
+            ..PassphraseRecipe::default()
         },
     });
 

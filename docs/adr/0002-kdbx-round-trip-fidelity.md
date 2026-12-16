@@ -29,3 +29,7 @@ Emptying the Recycle Bin deletes every Entry and Group in it for good and record
 A duplicated Entry is a new Entry: a new UUID, fresh times, no history and no `PreviousParentGroup`. Everything else is kept, unknown XML included.
 
 Which Groups are collapsed in the sidebar is a machine-local preference, kept by Group UUID in the app config (ADR 0005), not in the Group's `IsExpanded`. Collapsing a Group in the sidebar is not an edit of the Vault, so it neither marks the Vault changed nor adds to what a Merge has to reconcile.
+
+## Update 2026-12-16: Deleting versions from an Entry's history
+
+The user can delete versions from an Entry's history, one or every version older than one. The Entry itself, and its modification time, stay as they are, and attachments only those versions had leave the Vault file with them. Since the Entry's time doesn't change, a Merge with a copy of the Vault file that still has those versions can bring them back, as KeePassXC's Merge would.

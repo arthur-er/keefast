@@ -34,7 +34,7 @@ export function useUnlockForm(location: Location, initialKeyFile: string | null,
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // A Key file dropped on the window fills the field; nothing unlocks until the user says so.
-  useEffect(() => onEvent("filesDropped", (dropped) => dropped.keyFile && setKeyFile(dropped.keyFile)), []);
+  useEffect(() => onEvent("filesOffered", (dropped) => dropped.keyFile && setKeyFile(dropped.keyFile)), []);
 
   // After a wrong key, the field is ready for the next try with what was typed selected.
   useEffect(() => {

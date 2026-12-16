@@ -46,6 +46,9 @@ pub struct CharacterRecipe {
     pub symbols: bool,
     /// Leave out [`LOOKALIKES`].
     pub exclude_lookalikes: bool,
+    /// More characters to leave out, such as the symbols a site refuses. A chosen class left with
+    /// none is dropped: the password then has none of it.
+    pub exclude: String,
 }
 
 impl CharacterRecipe {
@@ -70,6 +73,7 @@ impl Default for CharacterRecipe {
             digits: true,
             symbols: true,
             exclude_lookalikes: false,
+            exclude: String::new(),
         }
     }
 }
@@ -79,6 +83,10 @@ impl Default for CharacterRecipe {
 pub struct PassphraseRecipe {
     pub words: u32,
     pub separator: String,
+    /// Each word starts with a capital letter, for sites that ask for one.
+    pub capitalize: bool,
+    /// One random digit after one random word, for sites that ask for a digit.
+    pub digit: bool,
 }
 
 impl PassphraseRecipe {
@@ -90,6 +98,8 @@ impl Default for PassphraseRecipe {
         Self {
             words: 6,
             separator: "-".to_owned(),
+            capitalize: false,
+            digit: false,
         }
     }
 }
@@ -126,9 +136,17 @@ impl PasswordRecipe {
                 let pool: usize = classes.iter().map(Vec::len).sum();
                 valid.then(|| f64::from(recipe.length) * (pool as f64).log2())
             }
+            // A digit adds which digit and which word it follows; capitals add nothing, as every
+            // word has one.
             Self::Passphrase(recipe) => (1..=PassphraseRecipe::MAX_WORDS)
                 .contains(&recipe.words)
-                .then(|| f64::from(recipe.words) * word_bits()),
+                .then(|| {
+                    let digit = match recipe.digit {
+                        true => 10f64.log2() + f64::from(recipe.words).log2(),
+                        false => 0.0,
+                    };
+                    f64::from(recipe.words) * word_bits() + digit
+                }),
         };
         bits.map(PasswordStrength::from_bits)
     }
@@ -148,8 +166,10 @@ impl CharacterRecipe {
             class
                 .chars()
                 .filter(|c| !(self.exclude_lookalikes && LOOKALIKES.contains(*c)))
-                .collect()
+                .filter(|c| !self.exclude.contains(*c))
+                .collect::<Vec<char>>()
         })
+        .filter(|class| !class.is_empty())
         .collect()
     }
 
@@ -192,13 +212,26 @@ impl PassphraseRecipe {
         let words: Vec<&str> = WORD_LIST.lines().collect();
         // Room for the longest passphrase up front, so growing it leaves no copies behind.
         let longest = words.iter().map(|word| word.len()).max().unwrap_or(0);
-        let capacity = self.words as usize * (longest + self.separator.len());
+        let capacity = self.words as usize * (longest + self.separator.len()) + 1;
         let mut passphrase = Zeroizing::new(String::with_capacity(capacity));
-        for i in 0..self.words {
+        let digit_after = self.digit.then(|| random_below(self.words as usize));
+        for i in 0..self.words as usize {
             if i > 0 {
                 passphrase.push_str(&self.separator);
             }
-            passphrase.push_str(pick(&words));
+            let word = pick(&words);
+            if self.capitalize {
+                let mut chars = word.chars();
+                if let Some(first) = chars.next() {
+                    passphrase.extend(first.to_uppercase());
+                    passphrase.push_str(chars.as_str());
+                }
+            } else {
+                passphrase.push_str(word);
+            }
+            if digit_after == Some(i) {
+                passphrase.push(pick(&DIGITS.chars().collect::<Vec<_>>()));
+            }
         }
         Ok(passphrase)
     }

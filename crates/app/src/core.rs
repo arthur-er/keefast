@@ -466,7 +466,6 @@ impl AppCore {
                         vault: vault.into(),
                         vault_name,
                         message: error.message,
-                        detail: error.detail,
                     }));
                 }
                 core.autosave();

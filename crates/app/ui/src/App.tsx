@@ -10,6 +10,7 @@ import { api, errorMessage, onEvent } from "@/api";
 import { keys, useBackendEvents, useSettings, useWorkspace } from "@/api/queries";
 import { dismissCountdownToast, toast, Toaster } from "@/kit";
 import { useActivityReporting } from "@/lib/activity";
+import { setDropFallback } from "@/lib/drops";
 import { setChangedShortcuts, SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { useApplyTheme } from "@/lib/theme";
 import { OpenVault } from "@/screens/open-vault/OpenVault";
@@ -64,12 +65,20 @@ function Root() {
     return () => stops.forEach((stop) => stop());
   }, [actions, client]);
 
+  // Files dropped on the window, on no part of it that takes files (`@/lib/drops`), are the
+  // backend's to sort: a Vault file is offered to unlock (`launched`), and a Key file or a Plugin
+  // package comes back as `filesOffered`.
+  useEffect(() => {
+    setDropFallback((dropped) => void api.openDroppedFiles(dropped.drop).catch((error) => toast(errorMessage(error), { icon: "error" })));
+    return () => setDropFallback(null);
+  }, []);
+
   // A Plugin package dropped on the window is offered to install, with what it asks for, as one
   // chosen from Settings → Plugins is; with no Vault unlocked, Plugins aren't reachable yet. A
   // dropped Key file goes to the unlock form showing (`useUnlockForm`).
   useEffect(
     () =>
-      onEvent("filesDropped", (dropped) => {
+      onEvent("filesOffered", (dropped) => {
         if (!dropped.pluginPackage) return;
         if (!anyUnlocked) {
           toast("Unlock a Vault to install a Plugin.", { icon: "error" });

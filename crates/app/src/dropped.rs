@@ -1,12 +1,13 @@
-//! Files dropped on keefast's window: a Vault file is offered to unlock as if keefast were
-//! launched with it, a Key file fills the Key file field of the unlock form showing, and a Plugin
-//! package is offered to install. Nothing unlocks without the user typing or confirming, and a
-//! Plugin installs only through the install confirmation (ADR 0009).
+//! Files dropped on keefast's window, on no part of it that takes files (`crate::drops`): a Vault
+//! file is offered to unlock as if keefast were launched with it, a Key file fills the Key file
+//! field of the unlock form showing, and a Plugin package is offered to install. Nothing unlocks
+//! without the user typing or confirming, and a Plugin installs only through the install
+//! confirmation (ADR 0009).
 
 use std::path::{Path, PathBuf};
 
 use crate::core::{AppCore, Launch};
-use crate::events::{AppEvent, FilesDropped};
+use crate::events::{AppEvent, FilesOffered};
 
 /// What a drop holds for keefast: the first file of each kind.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -37,8 +38,8 @@ fn extension(path: &Path) -> Option<String> {
     Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
-/// Acts on files dropped on the window. A Vault file with a Key file dropped together is offered
-/// with that Key file.
+/// Acts on files dropped on the window as a whole. A Vault file with a Key file dropped together
+/// is offered with that Key file.
 pub fn files_dropped(core: &AppCore, paths: &[PathBuf]) {
     let Dropped {
         vault_file,
@@ -56,7 +57,7 @@ pub fn files_dropped(core: &AppCore, paths: &[PathBuf]) {
         return;
     }
     let text = |path: PathBuf| path.to_string_lossy().into_owned();
-    core.notifier.emit(AppEvent::FilesDropped(FilesDropped {
+    core.notifier.emit(AppEvent::FilesOffered(FilesOffered {
         key_file: key_file.map(text),
         plugin_package: plugin_package.map(text),
     }));
@@ -119,7 +120,7 @@ mod tests {
         );
 
         let events = recorder.events.lock().unwrap();
-        let [AppEvent::FilesDropped(dropped)] = events.as_slice() else {
+        let [AppEvent::FilesOffered(dropped)] = events.as_slice() else {
             panic!("{events:?}");
         };
         assert_eq!(dropped.key_file.as_deref(), Some("/media/usb/work.key"));

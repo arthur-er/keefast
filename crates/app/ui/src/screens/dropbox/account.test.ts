@@ -21,6 +21,8 @@ function vault(name: string, provider: "local" | "dropbox", state: VaultSummary[
     browserGroup: null,
     smartLists: { withTotp: 0, recentlyModified: 0, expired: 0 },
     tagColors: [],
+    trouble: null,
+    unwatched: null,
   };
 }
 

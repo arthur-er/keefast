@@ -221,6 +221,7 @@ fn a_passphrase_can_be_generated_too() {
                 password: Some(PasswordRecipe::Passphrase(PassphraseRecipe {
                     words: 5,
                     separator: ".".to_owned(),
+                    ..PassphraseRecipe::default()
                 })),
                 ..new_entry("Wi-Fi")
             },

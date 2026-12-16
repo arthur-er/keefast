@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError, unwrap } from "@/api";
 import { createMockBackend } from "@/api/mock";
 
-import { crumbs, isVaultFile, modifiedLabel, parentFolder, sizeLabel } from "./browse";
+import { canOpen, crumbs, isVaultFile, modifiedLabel, parentFolder, sizeLabel } from "./browse";
 
 describe("browsing Dropbox", () => {
   it("shows the folder as crumbs from the top of the Dropbox", () => {
@@ -25,6 +25,13 @@ describe("browsing Dropbox", () => {
     expect(isVaultFile({ name: "Work.KDBX", isFolder: false })).toBe(true);
     expect(isVaultFile({ name: "notes.txt", isFolder: false })).toBe(false);
     expect(isVaultFile({ name: "Vaults.kdbx", isFolder: true })).toBe(false);
+  });
+
+  it("opens folders and Vault files, never other files", () => {
+    expect(canOpen({ name: "Vaults", isFolder: true })).toBe(true);
+    expect(canOpen({ name: "Work.kdbx", isFolder: false })).toBe(true);
+    expect(canOpen({ name: "Work.kdbx.bak", isFolder: false })).toBe(false);
+    expect(canOpen({ name: "photo.jpg", isFolder: false })).toBe(false);
   });
 
   it("says when a file changed as the prototype does", () => {

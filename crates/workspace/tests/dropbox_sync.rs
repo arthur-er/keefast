@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use keefast_core::{CompositeKey, Vault};
 use keefast_workspace::{
-    OpenVaultError, SaveStatus, StorageError, SyncStatus, UnlockSecrets, VaultId, VaultLocation,
-    Workspace,
+    DropboxError, OpenVaultError, SaveStatus, SaveTrouble, SaveVaultError, StorageError,
+    SyncStatus, UnlockSecrets, VaultId, VaultLocation, Workspace,
 };
 use support::{
     FakeClipboard, FakeClock, FakeStorage, FakeVaultCache, KEEPASSXC_KDBX4, PASSWORD,
@@ -671,4 +671,58 @@ fn an_unreadable_cache_file_is_set_aside_not_overwritten() {
         .find(|name| name.ends_with(".unreadable"))
         .unwrap();
     assert_eq!(std::fs::read(cache_dir.join(aside)).unwrap(), b"damaged");
+}
+
+#[test]
+fn a_vault_that_cant_reach_dropbox_says_why_until_a_sync_goes_through() {
+    let h = harness();
+    let (mut laptop, vault) = h.open();
+    let trouble = |laptop: &Device| laptop.workspace.vault(vault).unwrap().trouble();
+    assert_eq!(trouble(&laptop), None);
+
+    h.dropbox.go_offline(true);
+    laptop.add_group(vault, "Made offline");
+    laptop.workspace.save_vault(vault).unwrap();
+    assert_eq!(trouble(&laptop), Some(SaveTrouble::Unreachable));
+    assert!(!SaveTrouble::Unreachable.needs_reconnect());
+
+    h.dropbox.go_offline(false);
+    laptop.sync_when_due();
+    assert_eq!(laptop.status(vault), Some(SyncStatus::Synced));
+    assert_eq!(trouble(&laptop), None);
+}
+
+#[test]
+fn a_dropbox_that_no_longer_lets_keefast_in_asks_to_be_connected_again() {
+    let h = harness();
+    let (mut laptop, vault) = h.open();
+
+    h.dropbox.revoke_access(true);
+    laptop.add_group(vault, "Made while revoked");
+    laptop.workspace.save_vault(vault).unwrap();
+
+    let trouble = laptop.workspace.vault(vault).unwrap().trouble();
+    assert_eq!(trouble, Some(SaveTrouble::AccessRevoked));
+    assert!(trouble.unwrap().needs_reconnect());
+}
+
+#[test]
+fn what_dropbox_sends_back_is_told_by_its_kind_alone() {
+    let api = |summary: &str| {
+        SaveTrouble::of(&SaveVaultError::Storage(StorageError::Dropbox(
+            DropboxError::Api(summary.into()),
+        )))
+    };
+    assert_eq!(api("path/insufficient_space/.."), Some(SaveTrouble::Full));
+    assert_eq!(
+        api("anything the server says, with a token in it"),
+        Some(SaveTrouble::ServiceError)
+    );
+    assert_eq!(
+        SaveTrouble::of(&SaveVaultError::Storage(StorageError::Offline(
+            "dns error for https://api.dropboxapi.com".into()
+        ))),
+        Some(SaveTrouble::Unreachable)
+    );
+    assert_eq!(SaveTrouble::of(&SaveVaultError::InProgress), None);
 }

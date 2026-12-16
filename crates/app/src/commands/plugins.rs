@@ -114,6 +114,20 @@ pub struct PluginView {
     /// "Copy card number has no shortcut: Ctrl Shift C is one of keefast's own shortcuts." The
     /// commands are still in the command palette, without keys.
     pub refused_shortcuts: Vec<String>,
+    /// The commands it adds to the command palette while it runs, each with the keys that run
+    /// it, if it got them. Empty while it doesn't run.
+    pub commands: Vec<PluginCommandView>,
+}
+
+/// A command a running Plugin adds to the command palette.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCommandView {
+    /// As the command palette lists it: "Copy card number".
+    pub title: String,
+    /// The keys that run it, such as "Ctrl Shift C": `None` when it declared none, or its keys
+    /// were refused.
+    pub shortcut: Option<String>,
 }
 
 impl From<InstalledPlugin> for PluginView {
@@ -133,6 +147,7 @@ impl From<InstalledPlugin> for PluginView {
             icon: plugin.icon.as_deref().map(data_url),
             problem: plugin.problem,
             refused_shortcuts: Vec::new(),
+            commands: Vec::new(),
         }
     }
 }
@@ -248,11 +263,44 @@ pub async fn list_plugins(core: Core<'_>) -> ApiResult<PluginList> {
             .map(|plugin| {
                 let mut view = PluginView::from(plugin);
                 view.refused_shortcuts = refused_shortcuts(host, &view.id);
+                if view.running {
+                    view.commands = active_commands(host, &view.id);
+                }
                 view
             })
             .collect(),
         error: store.error().map(str::to_owned),
     }))
+}
+
+/// The commands a running Plugin adds, each with the keys it got.
+fn active_commands(host: &PluginHost, plugin: &str) -> Vec<PluginCommandView> {
+    let Some(manifest) = host.manifest(plugin) else {
+        return Vec::new();
+    };
+    let refused = |facet: &str, command: &str| {
+        host.refused_shortcuts().iter().any(|refused| {
+            (
+                refused.plugin.as_str(),
+                refused.facet.as_str(),
+                refused.command.as_str(),
+            ) == (plugin, facet, command)
+        })
+    };
+    manifest
+        .contributions
+        .facets
+        .iter()
+        .flat_map(|facet| {
+            facet.commands.iter().map(|command| PluginCommandView {
+                title: command.title.clone(),
+                shortcut: command
+                    .shortcut
+                    .clone()
+                    .filter(|_| !refused(&facet.id, &command.id)),
+            })
+        })
+        .collect()
 }
 
 /// Why a running Plugin's commands didn't get the shortcuts they declared, by command title.
@@ -455,6 +503,27 @@ mod tests {
             ["Copy card number has no shortcut: Ctrl Shift C is one of keefast's own shortcuts."]
         );
         assert!(super::refused_shortcuts(&host, "acme.iban").is_empty());
+    }
+
+    #[test]
+    fn settings_list_a_plugins_commands_with_the_keys_they_got() {
+        let host = PluginHost::bundled_reserving(&[]);
+        let commands = super::active_commands(&host, "keefast.card");
+        assert!(!commands.is_empty());
+        assert!(
+            commands
+                .iter()
+                .any(|command| command.title == "Copy card number"
+                    && command.shortcut.as_deref() == Some("Ctrl Shift C"))
+        );
+
+        let refused = PluginHost::bundled_reserving(&["Ctrl Shift C"]);
+        let copy = super::active_commands(&refused, "keefast.card")
+            .into_iter()
+            .find(|command| command.title == "Copy card number")
+            .unwrap();
+        assert_eq!(copy.shortcut, None, "its keys were refused");
+        assert!(super::active_commands(&refused, "acme.iban").is_empty());
     }
 
     #[test]

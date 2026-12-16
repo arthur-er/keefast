@@ -11,17 +11,18 @@ use keefast_workspace::{
     Dropbox, DropboxConfig, FileConfigStore, FileVaultCache, HttpFavicons, LocalStorage,
     NativeMessagingHosts, OsSecretStore, Workspace,
 };
-use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Window, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::agent_hosts::{self, AgentHosts};
 use crate::args::Args;
 use crate::autostart::{self, HiddenLaunch};
+use crate::commands::attachments::StagedAttachments;
 use crate::commands::{self, dropbox::Connecting, settings::apply_window_theme};
 use crate::core::{AppCore, Launch};
-use crate::dropped;
+use crate::drops::{self, Drops, FilesDragged, FilesDropped};
 use crate::events::{
-    AppEvent, BrowserRequest, ClipboardCleared, FilesDropped, Launched, MergeNotice, Notifier,
+    AppEvent, BrowserRequest, ClipboardCleared, FilesOffered, Launched, MergeNotice, Notifier,
     SaveFailed, WorkspaceChanged,
 };
 use crate::in_app_agents;
@@ -57,6 +58,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vaults::save_all,
             commands::vaults::save_vault,
             commands::vaults::sync_now,
+            commands::vaults::check_vault_file,
             commands::groups::list_groups,
             commands::groups::create_group,
             commands::groups::rename_group,
@@ -83,6 +85,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::bulk::restore_entries,
             commands::bulk::edit_entries,
             commands::entries::forget_access,
+            commands::entries::set_hidden_from_browser,
             commands::entries::open_entry_url,
             commands::entries::set_tag_color,
             commands::facets::list_facets,
@@ -92,15 +95,28 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::reveal_version_password,
             commands::history::reveal_version_custom_field,
             commands::history::restore_entry_version,
+            commands::history::copy_version_field,
+            commands::history::preview_version_attachment,
+            commands::history::save_version_attachment,
+            commands::history::delete_entry_versions,
             commands::totp::get_totp_code,
             commands::totp::reveal_totp_setup,
             commands::totp::preview_totp,
             commands::totp::set_totp,
             commands::totp::remove_totp,
+            commands::totp::show_totp_qr,
+            commands::totp::copy_totp_secret,
+            commands::totp::read_totp_qr_picture,
+            commands::totp::read_dropped_totp_qr,
+            commands::totp::pick_totp_qr_picture,
             commands::attachments::add_attachments,
             commands::attachments::remove_attachment,
             commands::attachments::preview_attachment,
             commands::attachments::save_attachment,
+            commands::attachments::stage_attachments,
+            commands::attachments::stage_dropped_files,
+            commands::attachments::attach_staged,
+            commands::attachments::discard_staged,
             commands::icons::list_custom_icons,
             commands::icons::import_custom_icon,
             commands::clipboard::copy_field,
@@ -109,6 +125,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generator::generator_limits,
             commands::generator::set_generator_settings,
             commands::generator::generate_password,
+            commands::generator::remember_generated,
+            commands::generator::recent_passwords,
+            commands::generator::forget_recent_passwords,
             commands::generator::estimate_strength,
             commands::settings::get_settings,
             commands::settings::set_theme,
@@ -143,6 +162,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vault_settings::show_vault_file_in_folder,
             commands::vault_settings::set_default_access_policy,
             commands::vault_settings::revoke_pairing,
+            commands::vault_settings::rename_pairing,
             commands::agents::get_agent_settings,
             commands::agents::set_agent_group,
             commands::agents::create_agent_pairing,
@@ -174,6 +194,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::browser::save_login,
             commands::browser::cancel_login,
             commands::window::quit,
+            commands::window::open_dropped_files,
             commands::window::answer_quit,
         ])
         .events(collect_events![
@@ -183,8 +204,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             ClipboardCleared,
             SaveFailed,
             Launched,
-            FilesDropped,
+            FilesOffered,
             UpdateState,
+            FilesDragged,
+            FilesDropped,
         ])
 }
 
@@ -207,7 +230,7 @@ impl Notifier for TauriNotifier {
             AppEvent::ClipboardCleared(event) => event.emit(app),
             AppEvent::SaveFailed(event) => event.emit(app),
             AppEvent::Launched(event) => event.emit(app),
-            AppEvent::FilesDropped(event) => event.emit(app),
+            AppEvent::FilesOffered(event) => event.emit(app),
         };
         if let Err(error) = emitted {
             eprintln!("keefast: can't tell the window: {error}");
@@ -215,6 +238,7 @@ impl Notifier for TauriNotifier {
         // Every change of the Workspace or of the Agent hosts' prompts comes with this one.
         if is_change {
             tray::refresh_later(app);
+            forget_staged_once_locked(app);
         }
     }
 
@@ -232,6 +256,24 @@ impl Notifier for TauriNotifier {
     }
 }
 
+/// Forgets the files staged for a New Entry once no Vault is unlocked. The editor that staged
+/// them discards them as it closes, which a lock makes it do; this holds when it didn't.
+fn forget_staged_once_locked(app: &AppHandle) {
+    let handle = app.clone();
+    // Later, as the Tray's refresh is: this may be called with the Workspace in use.
+    let _ = app.run_on_main_thread(move || {
+        let (Some(core), Some(staged)) = (
+            handle.try_state::<Arc<AppCore>>(),
+            handle.try_state::<StagedAttachments>(),
+        ) else {
+            return;
+        };
+        if core.read(|workspace| workspace.vaults().next().is_none()) {
+            staged.clear();
+        }
+    });
+}
+
 /// Shows keefast's window, hidden in the Tray or minimized, and focuses it, as the user asked.
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -240,15 +282,12 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 /// The window's events: closing it (`tray`), following its place (`window_state`), and files
-/// dropped on it (`dropped`).
+/// dragged over it and dropped on it (`drops`).
 fn on_window_event(window: &Window, event: &WindowEvent) {
     tray::on_window_event(window, event);
     window_state::on_window_event(window, event);
-    if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
-        && window.label() == MAIN_WINDOW
-        && let Some(core) = window.try_state::<Arc<AppCore>>()
-    {
-        dropped::files_dropped(&core, paths);
+    if window.label() == MAIN_WINDOW {
+        drops::on_window_event(window, event);
     }
 }
 
@@ -383,6 +422,8 @@ pub fn run(args: Args) {
     let app = app
         .manage(Connecting::default())
         .manage(WindowTracker::default())
+        .manage(Drops::default())
+        .manage(StagedAttachments::default())
         .invoke_handler(builder.invoke_handler())
         .on_window_event(on_window_event)
         .register_uri_scheme_protocol(icon_protocol::SCHEME, |ctx, request| {

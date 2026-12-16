@@ -50,6 +50,8 @@ function locked(keyFile: string | null = null): VaultSummary {
     browserGroup: null,
     smartLists: { withTotp: 0, recentlyModified: 0, expired: 0 },
     tagColors: [],
+    trouble: null,
+    unwatched: null,
   };
 }
 
@@ -131,7 +133,7 @@ describe("the Locked Vault card", () => {
   it("takes a Key file dropped on the window into its field, and unlocks nothing by itself", () => {
     render(<LockedVault vault={locked()} />);
 
-    act(() => listeners.get("filesDropped")?.({ keyFile: "/media/usb/Dropped.keyx", pluginPackage: null }));
+    act(() => listeners.get("filesOffered")?.({ keyFile: "/media/usb/Dropped.keyx", pluginPackage: null }));
 
     expect(screen.getByText("/media/usb/Dropped.keyx")).toBeTruthy();
     expect(screen.queryByText("Remembered")).toBeNull();

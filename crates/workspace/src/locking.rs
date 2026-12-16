@@ -277,6 +277,8 @@ impl Workspace {
             self.lock_one(id);
         }
         if self.vaults.len() < before {
+            // Passwords the generator gave go with any lock, as what is copied does.
+            self.forget_generated();
             self.announce_locked();
             self.forget_unused_favicons();
         }

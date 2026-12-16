@@ -1160,16 +1160,23 @@ impl Workspace {
             })
     }
 
-    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, as
-    /// the user named it when pairing.
+    /// The names of the Pairings among `keys` that an open Vault has, each once: the browser, by
+    /// the name the user knows it by.
     fn pairing_names(&self, keys: &[(String, String)]) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for (name, key) in keys {
-            let paired = self
-                .readable_vaults()
-                .any(|open| open.vault.is_paired_with(name, key));
-            if paired && !names.contains(name) {
-                names.push(name.clone());
+            // The name the user renamed it to, where they did: the first open Vault's.
+            let shown = self.readable_vaults().find_map(|open| {
+                open.vault
+                    .pairings()
+                    .into_iter()
+                    .find(|pairing| &pairing.name == name && &pairing.key == key)
+                    .map(|pairing| pairing.shown_name().to_owned())
+            });
+            if let Some(shown) = shown
+                && !names.contains(&shown)
+            {
+                names.push(shown);
             }
         }
         names
@@ -1454,6 +1461,34 @@ impl Workspace {
     ) -> Result<(), EditVaultError> {
         self.edit(vault, |vault, now| vault.forget_access(entry, host, now))?;
         self.take_back_given(|given, given_entry| (given, given_entry) == (vault, entry));
+        Ok(())
+    }
+
+    /// Gives the Vault's Pairing made as `name` the name `to`, as the user knows it. Its
+    /// extension keeps working, and its key and last use stay.
+    pub fn rename_pairing(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        to: &str,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| vault.rename_pairing(name, to, now))
+    }
+
+    /// Hides the Entry from browsers, or offers it to them again. A login given to a page from
+    /// it is taken back once it is hidden.
+    pub fn set_hidden_from_browser(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| {
+            vault.set_hidden_from_browser(entry, hidden, now)
+        })?;
+        if hidden {
+            self.take_back_given(|given, given_entry| (given, given_entry) == (vault, entry));
+        }
         Ok(())
     }
 
