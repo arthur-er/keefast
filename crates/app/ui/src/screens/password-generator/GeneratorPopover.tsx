@@ -86,15 +86,19 @@ export function GeneratorPopover({
 /** What opens the generator: a button inside the field. */
 export const GeneratorTrigger = PopoverTrigger;
 
-function Generator({
+/** The generator itself, inside the popover or the standalone Password Generator
+ * (`GeneratorDialog.tsx`), whose `useLabel` is "Copy password". */
+export function Generator({
   focusRef,
   onUse,
   onOpenSettings,
+  useLabel = "Use password",
 }: {
   /** The element its keys are listened on, focused when the popover opens. */
   focusRef: RefObject<HTMLDivElement | null>;
   onUse: (password: string) => void;
   onOpenSettings?: () => void;
+  useLabel?: string;
 }) {
   const saved = useSettings().data?.generator;
   const limits = useQuery({ queryKey: keys.generatorLimits, queryFn: api.generatorLimits }).data;
@@ -287,7 +291,7 @@ function Generator({
           Regenerate <kbd>R</kbd>
         </Button>
         <Button variant="primary" size="sm" disabled={password === null} onClick={() => password !== null && onUse(password)}>
-          Use password <Kbd combo="Enter" />
+          {useLabel} <Kbd combo="Enter" />
         </Button>
       </div>
     </div>

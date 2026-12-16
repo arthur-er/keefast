@@ -2,7 +2,7 @@
 // clearing, the save status (a popover with each open Vault), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
-import { Command, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
+import { Command, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, WandSparkles, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Scope } from "@/bindings";
@@ -28,7 +28,10 @@ export function Toolbar() {
       <ClipboardIndicator />
       <StatusButton />
       <span className="vdivider mx-1 h-4 self-center" />
-      <Button variant="ghost" size="sm" onClick={actions.togglePalette} aria-label="Commands" shortcut="Ctrl K">
+      <Button variant="ghost" size="sm" onClick={() => actions.openOverlay({ kind: "generator" })} aria-label="Password Generator" title="Password Generator">
+        <WandSparkles />
+      </Button>
+      <Button variant="ghost" size="sm" onClick={actions.togglePalette} aria-label="Commands" shortcut="palette">
         <Command />
       </Button>
     </div>
@@ -164,7 +167,7 @@ function StatusButton() {
             </Button>
           )}
           <span className="spacer" />
-          <Button variant="secondary" size="sm" shortcut="Ctrl S" onClick={() => void api.saveAll().catch(showError)}>
+          <Button variant="secondary" size="sm" shortcut="save" onClick={() => void api.saveAll().catch(showError)}>
             <Save /> Save all
           </Button>
         </div>

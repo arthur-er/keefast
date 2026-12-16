@@ -30,6 +30,8 @@ export type AppCommandId =
   | "entryEditorCancel"
   | "entryEditorDone"
   | "installPlugin"
+  | "largeType"
+  | "openGenerator"
   | "newerVersion"
   | "olderVersion"
   | "openUrl"
