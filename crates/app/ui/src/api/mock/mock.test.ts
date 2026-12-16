@@ -206,6 +206,7 @@ describe("mock backend", () => {
     expect(card).toMatchObject({ plugin: "keefast.card", facet: "card", detect: ["Card number"], editor: { add: "Add card", remove: "Remove card" } });
     expect(await api.formatOwnedField("keefast.card", "card", "number", "4111111111111111")).toBe("4111 1111 1111 1111");
     expect(await api.formatOwnedField("keefast.card", "card", "expiry", "083")).toBe("08/3");
+    expect(await api.formatOwnedField("keefast.card", "card", "expiry", "08/2031")).toBe("08/31");
     expect(await api.validateOwnedField("keefast.card", "card", "number", "4111 1111 1111 1111")).toBeNull();
     expect(await api.validateOwnedField("keefast.card", "card", "number", "4111 1111 1111 1112")).toMatchObject({ severity: "warning" });
     expect(await api.validateOwnedField("keefast.card", "card", "expiry", "01/20")).toMatchObject({ severity: "warning", message: expect.stringContaining("expired") });
