@@ -20,6 +20,11 @@ describe("hasPendingRequest", () => {
     expect(hasPendingRequest(undefined)).toBe(false);
   });
 
+  it("holds the screens' keys behind an MCP client's OAuth consent", () => {
+    const consent = { id: "c1", host: "h1", client: "Executor" } as unknown as WorkspaceSnapshot["pendingAgentConsent"];
+    expect(hasPendingRequest({ ...idle, pendingAgentConsent: consent })).toBe(true);
+  });
+
   it("holds the screens' keys behind quitting with unsaved changes", () => {
     expect(hasPendingRequest({ ...idle, pendingQuit: { vaults: [{ vault: 0, vaultName: "Personal" }] } })).toBe(true);
   });
