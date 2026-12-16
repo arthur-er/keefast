@@ -52,8 +52,9 @@ const HOSTS_PREFIX: &str = "keefast_AGENT_HOSTS_";
 /// once taken off. One item per Entry, so the newest wins a Merge.
 const REVEAL_PREFIX: &str = "keefast_AGENT_REVEAL_";
 /// Each Group marked Hidden from Agents, under this prefix plus its UUID: `true`, or left empty
-/// once the mark is cleared, since a Merge never removes an item. One item per Group, so the
-/// newest wins a Merge. Not per pairing: it keeps the Group out of every pairing's reach.
+/// once the mark is cleared, since a Merge never removes an item. Read failing closed: any value
+/// but the empty one hides. One item per Group, so the newest wins a Merge. Not per pairing: it
+/// keeps the Group out of every pairing's reach.
 const HIDDEN_GROUP_PREFIX: &str = "keefast_AGENT_HIDDEN_GROUP_";
 /// Each Entry marked Hidden from Agents, under this prefix plus its UUID, as for Groups.
 const HIDDEN_ENTRY_PREFIX: &str = "keefast_AGENT_HIDDEN_ENTRY_";
@@ -547,12 +548,12 @@ impl AgentSettings {
                 .collect(),
             hidden_groups: items
                 .iter()
-                .filter(|(_, value)| value.as_str() == "true")
+                .filter(|(_, value)| !value.is_empty())
                 .filter_map(|(key, _)| GroupId::from_hex(key.strip_prefix(HIDDEN_GROUP_PREFIX)?))
                 .collect(),
             hidden_entries: items
                 .iter()
-                .filter(|(_, value)| value.as_str() == "true")
+                .filter(|(_, value)| !value.is_empty())
                 .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(HIDDEN_ENTRY_PREFIX)?))
                 .collect(),
         }
@@ -603,7 +604,7 @@ impl AgentSettings {
     }
 
     /// Whether `entry` itself is marked Hidden from Agents. It is out of reach too when its
-    /// Group is: [`hidden_entry`](crate::hidden_entry) says whether it is either way.
+    /// Group is, which [`in_hidden_group`](crate::in_hidden_group) says.
     pub fn entry_marked_hidden(&self, entry: EntryId) -> bool {
         self.hidden_entries.contains(&entry)
     }

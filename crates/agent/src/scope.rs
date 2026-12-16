@@ -7,10 +7,11 @@
 //! subgroups, never the Recycle Bin's and never one Hidden from Agents: an Entry so marked, or
 //! any Entry in a Group so marked, at any depth, is left out of the walk as the Recycle Bin is,
 //! so every pairing is told of it exactly what it is told of an Entry that doesn't exist, and
-//! never writes it. The Agent group only holds the own subgroups: it bounds nothing. A pairing writes only Entries directly in its own subgroup, and only while that
-//! subgroup is still in the Agent group. That subgroup is known by its Group, never by its name
-//! or its path: two Groups may share a path, and an Entry in the one the pairing only reads then
-//! has a path that looks like one of its own.
+//! never writes it. The Agent group only holds the own subgroups: it bounds nothing. A pairing
+//! writes only Entries directly in its own subgroup, and only while that subgroup is still in
+//! the Agent group. That subgroup is known by its Group, never by its name or its path: two
+//! Groups may share a path, and an Entry in the one the pairing only reads then has a path that
+//! looks like one of its own.
 //!
 //! A Secret reference's path starts at the root Group, which it leaves out: the names of the
 //! Groups below it, then the Entry's title, joined by `/`.
@@ -305,12 +306,6 @@ pub fn hidden_group(vault: &Vault, settings: &AgentSettings, group: GroupId) -> 
             .iter()
             .any(|at| settings.group_marked_hidden(at.id()))
     })
-}
-
-/// Whether `entry` is Hidden from Agents: marked so, or in a Group that is, at any depth.
-/// `false` for an Entry the Vault doesn't have.
-pub fn hidden_entry(vault: &Vault, settings: &AgentSettings, entry: EntryId) -> bool {
-    settings.entry_marked_hidden(entry) || in_hidden_group(vault, settings, entry)
 }
 
 /// Whether `entry` is in a Group Hidden from Agents, whether or not it is marked itself.

@@ -129,6 +129,14 @@ impl Fixture {
         assert!(workspace.entry(self.vault, entry).is_none());
     }
 
+    /// Deletes `group` for good, through the Recycle Bin, so the Vault no longer has it.
+    fn delete_group_for_good(&self, group: GroupId) {
+        let mut workspace = self.workspace();
+        workspace.delete_group(self.vault, group).unwrap();
+        workspace.delete_group(self.vault, group).unwrap();
+        assert!(workspace.group(self.vault, group).is_none());
+    }
+
     fn password_of(&self, entry: EntryId) -> String {
         let workspace = self.workspace();
         let entry = workspace.entry(self.vault, entry).unwrap();
@@ -211,6 +219,18 @@ fn reference(entry: EntryId) -> String {
     keefast_agent::gateway::reference(entry)
 }
 
+/// A write that created a new Entry, with the audit records it left, the new Entry's UUID in
+/// them put as `<written>`: two writes, each creating its own Entry, then compare alike.
+fn written_beside(
+    (written, records): (Result<WrittenEntry, AgentError>, Vec<serde_json::Value>),
+) -> (WrittenEntry, Vec<serde_json::Value>) {
+    let written = written.unwrap();
+    let records = serde_json::to_string(&records)
+        .unwrap()
+        .replace(&written.reference.uuid, "<written>");
+    (written, serde_json::from_str(&records).unwrap())
+}
+
 fn asking_for_password() -> Resolve {
     serde_json::from_value(serde_json::json!({ "field": "password" })).unwrap()
 }
@@ -248,6 +268,77 @@ fn a_hidden_entry_is_left_out_of_every_listing_until_its_mark_is_cleared() {
         "{:?}",
         cleared.1
     );
+}
+
+/// A mark item fails closed: any value but the empty one hides, so an item another writer set
+/// to `TRUE`, `1` or `true ` keeps the Entry or Group out of reach as `true` does. keefast still
+/// writes only `true`, and the empty value once cleared.
+#[test]
+fn any_value_of_a_mark_but_the_empty_one_hides() {
+    for value in ["true", "TRUE", "1", "yes", "true ", " ", "false"] {
+        let fixture = Fixture::new();
+        let github = fixture.add(fixture.github, "GitHub token");
+        fixture.add(fixture.ci, "deploy key");
+        fixture
+            .workspace()
+            .set_vault_custom_data(
+                fixture.vault,
+                &[
+                    (
+                        format!("keefast_AGENT_HIDDEN_ENTRY_{}", github.to_hex()),
+                        value.to_owned(),
+                    ),
+                    (
+                        format!("keefast_AGENT_HIDDEN_GROUP_{}", fixture.ci.to_hex()),
+                        value.to_owned(),
+                    ),
+                ],
+            )
+            .unwrap();
+
+        let titles = (fixture.agent_titles(), fixture.gateway_titles());
+
+        for listed in [&titles.0, &titles.1] {
+            assert!(
+                !listed.contains(&"GitHub token".to_owned()),
+                "{value:?}: {listed:?}"
+            );
+            assert!(
+                !listed.contains(&"deploy key".to_owned()),
+                "{value:?}: {listed:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mark_left_empty_hides_nothing() {
+    let fixture = Fixture::new();
+    let github = fixture.add(fixture.github, "GitHub token");
+    fixture.add(fixture.ci, "deploy key");
+    fixture
+        .workspace()
+        .set_vault_custom_data(
+            fixture.vault,
+            &[
+                (
+                    format!("keefast_AGENT_HIDDEN_ENTRY_{}", github.to_hex()),
+                    String::new(),
+                ),
+                (
+                    format!("keefast_AGENT_HIDDEN_GROUP_{}", fixture.ci.to_hex()),
+                    String::new(),
+                ),
+            ],
+        )
+        .unwrap();
+
+    let titles = (fixture.agent_titles(), fixture.gateway_titles());
+
+    for listed in [&titles.0, &titles.1] {
+        assert!(listed.contains(&"GitHub token".to_owned()), "{listed:?}");
+        assert!(listed.contains(&"deploy key".to_owned()), "{listed:?}");
+    }
 }
 
 #[test]
@@ -462,28 +553,33 @@ fn store_by_uuid_never_writes_a_hidden_entry_in_the_own_subgroup_and_answers_as_
 
 /// The choice where "never written" and "exactly like an Entry that doesn't exist" meet: a
 /// `store` by path to a Hidden Entry directly in the pairing's own subgroup creates a new
-/// Entry beside it, as it would were the Hidden one absent, and leaves the Hidden one as it was.
+/// Entry beside it, as it would were the Hidden one absent, audited alike, and leaves the Hidden
+/// one as it was.
 #[test]
 fn store_by_the_path_of_a_hidden_entry_in_the_own_subgroup_creates_a_new_one_beside_it() {
     let fixture = Fixture::new();
     let token = fixture.add(fixture.claude, "token");
     fixture.hide_entry(token, true);
+    let store = || fixture.audited(|| fixture.store("Agents/claude/token#password", "new-value"));
 
-    let written = fixture
-        .store("Agents/claude/token#password", "new-value")
-        .unwrap();
+    let hidden = written_beside(store());
+    let after = (fixture.password_of(token), fixture.history_of(token));
+    let stored = EntryId::from_hex(&hidden.0.reference.uuid).unwrap();
+    let stored_password = fixture.password_of(stored);
+    let used = fixture.use_secrets(&["Agents/claude/token#password"]);
+    fixture.delete_for_good(token);
+    fixture.delete_for_good(stored);
+    let absent = written_beside(store());
 
-    assert!(written.created);
-    assert_eq!(written.reference.path, "Agents/claude/token");
-    assert_ne!(written.reference.uuid, token.to_hex());
-    assert_eq!(fixture.password_of(token), "token-secret-value");
-    assert_eq!(fixture.history_of(token), 0);
-    let stored = EntryId::from_hex(&written.reference.uuid).unwrap();
-    assert_eq!(fixture.password_of(stored), "new-value");
-    assert_eq!(
-        fixture.use_secrets(&["Agents/claude/token#password"]),
-        Ok(vec!["new-value".to_owned()])
-    );
+    assert_eq!(hidden.1, absent.1);
+    assert!(!hidden.1.is_empty());
+    assert_eq!(hidden.0.reference.path, absent.0.reference.path);
+    assert!(hidden.0.created && absent.0.created);
+    assert_eq!(hidden.0.reference.path, "Agents/claude/token");
+    assert_ne!(hidden.0.reference.uuid, token.to_hex());
+    assert_eq!(after, ("token-secret-value".to_owned(), 0));
+    assert_eq!(stored_password, "new-value");
+    assert_eq!(used, Ok(vec!["new-value".to_owned()]));
 }
 
 #[test]
@@ -491,17 +587,36 @@ fn create_entry_with_the_title_of_a_hidden_entry_in_the_own_subgroup_creates_as_
     let fixture = Fixture::new();
     let token = fixture.add(fixture.claude, "token");
     fixture.hide_entry(token, true);
+    let create = || fixture.audited(|| fixture.create("token"));
 
-    let written = fixture.create("token").unwrap();
+    let hidden = written_beside(create());
+    let after = (fixture.password_of(token), fixture.history_of(token));
+    fixture.delete_for_good(token);
+    fixture.delete_for_good(EntryId::from_hex(&hidden.0.reference.uuid).unwrap());
+    let absent = written_beside(create());
 
-    assert!(written.created);
-    assert_eq!(written.reference.path, "Agents/claude/token");
-    assert_ne!(written.reference.uuid, token.to_hex());
-    assert_eq!(fixture.password_of(token), "token-secret-value");
+    assert_eq!(hidden.1, absent.1);
+    assert!(!hidden.1.is_empty());
+    assert_eq!(hidden.0.reference.path, absent.0.reference.path);
+    assert!(hidden.0.created && absent.0.created);
+    assert_eq!(hidden.0.reference.path, "Agents/claude/token");
+    assert_ne!(hidden.0.reference.uuid, token.to_hex());
+    assert_eq!(after, ("token-secret-value".to_owned(), 0));
 }
 
+/// With its own subgroup Hidden from Agents, or the Agent group above it, an Agent pairing is
+/// told and audited exactly what it is once its own subgroup is deleted for good: `create_entry`
+/// names `<pairing name>/<title>`, never the hidden path, and `store` echoes the reference sent.
 #[test]
-fn a_pairing_whose_own_subgroup_is_hidden_creates_nothing_there_and_isnt_told_where_it_is() {
+fn a_pairing_whose_own_subgroup_is_hidden_creates_nothing_there_as_if_it_were_absent() {
+    let writes = |fixture: &Fixture| {
+        fixture.audited(|| {
+            (
+                fixture.create("token"),
+                fixture.store("Agents/claude/token#password", "value"),
+            )
+        })
+    };
     for hide in ["the own subgroup", "the Agent group above it"] {
         let fixture = Fixture::new();
         let group = match hide {
@@ -510,24 +625,29 @@ fn a_pairing_whose_own_subgroup_is_hidden_creates_nothing_there_and_isnt_told_wh
         };
         fixture.hide_group(group, true);
 
-        let created = fixture.create("token");
-        let stored = fixture.store("Agents/claude/token#password", "value");
+        let hidden = writes(&fixture);
+        let unchanged = fixture
+            .workspace()
+            .group(fixture.vault, fixture.claude)
+            .unwrap()
+            .entries()
+            .is_empty();
+        fixture.hide_group(group, false);
+        fixture.delete_group_for_good(fixture.claude);
+        let absent = writes(&fixture);
 
+        assert_eq!(hidden, absent, "{hide}");
+        assert!(unchanged, "{hide}");
         assert_eq!(
-            created,
-            Err(AgentError::NotOwnEntry("claude/token".to_owned())),
+            hidden.0,
+            (
+                Err(AgentError::NotOwnEntry("claude/token".to_owned())),
+                Err(AgentError::NotOwnEntry(
+                    "Agents/claude/token#password".to_owned()
+                )),
+            ),
             "{hide}"
         );
-        assert_eq!(
-            stored,
-            Err(AgentError::NotOwnEntry(
-                "Agents/claude/token#password".to_owned()
-            )),
-            "{hide}"
-        );
-        let workspace = fixture.workspace();
-        let own = workspace.group(fixture.vault, fixture.claude).unwrap();
-        assert!(own.entries().is_empty(), "{hide}");
     }
 }
 
@@ -601,28 +721,49 @@ fn a_gateway_never_changes_a_hidden_login_in_its_own_subgroup_and_is_told_not_fo
     assert_eq!(after, ("Fly.io-secret-value".to_owned(), 0));
 }
 
+/// A Gateway pairing whose own subgroup is Hidden from Agents is answered as one whose own
+/// subgroup is deleted for good: `ReadOnly`, audited alike. Only the audit record's reason
+/// differs, on purpose: it is the user's log, and tells them it is their own mark that stops
+/// the write, which they can clear; the pairing never sees it.
 #[test]
-fn a_gateway_whose_own_subgroup_is_hidden_creates_nothing_and_is_read_only() {
-    let fixture = Fixture::new();
-    fixture.hide_group(fixture.agentes, true);
+fn a_gateway_whose_own_subgroup_is_hidden_creates_nothing_as_if_it_were_absent() {
     let login: NewLogin = serde_json::from_value(serde_json::json!({
         "title": "Fly.io",
         "password": "fly-secret-value",
         "website": "https://fly.io",
     }))
     .unwrap();
+    let create = |fixture: &Fixture| {
+        let (refused, mut records) =
+            fixture.audited(|| fixture.gateway.create_login(&*fixture.shared, &login).err());
+        let reasons: Vec<serde_json::Value> = records
+            .iter_mut()
+            .map(|record| record.as_object_mut().unwrap().remove("reason").unwrap())
+            .collect();
+        (refused, records, reasons)
+    };
+    let fixture = Fixture::new();
+    fixture.hide_group(fixture.agentes, true);
 
-    let (refused, records) =
-        fixture.audited(|| fixture.gateway.create_login(&*fixture.shared, &login).err());
+    let hidden = create(&fixture);
+    let unchanged = fixture
+        .workspace()
+        .group(fixture.vault, fixture.agentes)
+        .unwrap()
+        .entries()
+        .is_empty();
+    fixture.hide_group(fixture.agentes, false);
+    fixture.delete_group_for_good(fixture.agentes);
+    let absent = create(&fixture);
 
-    assert_eq!(refused, Some(GatewayError::ReadOnly));
-    let workspace = fixture.workspace();
-    let own = workspace.group(fixture.vault, fixture.agentes).unwrap();
-    assert!(own.entries().is_empty());
+    assert_eq!((&hidden.0, &hidden.1), (&absent.0, &absent.1));
+    assert_eq!(hidden.0, Some(GatewayError::ReadOnly));
     assert_eq!(
-        records[0]["reason"],
-        "the pairing's own subgroup is Hidden from Agents"
+        hidden.2,
+        ["the pairing's own subgroup is Hidden from Agents"]
     );
+    assert_eq!(absent.2, ["the pairing's own subgroup is gone"]);
+    assert!(unchanged);
 }
 
 #[test]
