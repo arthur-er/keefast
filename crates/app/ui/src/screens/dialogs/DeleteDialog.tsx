@@ -57,8 +57,9 @@ async function removeGroup(vault: VaultId, group: GroupId, scope?: Scope) {
   }
 }
 
-/** "Delete this Entry for good?" with the Entry, or the Group with what is in it. Enter deletes,
- * Escape cancels. */
+/** "Delete this Entry for good?" with the Entry, or the Group with what is in it. Nothing on the
+ * keyboard deletes: Cancel has the focus, so Enter and Escape both cancel, and only a click on
+ * "Delete for good" (or tabbing to it) deletes. */
 export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const scope = useView()?.scope;
@@ -97,10 +98,10 @@ export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onC
       onEscape={onClose}
       actions={
         <>
-          <Button onClick={onClose} shortcut="Esc">
+          <Button autoFocus onClick={onClose} shortcut="Esc">
             Cancel
           </Button>
-          <Button variant="danger" autoFocus disabled={busy} onClick={() => void remove()} shortcut="↵">
+          <Button variant="danger" disabled={busy} onClick={() => void remove()}>
             Delete for good
           </Button>
         </>

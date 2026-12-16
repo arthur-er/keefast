@@ -231,7 +231,8 @@ function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pen
   );
 }
 
-/** Names the browser, or turns it down. Enter pairs, Escape denies. */
+/** Names the browser, or turns it down. Enter pairs, Escape denies. While an answer is on its way,
+ * neither button answers again. */
 function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pendingPairing"]> }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -240,7 +241,7 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
   const field = useRef<HTMLInputElement>(null);
   const armed = useArmed();
   const approve = async () => {
-    if (!armed) return;
+    if (!armed || busy) return;
     setBusy(true);
     try {
       await api.approvePairing(pairing.id, name);
@@ -257,7 +258,14 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
       setBusy(false);
     }
   };
-  const deny = () => void api.denyPairing(pairing.id).catch(fail);
+  const deny = () => {
+    if (busy) return;
+    setBusy(true);
+    void api
+      .denyPairing(pairing.id)
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
   return (
     <DialogFrame
       role="alertdialog"
@@ -283,7 +291,9 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
       }
       actions={
         <>
-          <Button onClick={deny}>Deny</Button>
+          <Button disabled={busy} onClick={deny} shortcut="Esc">
+            Deny
+          </Button>
           <Button variant="primary" disabled={busy || !armed} onClick={() => void approve()} shortcut="↵">
             Pair
           </Button>
@@ -338,12 +348,15 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
 }
 
 /** Allow or Deny, remembered on the Entries if the user wants. Escape denies; nothing on the
- * keyboard allows, so a keystroke meant for something else never gives a site access. */
+ * keyboard allows, so a keystroke meant for something else never gives a site access. The first
+ * answer is the one sent: a second click or an Escape after it answers nothing. */
 function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendingAccess"]> }) {
   const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
   const armed = useArmed();
   const answer = (allow: boolean) => {
-    if (allow && !armed) return;
+    if ((allow && !armed) || busy) return;
+    setBusy(true);
     void api
       .answerAccess(access.id, allow, remember)
       .then(() =>
@@ -355,7 +368,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
           { icon: allow ? "check" : Shield },
         ),
       )
-      .catch(fail);
+      .catch(fail)
+      .finally(() => setBusy(false));
   };
   const count = access.entries.length;
   return (
@@ -374,10 +388,10 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
       }
       actions={
         <>
-          <Button onClick={() => answer(false)} shortcut="Esc">
+          <Button disabled={busy} onClick={() => answer(false)} shortcut="Esc">
             Deny
           </Button>
-          <Button variant="primary" disabled={!armed} onClick={() => answer(true)}>
+          <Button variant="primary" disabled={!armed || busy} onClick={() => answer(true)}>
             Allow
           </Button>
         </>
@@ -562,8 +576,9 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
 /** An MCP client asks an Agent host to pair by OAuth: its consent page, in the user's browser,
  * shows a code, which the user types here to approve it, naming the Agent pairing and choosing the
  * subgroups it also reads. Typing the code, not just pressing Approve, is what proves the request
- * is the one in the user's own browser. A client paired already is just let in again. Escape
- * denies; a wrong code says so and lets the user try again. */
+ * is the one in the user's own browser. A client paired already is just let in again. Enter
+ * approves from anywhere in the form but a button (a checkbox row toggles), once the code is
+ * whole; Escape denies; a wrong code says so and lets the user try again. */
 function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapshot["pendingAgentConsent"]> }) {
   const again = consent.pairedAs !== null;
   const [code, setCode] = useState("");
@@ -617,6 +632,12 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
       }
       title={again ? `Let “${consent.client}” in again?` : `Pair “${consent.client}” as an Agent?`}
       onEscape={deny}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+          event.preventDefault();
+          void approve();
+        }
+      }}
       hint={
         <>
           <Timer />
@@ -660,12 +681,6 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
             onChange={(event) => {
               setCode(event.target.value);
               setError(null);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void approve();
-              }
             }}
           />
         </div>

@@ -37,6 +37,8 @@ export interface ConfirmOverlay {
   title: string;
   description: string;
   confirmLabel: string;
+  /** What Cancel says; "Cancel" when not given. */
+  cancelLabel?: string;
   danger?: boolean;
   onConfirm: () => void | Promise<void>;
 }

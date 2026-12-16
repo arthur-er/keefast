@@ -121,6 +121,7 @@ beforeEach(() => {
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
   vi.mocked(api.approvePairing).mockClear();
+  vi.mocked(api.denyPairing).mockClear();
   vi.mocked(api.answerQuit).mockClear();
 });
 
@@ -165,6 +166,37 @@ describe("Allow", () => {
     expect(button(/^Deny/).disabled).toBe(false);
     fireEvent.click(button(/^Deny/));
     expect(api.answerAccess).toHaveBeenCalledWith(7, false, false);
+  });
+});
+
+describe("Allow or Deny, once answered", () => {
+  it("sends nothing more: a second click or Escape answers nothing", () => {
+    show(access());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAccess).toHaveBeenCalledTimes(1);
+    expect(api.answerAccess).toHaveBeenCalledWith(7, true, false);
+    expect(button(/^Allow/).disabled).toBe(true);
+    expect(button(/^Deny/).disabled).toBe(true);
+  });
+});
+
+describe("Deny on a Pairing request", () => {
+  it("shows Escape as its key, and answers once", () => {
+    show(pairing);
+
+    expect(button(/^Deny/).querySelector("kbd")).toBeTruthy();
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.denyPairing).toHaveBeenCalledTimes(1);
+    expect(button(/^Deny/).disabled).toBe(true);
+    expect(button(/^Pair/).disabled).toBe(true);
   });
 });
 
@@ -371,6 +403,29 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     fireEvent.click(button(/^Approve/));
 
     expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", ["shared"], true);
+  });
+
+  it("approves with Enter from any field of the form, not only the code's", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+    const name = screen.getByLabelText("Agent pairing name");
+    fireEvent.change(name, { target: { value: "executor" } });
+
+    fireEvent.keyDown(name, { key: "Enter" });
+
+    expect(api.answerAgentConsent).toHaveBeenCalledTimes(1);
+    expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", [], false);
+  });
+
+  it("leaves Enter on a checkbox row to toggle it", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "shared" }), { key: "Enter" });
+
+    expect(api.answerAgentConsent).not.toHaveBeenCalled();
   });
 
   it("denies with Escape", () => {
