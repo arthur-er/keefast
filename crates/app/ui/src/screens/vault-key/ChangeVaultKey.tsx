@@ -17,7 +17,7 @@ import { CircleAlert, Eye, EyeOff, FileKey2, Gauge, Info, KeyRound, Plus, Shield
 import { api, errorMessage } from "@/api";
 import type { EncryptionSettings, MasterKeyParts, VaultId } from "@/bindings";
 import { keys, useVaultSettings } from "@/api/queries";
-import { Button, Kbd, Switch, toast } from "@/kit";
+import { Button, CapsLockHint, Kbd, Switch, toast, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
@@ -59,7 +59,7 @@ function ChangeKeyCard({
   const [setKey, setSetKey] = useState(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useRevealed();
   const keyFile = useKeyFile();
   // The form starts from the Vault's encryption as it was when the card opened.
   const [initial] = useState(current);
@@ -200,6 +200,7 @@ function ChangeKeyCard({
                 {shown ? <EyeOff className="ico-sm" /> : <Eye className="ico-sm" />}
               </button>
             </div>
+            {setKey && <CapsLockHint />}
           </div>
         </div>
         <div className="set-row">

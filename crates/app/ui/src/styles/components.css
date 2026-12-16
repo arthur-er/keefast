@@ -111,6 +111,7 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 .field > label, .label { font-size: var(--text-sm); color: var(--fg-1); font-weight: 500; }
 .hint { font-size: var(--text-sm); color: var(--fg-2); }
 .error-msg { font-size: var(--text-sm); color: var(--danger); display: flex; gap: 6px; align-items: center; }
+.caps-hint { font-size: var(--text-sm); color: var(--warn); display: flex; gap: 6px; align-items: center; }
 
 /* Search box */
 .search { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 10px; border-radius: var(--r-sm); background: var(--bg-hover); border: 1px solid transparent; color: var(--fg-2); }

@@ -7,7 +7,7 @@ import { Check, ChevronRight, CircleAlert, Eye, EyeOff, FileKey2, FileLock2, Loa
 
 import { api, ApiError, errorMessage } from "@/api";
 import type { EncryptionSettings } from "@/bindings";
-import { Badge, Button, Kbd } from "@/kit";
+import { Badge, Button, CapsLockHint, Kbd, useRevealed } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { EncryptionFields } from "@/screens/vault-key/EncryptionFields";
@@ -26,7 +26,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useRevealed();
   const keyFile = useKeyFile();
   const [defaults, setDefaults] = useState<EncryptionSettings>(FALLBACK);
   const [encryption, setEncryption] = useState<EncryptionForm>(() => encryptionForm(FALLBACK));
@@ -190,6 +190,7 @@ export function NewVault({ active = true, onDone, onCancel }: { active?: boolean
                   </button>
                 </div>
               </div>
+              <CapsLockHint />
               {fieldError("password")}
             </div>
             <div className="field">
