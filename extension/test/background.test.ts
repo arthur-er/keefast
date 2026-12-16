@@ -47,6 +47,7 @@ function createBrowserMock(keefast: FakeKeefast) {
     credentials: Credentials;
     frameId?: number;
   }[] = [];
+  const filledParts: { tabId: number; origin: string; part: string; value: string }[] = [];
   let popupOpened = 0;
   const contextMenuItems: { id: string; title?: string }[] = [];
   /** The toolbar button's badge text: by tab, and for every tab under `undefined`. */
@@ -141,6 +142,11 @@ function createBrowserMock(keefast: FakeKeefast) {
           if (source.includes("inspect")) {
             return [{ result: page }];
           }
+          if (source.includes("fillPart(")) {
+            const [origin, part, value] = (injection.args ?? []) as [string, string, string];
+            filledParts.push({ tabId: injection.target.tabId, origin, part, value });
+            return [{ result: true }];
+          }
           if (source.includes("fill(")) {
             const [origin, credentials] = (injection.args ?? []) as [string, Credentials];
             // The page script fills only a document still at the origin asked for.
@@ -234,6 +240,7 @@ function createBrowserMock(keefast: FakeKeefast) {
     sentTabMessages,
     executedScripts,
     filledTabs,
+    filledParts,
     registeredScripts,
     contextMenuItems,
     badges,
@@ -707,6 +714,267 @@ describe("Main Entry, Shift+click and the context menu", () => {
     });
     expect(await fromPalette(1, { type: "copy", uuid: "0022" })).toBe(true);
     expect(keefast.copied).toEqual([{ uuid: "0022", field: "username", value: "bob@example.com" }]);
+  });
+});
+
+describe("the popup on any tab, the palette's modes and the keyboard commands", () => {
+  const alice = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+  const carol = {
+    uuid: "0033",
+    name: "Bank",
+    username: "carol",
+    password: "pa55",
+    totp: "123456",
+    group: "Money",
+  };
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+
+  function openSignIn(tabId: number) {
+    mock.openTabs.set(tabId, {
+      id: tabId,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", signIn),
+    });
+  }
+
+  /** A new tab page: the extension can't read or fill it. */
+  function openNewTab(tabId: number) {
+    mock.openTabs.set(tabId, { id: tabId, url: "chrome://newtab/" });
+  }
+
+  async function ask<T>(request: object): Promise<{ ok: boolean; value: T }> {
+    return mock.sendRuntimeMessage(request);
+  }
+
+  async function press(command: string, tabId: number) {
+    for (const listener of mock.listeners.onCommand) {
+      await listener(command, { id: tabId });
+    }
+  }
+
+  function paletteUrl(tabId: number): string | undefined {
+    const opened = mock.sentTabMessages.filter(
+      (entry) =>
+        entry.tabId === tabId && (entry.message as { type?: string }).type === "open-palette",
+    );
+    return (opened.at(-1)?.message as { url?: string } | undefined)?.url;
+  }
+
+  async function fromPalette<T>(tabId: number, request: object): Promise<T> {
+    const url = paletteUrl(tabId)!;
+    const token = new URL(url).hash.slice(1);
+    const answer = await mock.sendRuntimeMessage<{ ok: true; value: T }>(
+      { type: "palette", token, request },
+      { id: "ext-id", tab: { id: tabId }, url },
+    );
+    return answer.value;
+  }
+
+  it("searches the paired Vaults from the popup on a new tab page, and has keefast copy what it found", async () => {
+    await pairExtension();
+    keefast.entries.set("bank.test", [carol]);
+    openNewTab(1);
+
+    expect((await ask({ type: "entries", tab: 1 })).value).toBeNull();
+    const found = await ask<{ uuid: string; vault: string }[]>({
+      type: "search",
+      tab: 1,
+      query: "bank",
+    });
+    expect(found.value).toEqual([expect.objectContaining({ uuid: "0033", vault: "Personal" })]);
+    expect(JSON.stringify(found)).not.toContain("pa55");
+
+    const copied = await ask({ type: "copy", tab: 1, uuid: "0033", field: "password", found: true });
+
+    expect(copied.value).toBe(true);
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "password", value: "pa55" }]);
+    expect(keefast.picked).toEqual([]);
+    expect(JSON.stringify([...storageState.values()])).not.toContain("pa55");
+  });
+
+  it("makes a password from the popup on a new tab page and has keefast copy it", async () => {
+    await pairExtension();
+    openNewTab(1);
+
+    const made = await ask<string>({ type: "generate", tab: 1 });
+    expect(made.value).toBe("G3nerated!");
+
+    expect((await ask({ type: "copy-generated", password: "G3nerated!" })).value).toBe(true);
+    expect(keefast.copiedGenerated).toEqual(["G3nerated!"]);
+  });
+
+  it("has keefast copy a field of the site's Entry from the popup's row, and another after", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    await ask({ type: "entries", tab: 1 });
+
+    await ask({ type: "copy", tab: 1, uuid: "0011", field: "username" });
+    await ask({ type: "copy", tab: 1, uuid: "0011", field: "password" });
+
+    expect(keefast.copied).toEqual([
+      { uuid: "0011", field: "username", value: "alice@example.com" },
+      { uuid: "0011", field: "password", value: "s3cret" },
+    ]);
+  });
+
+  it("asks keefast again for the site's Entries when the popup refreshes", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    const asked = () => keefast.received.filter(({ action }) => action === "get-logins").length;
+
+    await ask({ type: "entries", tab: 1 });
+    await ask({ type: "entries", tab: 1 });
+    expect(asked()).toBe(1);
+
+    await ask({ type: "entries", tab: 1, refresh: true });
+    expect(asked()).toBe(2);
+  });
+
+  it("fills an Entry found by the popup's search into the page, as a pick", async () => {
+    await pairExtension();
+    keefast.entries.set("bank.test", [carol]);
+    openSignIn(1);
+
+    expect((await ask({ type: "fill-found", tab: 1, uuid: "0033" })).value).toBe(true);
+
+    expect(keefast.picked).toEqual([
+      { uuid: "0033", url: "https://shop.test/login", addUrl: true },
+    ]);
+    expect(mock.filledTabs.at(-1)?.credentials.username).toBe("carol");
+  });
+
+  it("lists the Entries with a Card for the popup on a payment page, without their values", async () => {
+    await pairExtension();
+    keefast.cards = [{ uuid: "c0de", name: "Company Visa", values: { "cc-number": "4111" } }];
+    mock.openTabs.set(1, {
+      id: 1,
+      url: "https://shop.test/pay",
+      page: page("https://shop.test/pay", { ...signIn, login: false, password: false, payment: true }),
+    });
+
+    const cards = await ask<{ uuid: string }[]>({ type: "cards", tab: 1, query: "" });
+
+    expect(cards.value.map(({ uuid }) => uuid)).toEqual(["c0de"]);
+    expect(JSON.stringify(cards)).not.toContain("4111");
+  });
+
+  it("copies the TOTP code after the popup fills a login, only once the user turned it on", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [carol]);
+    openSignIn(1);
+
+    await ask({ type: "entries", tab: 1 });
+    expect((await ask({ type: "fill", tab: 1, uuid: "0033" })).value).toBe(true);
+    expect(keefast.copied).toEqual([]);
+
+    storageState.set("local:copyTotpOnFill", true);
+    await ask({ type: "entries", tab: 1 });
+    expect((await ask({ type: "fill", tab: 1, uuid: "0033" })).value).toBe(true);
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+  });
+
+  it("fills one field, or has keefast copy one, from the palette's secondary actions", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice, carol]);
+    openSignIn(1);
+    await press("open-palette", 1);
+    await fromPalette(1, { type: "open" });
+
+    expect(await fromPalette(1, { type: "copy", uuid: "0033", found: false, field: "totp" })).toBe(
+      true,
+    );
+    expect(keefast.copied).toEqual([{ uuid: "0033", field: "totp", value: "123456" }]);
+
+    await press("open-palette", 1);
+    await fromPalette(1, { type: "open" });
+    expect(
+      await fromPalette(1, { type: "fill", uuid: "0011", found: false, part: "username" }),
+    ).toBe(true);
+    expect(mock.filledParts).toEqual([
+      { tabId: 1, origin: "https://shop.test", part: "username", value: "alice@example.com" },
+    ]);
+  });
+
+  it("switches the palette between Entries, a new password and Cards", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    keefast.cards = [{ uuid: "c0de", name: "Company Visa", values: { "cc-number": "4111" } }];
+    openSignIn(1);
+    await press("open-palette", 1);
+
+    expect(await fromPalette(1, { type: "open" })).toMatchObject({ mode: "entries" });
+    expect(await fromPalette(1, { type: "switch", mode: "generate" })).toMatchObject({
+      mode: "generate",
+      entries: [],
+    });
+    expect(await fromPalette(1, { type: "generate" })).toBe("G3nerated!");
+    expect(await fromPalette(1, { type: "copy-generated", password: "G3nerated!" })).toBe(true);
+    expect(await fromPalette(1, { type: "generate", length: 12, symbols: false })).toBe(
+      "G3neratedxxx",
+    );
+    expect(await fromPalette(1, { type: "copy-generated", password: "G3neratedxxx" })).toBe(true);
+    expect(await fromPalette(1, { type: "switch", mode: "payment" })).toMatchObject({
+      mode: "payment",
+    });
+    const back = await fromPalette<{ mode: string; entries: { uuid: string }[] }>(1, {
+      type: "switch",
+      mode: "entries",
+    });
+    expect(back.mode).toBe("entries");
+    expect(back.entries.map(({ uuid }) => uuid)).toEqual(["0011"]);
+
+    // Copying is opened from the context menu, for one field: the palette can't switch to it.
+    const url = paletteUrl(1)!;
+    const refused = await mock.sendRuntimeMessage<{ ok: boolean }>(
+      { type: "palette", token: new URL(url).hash.slice(1), request: { type: "switch", mode: "copy" } },
+      { id: "ext-id", tab: { id: 1 }, url },
+    );
+    expect(refused.ok).toBe(false);
+  });
+
+  it("opens the palette from its keyboard command even on a site with one Entry", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+
+    await press("open-palette", 1);
+
+    expect(paletteUrl(1)).toBeDefined();
+    expect(mock.filledTabs).toEqual([]);
+  });
+
+  it("fills the TOTP code, a new password and a Card from their keyboard commands", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [carol]);
+    openSignIn(1);
+
+    await press("fill-totp", 1);
+    expect(mock.filledParts).toEqual([
+      { tabId: 1, origin: "https://shop.test", part: "totp", value: "123456" },
+    ]);
+
+    await press("generate-password", 1);
+    expect(await fromPalette(1, { type: "open" })).toMatchObject({ mode: "generate" });
+
+    await press("fill-card", 1);
+    expect(await fromPalette(1, { type: "open" })).toMatchObject({ mode: "payment" });
+  });
+
+  it("shows the popup for a keyboard command while keefast isn't paired", async () => {
+    openSignIn(1);
+
+    await press("open-palette", 1);
+
+    expect(mock.popupOpened).toBe(1);
+    expect(paletteUrl(1)).toBeUndefined();
   });
 });
 
