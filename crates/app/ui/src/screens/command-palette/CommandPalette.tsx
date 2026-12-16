@@ -117,12 +117,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const pageDetail = useEntry(pageEntry?.vault, pageEntry?.id).data;
   const moveGroups = useGroups(page?.kind === "move" ? page.entry.vault : undefined).data;
 
-  /** Selects an Entry in the list (keeping the scope when it shows the Entry) and its detail. */
-  const goTo = (entry: EntrySummary) => {
-    const scope: Scope = view && scopeShows(view.scope, entry) ? view.scope : { kind: "vault", vault: entry.vault };
-    showView({ scope, entry: { vault: entry.vault, entry: entry.id } });
-    actions.showBrowser();
-  };
+  /** Selects an Entry in the list (keeping the scope when it shows the Entry) and its detail, then
+   * runs `then`, once the Entry editor lets the user leave unsaved changes. */
+  const goTo = (entry: EntrySummary, then?: () => void) =>
+    actions.leave(() => {
+      const scope: Scope = view && scopeShows(view.scope, entry) ? view.scope : { kind: "vault", vault: entry.vault };
+      showView({ scope, entry: { vault: entry.vault, entry: entry.id } });
+      actions.showBrowser();
+      then?.();
+    });
 
   const moveEntry = async (entry: EntrySummary, to: GroupId, name: string) => {
     try {
@@ -160,11 +163,11 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     }
     list.push(
       { kind: "action", value: `act:${id}:goto`, section, title: "Show in the Entry list", icon: ArrowRight, enabled: true, run: () => goTo(entry) },
-      { kind: "action", value: `act:${id}:edit`, section, title: "Edit Entry", icon: Pencil, shortcut: SHORTCUTS.edit.at(-1), enabled: true, run: () => (goTo(entry), actions.editEntry()) },
+      { kind: "action", value: `act:${id}:edit`, section, title: "Edit Entry", icon: Pencil, shortcut: SHORTCUTS.edit.at(-1), enabled: true, run: () => goTo(entry, actions.editEntry) },
       {
         kind: "action", value: `act:${id}:history`, section, title: "Show Entry history", icon: History, shortcut: SHORTCUTS.history[0], enabled: true,
         trail: detail && detail.historyCount > 0 && <span className="ctx">{detail.historyCount} versions</span>,
-        run: () => (goTo(entry), openHistory(actions)),
+        run: () => goTo(entry, () => openHistory(actions)),
       },
       moveAction(entry, section, page),
       { kind: "action", value: `act:${id}:delete`, section, title: "Delete Entry", icon: Trash2, enabled: true, danger: true, run: () => void deleteEntry(entry.vault, entry.id, actions) },

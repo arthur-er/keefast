@@ -16,8 +16,9 @@ import {
   stepTarget,
 } from "./logic";
 
-type Pending = Partial<Pick<WorkspaceSnapshot, "pendingLock" | "pendingPairing" | "pendingAccess" | "pendingLogin" | "pendingAgentPrompt" | "pendingAgentConsent">>;
+type Pending = Partial<Pick<WorkspaceSnapshot, "pendingQuit" | "pendingLock" | "pendingPairing" | "pendingAccess" | "pendingLogin" | "pendingAgentPrompt" | "pendingAgentConsent">>;
 const none: Pending = {
+  pendingQuit: null,
   pendingLock: null,
   pendingPairing: null,
   pendingAccess: null,
@@ -28,6 +29,7 @@ const none: Pending = {
 const snapshot = (pending: Pending) => ({ ...none, ...pending }) as unknown as WorkspaceSnapshot;
 
 const lock = { vault: 2, vaultName: "Work", canCancel: true };
+const quit = { vaults: [{ vault: 2, vaultName: "Work" }] };
 const pairing = { id: 7, vault: 0, vaultName: "Personal" };
 const access = {
   id: 8,
@@ -78,6 +80,11 @@ const consent = {
 };
 
 describe("frontRequest", () => {
+  it("asks about quitting with unsaved changes before anything else, a lock waiting included", () => {
+    expect(frontRequest(snapshot({ pendingQuit: quit, pendingLock: lock, pendingAgentPrompt: agent, pendingPairing: pairing }))?.kind).toBe("quit");
+    expect(requestKey(frontRequest(snapshot({ pendingQuit: quit }))!)).toBe("quit");
+  });
+
   it("asks an MCP client's OAuth consent after an Agent host's prompt and before browser requests", () => {
     expect(frontRequest(snapshot({ pendingAgentPrompt: agent, pendingAgentConsent: consent }))?.kind).toBe("agent");
     expect(frontRequest(snapshot({ pendingPairing: pairing, pendingAgentConsent: consent }))?.kind).toBe("agentConsent");
