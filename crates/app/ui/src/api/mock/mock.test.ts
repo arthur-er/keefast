@@ -153,8 +153,21 @@ describe("mock backend", () => {
     expect(login.suggested).toMatchObject({ kind: "update", entry: "w5" });
     expect(login.options[0]!.label).toBe("Update an existing Entry");
     expect(login.options.some((option) => option.target?.kind === "newEntry")).toBe(true);
-    await api.saveLogin(login.id, login.suggested);
+    await api.saveLogin(login.id, login.suggested, { title: null, username: null });
     expect((await api.getWorkspace()).pendingLogin).toBeNull();
+  });
+
+  it("saves a captured login as a new Entry with the title and username the user gave it", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    mock.simulate("login");
+    const login = (await api.getWorkspace()).pendingLogin!;
+    const target = login.options.find((option) => option.target?.kind === "newEntry")!.target!;
+
+    await api.saveLogin(login.id, target, { title: "My shop", username: "carol@shop.test" });
+
+    const entries = await api.listEntries({ scope: { kind: "allVaults" }, search: "My shop", sort: "title" });
+    expect(entries).toContainEqual(expect.objectContaining({ title: "My shop", username: "carol@shop.test" }));
   });
 
   it("asks for the Entries of the site", async () => {

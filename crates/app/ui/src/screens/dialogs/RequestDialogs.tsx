@@ -715,10 +715,13 @@ function AskedEntryRow({ entry }: { entry: AskedEntry }) {
 }
 
 /** Where a captured login goes: an Entry to update, or a Group for a new Entry, the suggested
- * place chosen (the Browser group, or the Entry the extension picked). ↑ ↓ choose, Enter saves,
- * Escape cancels. */
+ * place chosen (the Browser group, or the Entry the extension picked), and its username, and a
+ * new Entry's title, which the user may change first. ↑ ↓ choose, Enter saves, Escape cancels.
+ * The captured password is never shown. */
 function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingLogin"]> }) {
   const [chosen, setChosen] = useState<LoginTarget>(login.suggested);
+  const [title, setTitle] = useState(login.site);
+  const [username, setUsername] = useState(login.username);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -729,7 +732,11 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
     if (busy) return;
     setBusy(true);
     try {
-      await api.saveLogin(login.id, chosen);
+      await api.saveLogin(login.id, chosen, {
+        // An Entry updated keeps its own title.
+        title: chosen.kind === "newEntry" ? title : null,
+        username,
+      });
       toast(
         <>
           Saved the login for <b>{login.site}</b>
@@ -743,7 +750,9 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
   };
   const cancel = () => void api.cancelLogin(login.id).catch(fail);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    // In a text field, the arrows move the caret.
+    const typing = event.target instanceof HTMLInputElement;
+    if (!typing && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       setChosen(stepTarget(login.options, chosen, event.key === "ArrowDown" ? 1 : -1));
       setError(null);
@@ -759,9 +768,15 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
       lead={<RequestKicker pairings={login.pairings} what="Captured sign-in" asked={login.asked} />}
       title="Save this sign-in?"
       description={
-        <>
-          You signed in to <b>{login.site}</b> as <b>“{login.username}”</b>. Choose where keefast saves it.
-        </>
+        login.username ? (
+          <>
+            You signed in to <b>{login.site}</b> as <b>“{login.username}”</b>. Choose where keefast saves it.
+          </>
+        ) : (
+          <>
+            You signed in to <b>{login.site}</b>. Choose where keefast saves it.
+          </>
+        )
       }
       onEscape={cancel}
       onKeyDown={onKeyDown}
@@ -785,6 +800,39 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
         </>
       }
     >
+      {chosen.kind === "newEntry" && (
+        <div className="field">
+          <label htmlFor="login-title">Title</label>
+          <div className="input">
+            <input
+              id="login-title"
+              autoComplete="off"
+              spellCheck={false}
+              value={title}
+              placeholder={login.site}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setError(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
+      <div className="field">
+        <label htmlFor="login-username">Username</label>
+        <div className="input">
+          <input
+            id="login-username"
+            autoComplete="off"
+            spellCheck={false}
+            value={username}
+            onChange={(event) => {
+              setUsername(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      </div>
       <div ref={list} role="radiogroup" aria-label="Where to save the sign-in" className={cn("tl", login.options.length > 9 && "scroll")}>
         {login.options.map((option, index) =>
           option.target ? (

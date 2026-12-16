@@ -45,6 +45,7 @@ import type {
   Location,
   LocationView,
   LoginOption,
+  LoginEdits,
   LoginTarget,
   MasterKeyParts,
   Scope,
@@ -1811,15 +1812,19 @@ export function createMockBackend(): Backend & {
       changed();
       return null;
     }),
-    saveLogin: command((id, target: LoginTarget) => {
+    saveLogin: command((id, target: LoginTarget, edits: LoginEdits) => {
       const pending = state.pendingLogin;
       if (!pending || pending.id !== id) throw notFound();
       const v = vault(target.vault);
+      // As the backend: the username the user gave it, and a new Entry's title, or the site's.
+      const username = edits.username ?? pending.username;
+      const title = edits.title?.trim() || pending.site;
       if (target.kind === "update") {
         const e = v.entries.find((x) => x.id === target.entry);
         if (!e) throw notFound();
         keepHistory(e);
-        Object.assign(e, { username: pending.username, password: pending.password });
+        // A login without a username keeps the Entry's.
+        Object.assign(e, { username: username || e.username, password: pending.password });
       } else {
         let groupId = target.group;
         if (groupId === null) {
@@ -1831,7 +1836,7 @@ export function createMockBackend(): Backend & {
         }
         if (inBin(v, groupId)) throw new MockError("invalid", "Entries from the browser can't be saved in the Recycle Bin.");
         v.entries.push({
-          id: `n${state.nextId++}`, title: pending.site, brand: "", username: pending.username, password: pending.password,
+          id: `n${state.nextId++}`, title, brand: "", username, password: pending.password,
           url: `https://${pending.site}`, notes: "", tags: [], color: null, icon: { kind: "standard", number: 1 }, totp: null,
           attachments: [], fields: [], expires: null, created: now(), modified: now(), group: groupId, history: [], access: [],
         });
