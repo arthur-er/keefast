@@ -615,6 +615,7 @@ fn agent_refusal(error: &AgentError) -> Response {
         AgentError::NotAllowed { .. } => (StatusCode::FORBIDDEN, "not_allowed"),
         AgentError::Denied { .. } => (StatusCode::FORBIDDEN, "denied"),
         AgentError::Unanswered { .. } => (StatusCode::FORBIDDEN, "unanswered"),
+        AgentError::NoLongerAllowed { .. } => (StatusCode::FORBIDDEN, "no_longer_allowed"),
         AgentError::NoCreateRight => (StatusCode::FORBIDDEN, "no_create_right"),
         AgentError::NotOwnEntry(_) => (StatusCode::FORBIDDEN, "not_own_entry"),
         AgentError::EntryExists(_) => (StatusCode::CONFLICT, "entry_exists"),

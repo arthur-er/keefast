@@ -217,6 +217,12 @@ fn not_allowed(error: AgentError) -> bool {
     matches!(error, AgentError::NotAllowed { .. })
 }
 
+/// Whether `error` refuses a use because what let it use `reference` unasked changed while
+/// the Approver was asked about another Entry.
+fn no_longer_allowed(error: &AgentError, reference: &str) -> bool {
+    matches!(error, AgentError::NoLongerAllowed { reference: named, .. } if named == reference)
+}
+
 fn by_standing_approval(title: &str) -> (String, AuditOutcome, Option<DecidingRule>) {
     (
         title.to_owned(),
@@ -401,6 +407,119 @@ fn a_run_naming_secrets_from_several_groups_proceeds_unasked_only_if_each_is_all
 }
 
 #[test]
+fn an_approval_that_ends_while_another_entry_is_asked_about_hands_out_nothing() {
+    let fixture = Fixture::new();
+    let ends_at = Timestamp::from_unix_seconds(START as i64 + 60);
+    fixture.approve(fixture.dev, Some(ends_at), false);
+    let clock = fixture.clock.clone();
+    fixture
+        .approver
+        .while_asked(move || clock.advance(Duration::from_secs(120)));
+    fixture.approver.answer(Approval::Allow { remember: false });
+
+    let refused = fixture.run("gh", &[GITHUB, BANK]).unwrap_err();
+    fixture.approver.answer(Approval::Allow { remember: false });
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let retried = fixture.run("gh", &[GITHUB, BANK]).unwrap();
+
+    assert!(no_longer_allowed(&refused, GITHUB), "{refused:?}");
+    // The retry asks about the Entry the ended approval covered, as any use of it now does.
+    assert_eq!(fixture.asked_about(), ["bank", "GitHub", "bank"]);
+    assert_eq!(retried, ["GitHub-value", "bank-value"]);
+    assert_eq!(
+        fixture.decided()[..2],
+        [
+            (
+                "bank".to_owned(),
+                AuditOutcome::Allowed,
+                Some(DecidingRule::Prompt)
+            ),
+            ("GitHub".to_owned(), AuditOutcome::Denied, None),
+        ]
+    );
+}
+
+#[test]
+fn an_approval_removed_while_another_entry_is_asked_about_hands_out_nothing() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    let (shared, vault, pairing, dev) = (
+        fixture.shared.clone(),
+        fixture.vault,
+        fixture.pairing(),
+        fixture.dev,
+    );
+    fixture.approver.while_asked(move || {
+        shared
+            .workspace()
+            .remove_standing_approval(vault, &pairing, dev)
+            .unwrap();
+    });
+    fixture.approver.answer(Approval::Allow { remember: false });
+
+    let refused = fixture.run("gh", &[BANK, GITHUB]).unwrap_err();
+
+    assert!(no_longer_allowed(&refused, GITHUB), "{refused:?}");
+    assert_eq!(fixture.asked_about(), ["bank"]);
+}
+
+#[test]
+fn a_deny_remembered_while_another_entry_is_asked_about_refuses_the_use() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    let (shared, vault, pairing, github) = (
+        fixture.shared.clone(),
+        fixture.vault,
+        fixture.pairing(),
+        fixture.github,
+    );
+    fixture.approver.while_asked(move || {
+        shared
+            .workspace()
+            .remember_agent_decision(
+                vault,
+                github,
+                &pairing,
+                &AgentUse::Program("gh".to_owned()),
+                AgentDecision::Deny,
+            )
+            .unwrap();
+    });
+    fixture.approver.answer(Approval::Allow { remember: false });
+
+    let refused = fixture.run("gh", &[GITHUB, BANK]).unwrap_err();
+
+    assert!(matches!(refused, AgentError::Denied { .. }), "{refused:?}");
+    assert_eq!(
+        fixture.decided()[1..],
+        [(
+            "GitHub".to_owned(),
+            AuditOutcome::Denied,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
+}
+
+#[test]
+fn a_use_refused_at_a_prompt_logs_no_allow_for_the_entries_it_would_have_used_unasked() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    fixture.approver.answer(Approval::Deny { remember: false });
+
+    let refused = fixture.run("gh", &[GITHUB, BANK]).unwrap_err();
+
+    assert!(matches!(refused, AgentError::Denied { .. }), "{refused:?}");
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "bank".to_owned(),
+            AuditOutcome::Denied,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+}
+
+#[test]
 fn reveal_secret_still_asks_every_time_whatever_the_standing_approval() {
     let fixture = Fixture::new();
     fixture.approve(fixture.root, None, true);
@@ -510,6 +629,73 @@ fn http_request_to_an_allowed_host_proceeds_unasked_under_a_standing_approval() 
     assert_eq!(fixture.network.sent().len(), 1);
     assert!(fixture.asked_about().is_empty());
     assert_eq!(fixture.decided(), [by_standing_approval("GitHub")]);
+}
+
+/// An `http_request` to `url` sending the values `references` name, one header each.
+fn http(url: &str, references: &[&str]) -> AgentRequest {
+    AgentRequest::Http(HttpRequest {
+        method: "GET".to_owned(),
+        url: url.to_owned(),
+        headers: references
+            .iter()
+            .enumerate()
+            .map(|(at, reference)| {
+                (
+                    format!("X-Secret-{at}"),
+                    format!("{{{{secret:{reference}}}}}"),
+                )
+            })
+            .collect(),
+        ..HttpRequest::default()
+    })
+}
+
+#[test]
+fn http_request_under_a_standing_approval_to_a_host_the_entry_doesnt_allow_is_refused() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.root, None, true);
+    fixture.network.resolves("evil.example", &["203.0.113.9"]);
+
+    let refused = fixture
+        .session
+        .handle(&*fixture.shared, http("https://evil.example/", &[GITHUB]))
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, AgentError::HostNotAllowed { .. }),
+        "{refused:?}"
+    );
+    assert!(fixture.network.sent().is_empty());
+    assert!(fixture.asked_about().is_empty());
+}
+
+#[test]
+fn an_http_request_whose_approval_ends_while_another_entry_is_asked_about_sends_nothing() {
+    let fixture = Fixture::new();
+    let bank = fixture.entry("bank");
+    fixture
+        .workspace()
+        .set_agent_allowed_hosts(fixture.vault, bank, &["api.github.com".to_owned()])
+        .unwrap();
+    let ends_at = Timestamp::from_unix_seconds(START as i64 + 60);
+    fixture.approve(fixture.dev, Some(ends_at), false);
+    let clock = fixture.clock.clone();
+    fixture
+        .approver
+        .while_asked(move || clock.advance(Duration::from_secs(120)));
+    fixture.approver.answer(Approval::Allow { remember: false });
+
+    let refused = fixture
+        .session
+        .handle(
+            &*fixture.shared,
+            http("https://api.github.com/user", &[GITHUB, BANK]),
+        )
+        .unwrap_err();
+
+    assert!(no_longer_allowed(&refused, GITHUB), "{refused:?}");
+    assert_eq!(fixture.asked_about(), ["bank"]);
+    assert!(fixture.network.sent().is_empty());
 }
 
 #[test]
