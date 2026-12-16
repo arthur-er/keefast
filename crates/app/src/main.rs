@@ -12,6 +12,7 @@ mod clipboard;
 mod clipboard_timer;
 mod commands;
 mod core;
+mod drops;
 mod dto;
 mod error;
 mod events;
