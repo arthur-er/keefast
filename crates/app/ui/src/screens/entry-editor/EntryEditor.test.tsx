@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-// The whole app over the mock backend: the Entry editor's unsaved changes against every way out.
+// The whole app over the mock backend: the Entry editor's unsaved changes against every way out,
+// and its password generator's keys.
 // Each test loads the app afresh, so it starts from the mock's fake Vaults with GitHub selected.
 
 beforeAll(() => {
@@ -106,4 +107,29 @@ describe("leaving the Entry editor", () => {
     await waitFor(() => expect(asked()).toBeNull());
     expect(stillEditing()).toBe(true);
   });
+});
+
+describe("the password generator", () => {
+  it("takes R and Enter at once after Ctrl G from the password field", async () => {
+    await editing();
+    const field = screen.getByLabelText<HTMLInputElement>("Password");
+    field.focus();
+
+    fireEvent.keyDown(field, { key: "g", ctrlKey: true });
+    const popover = await screen.findByRole("dialog", { name: "Generate a password" });
+    expect(popover.contains(document.activeElement)).toBe(true);
+    const preview = () => popover.querySelector(".pv")?.textContent ?? "";
+    await waitFor(() => expect(preview()).not.toBe(""));
+
+    const first = preview();
+    fireEvent.keyDown(document.activeElement!, { key: "r" });
+    await waitFor(() => expect(preview()).not.toBe(first));
+    // R generated another password rather than typing into the field.
+    expect(field.value).not.toContain("r");
+
+    const generated = preview();
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Generate a password" })).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe(generated);
+  }, 15_000);
 });
