@@ -459,9 +459,10 @@ mod tests {
             new_vault_location(Provider::Dropbox, "/Vaults/Work.kdbx"),
             VaultLocation::Dropbox("/Vaults/Work.kdbx".into())
         );
+        // A local path is made absolute as the platform does it: Windows puts a drive before it.
         assert_eq!(
-            new_vault_location(Provider::Local, "/tmp/Work.kdbx"),
-            VaultLocation::Local("/tmp/Work.kdbx".into())
+            new_vault_location(Provider::Local, " /tmp/Work.kdbx "),
+            VaultLocation::Local(absolute("/tmp/Work.kdbx"))
         );
     }
 }
