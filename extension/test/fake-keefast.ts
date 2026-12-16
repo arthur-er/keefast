@@ -63,9 +63,13 @@ export class FakeKeefast {
   filledForms: { uuid: string; url: string; frameUrl: string }[] = [];
   /** The fields keefast copied to the clipboard itself, for the context menu. */
   copied: { uuid: string; field: CopyableField; value: string }[] = [];
+  /** How many times keefast came to the front for the extension (`keefast-focus-app`). */
+  focused = 0;
   connections = 0;
   received: Message[] = [];
   private held: (() => void)[] = [];
+  /** The connections still open, to tell them keefast's news or end them. */
+  private open = new Set<{ broadcast(action: string): void; close(): void }>();
 
   connect = (): NativePort => {
     this.connections += 1;
@@ -79,6 +83,7 @@ export class FakeKeefast {
     const disconnectListeners: (() => void)[] = [];
     let open = true;
     const close = () => {
+      this.open.delete(connection);
       if (open) {
         open = false;
         disconnectListeners.forEach((listener) => listener());
@@ -87,6 +92,12 @@ export class FakeKeefast {
     const reply = (message: object) => {
       queueMicrotask(() => open && messageListeners.forEach((listener) => listener(message)));
     };
+    const connection = {
+      // keefast's news answers no request: no requestID, and nothing encrypted.
+      broadcast: (action: string) => reply({ action }),
+      close: () => close(),
+    };
+    this.open.add(connection);
     const encrypted = (request: Message, fields: Message) => {
       const nonce = incrementNonce(decodeBase64(request.nonce as string));
       if (this.wrongNonce) nonce[0] = (nonce[0]! + 7) % 256;
@@ -138,6 +149,12 @@ export class FakeKeefast {
       );
       const message = JSON.parse(new TextDecoder().decode(opened!)) as Message;
       this.received.push(message);
+      if (message.action === "keefast-focus-app") {
+        // Answered while every Vault is locked: it is how the user gets to unlock keefast.
+        this.focused += 1;
+        reply(encrypted(request, {}));
+        return;
+      }
       if (this.locked) {
         reply(error(request, 1));
         return;
@@ -357,6 +374,16 @@ export class FakeKeefast {
           reply(encrypted(request, { copied: value !== "" }));
           return;
         }
+        case "lock-database": {
+          // Only from an extension that proved a Pairing on this connection.
+          if (proven.size === 0) {
+            reply(error(request, 8));
+            return;
+          }
+          reply(encrypted(request, {}));
+          queueMicrotask(() => this.lock());
+          return;
+        }
         case "generate-password":
           reply(
             this.generated === undefined
@@ -375,6 +402,7 @@ export class FakeKeefast {
       onDisconnect: (listener) => disconnectListeners.push(listener),
       disconnect: () => {
         open = false;
+        this.open.delete(connection);
       },
     };
   };
@@ -392,6 +420,28 @@ export class FakeKeefast {
   /** The Vault keefast shows. */
   private shown(): FakeVault {
     return this.vaults()[this.shownVault]!;
+  }
+
+  /** Locks every Vault, and tells every extension connected, as keefast does. */
+  lock(): void {
+    this.locked = true;
+    this.announce("database-locked");
+  }
+
+  /** Unlocks the Vaults, and tells every extension connected. */
+  unlock(): void {
+    this.locked = false;
+    this.announce("database-unlocked");
+  }
+
+  /** Sends every extension connected a message that answers no request. */
+  announce(action: string): void {
+    this.open.forEach((connection) => connection.broadcast(action));
+  }
+
+  /** Ends every connection, as the native host going away does. */
+  disconnectAll(): void {
+    [...this.open].forEach((connection) => connection.close());
   }
 
   /** Answers the held `get-logins` requests. */

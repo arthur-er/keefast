@@ -99,6 +99,7 @@ describe("FieldIcons", () => {
   let handlers: FieldHandlers & {
     click: ReturnType<typeof vi.fn<FieldHandlers["click"]>>;
     connect: ReturnType<typeof vi.fn<FieldHandlers["connect"]>>;
+    openApp: ReturnType<typeof vi.fn<FieldHandlers["openApp"]>>;
   };
 
   const shadow = () => document.querySelector("keefast-fields")?.shadowRoot ?? undefined;
@@ -115,6 +116,7 @@ describe("FieldIcons", () => {
     handlers = {
       click: vi.fn<FieldHandlers["click"]>(async () => ({ kind: "filled" }) as FieldClickAnswer),
       connect: vi.fn<FieldHandlers["connect"]>(async () => ({ ok: true }) as const),
+      openApp: vi.fn<FieldHandlers["openApp"]>(async () => ({ ok: true }) as const),
     };
     // jsdom can't make trusted events: the user's clicks are marked instead.
     icons = new FieldIcons(document, handlers, {
@@ -200,7 +202,15 @@ describe("FieldIcons", () => {
     expect(handlers.click).not.toHaveBeenCalled();
   });
 
-  it("says what to do when keefast is locked", async () => {
+  /** The tooltip's button labelled `label`. */
+  const tooltipButton = (label: string) =>
+    Array.from(tooltip()?.querySelectorAll("button") ?? []).find(
+      (button) => button.textContent === label,
+    );
+  const userClick = (element: HTMLElement) =>
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: USER }));
+
+  it("says what to do when keefast is locked, offering to open it and to try again", async () => {
     handlers.click.mockResolvedValue({ kind: "unavailable", status: "locked" });
     page(signIn);
     icons.start();
@@ -208,7 +218,91 @@ describe("FieldIcons", () => {
     await click(buttons()[0]!);
 
     expect(tooltip()?.textContent).toContain("keefast is locked.");
-    expect(tooltip()?.querySelector("button")).toBeNull();
+    expect(Array.from(tooltip()!.querySelectorAll("button"), (b) => b.textContent)).toEqual([
+      "Open keefast",
+      "Try again",
+    ]);
+    expect(handlers.openApp).not.toHaveBeenCalled();
+  });
+
+  it("brings keefast to the front only when the user clicks Open keefast", async () => {
+    handlers.click.mockResolvedValue({ kind: "unavailable", status: "locked" });
+    page(signIn);
+    icons.start();
+    await click(buttons()[0]!);
+
+    tooltipButton("Open keefast")!.click();
+    expect(handlers.openApp).not.toHaveBeenCalled();
+
+    userClick(tooltipButton("Open keefast")!);
+    await vi.waitFor(() => expect(handlers.openApp).toHaveBeenCalledOnce());
+    // Still locked until the user unlocks keefast: the tooltip stays.
+    expect(tooltip()?.textContent).toContain("keefast is locked.");
+  });
+
+  it("says why when keefast can't be brought to the front", async () => {
+    handlers.click.mockResolvedValue({ kind: "unavailable", status: "locked" });
+    handlers.openApp.mockResolvedValue({ ok: false, reason: "not-running" });
+    page(signIn);
+    icons.start();
+    await click(buttons()[0]!);
+
+    userClick(tooltipButton("Open keefast")!);
+
+    await vi.waitFor(() => expect(tooltip()?.textContent).toContain("keefast isn't running."));
+    expect(tooltipButton("Open keefast")).toBeUndefined();
+  });
+
+  it("tries again when the user clicks Try again, while locked or not running", async () => {
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "not-running" });
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "locked" });
+    handlers.click.mockResolvedValueOnce({ kind: "filled" });
+    page(signIn);
+    icons.start();
+    await click(buttons()[0]!, { shiftKey: true });
+    expect(tooltipButton("Open keefast")).toBeUndefined();
+
+    tooltipButton("Try again")!.click();
+    expect(handlers.click).toHaveBeenCalledTimes(1);
+
+    userClick(tooltipButton("Try again")!);
+    await vi.waitFor(() => expect(tooltip()?.textContent).toContain("keefast is locked."));
+    userClick(tooltipButton("Try again")!);
+
+    await vi.waitFor(() => expect(handlers.click).toHaveBeenCalledTimes(3));
+    expect(handlers.click).toHaveBeenNthCalledWith(3, "login", true);
+    expect(tooltip()).toBeUndefined();
+  });
+
+  it("carries on by itself once keefast unlocks, while the tooltip says it is locked", async () => {
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "locked" });
+    handlers.click.mockResolvedValueOnce({ kind: "palette" });
+    page(`<input id="code" type="text" autocomplete="one-time-code">`);
+    icons.start();
+    await click(buttons()[0]!, { altKey: true });
+
+    icons.retryLocked();
+
+    await vi.waitFor(() => expect(handlers.click).toHaveBeenCalledTimes(2));
+    expect(handlers.click).toHaveBeenNthCalledWith(2, "totp", true);
+    expect(tooltip()).toBeUndefined();
+  });
+
+  it("doesn't carry on once the user closed the tooltip, nor for another reason", async () => {
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "locked" });
+    handlers.click.mockResolvedValueOnce({ kind: "unavailable", status: "unpaired" });
+    page(signIn);
+    icons.start();
+    await click(buttons()[0]!);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+
+    icons.retryLocked();
+    expect(handlers.click).toHaveBeenCalledTimes(1);
+
+    await click(buttons()[0]!);
+    expect(tooltip()?.textContent).toContain("Pair this browser");
+    icons.retryLocked();
+    expect(handlers.click).toHaveBeenCalledTimes(2);
   });
 
   it("offers to pair when the browser isn't paired, then carries on", async () => {

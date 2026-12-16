@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { KeefastClient, KeefastError, type NativePort, type Pairing } from "../src/keefast";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  KeefastClient,
+  KeefastError,
+  type KeefastEvent,
+  type NativePort,
+  type Pairing,
+} from "../src/keefast";
 import { FakeKeefast } from "./fake-keefast";
 
 class MemoryStore {
@@ -501,5 +507,154 @@ describe("copyField", () => {
     expect(await client.totp("0033")).toBe("123456");
     expect(await client.copyField("0033", "password", "https://other.test/login")).toBe(true);
     expect(keefast.copied).toEqual([{ uuid: "0033", field: "password", value: "pa55" }]);
+  });
+});
+
+describe("keefast's news", () => {
+  let events: KeefastEvent[];
+
+  beforeEach(() => {
+    events = [];
+    client.onEvent((event) => events.push(event));
+  });
+
+  /** The events other than the status requests found. */
+  const news = () => events.filter(({ type }) => type !== "status");
+
+  it("tells its listeners when keefast says a Vault locked or unlocked", async () => {
+    await client.status();
+
+    keefast.lock();
+    await vi.waitFor(() => expect(news()).toEqual([{ type: "locked" }]));
+
+    keefast.unlock();
+    await vi.waitFor(() => expect(news()).toEqual([{ type: "locked" }, { type: "unlocked" }]));
+  });
+
+  it("hears nothing until connected: the news reaches only extensions connected", async () => {
+    keefast.lock();
+    await Promise.resolve();
+
+    expect(events).toEqual([]);
+    expect(keefast.connections).toBe(0);
+  });
+
+  it("answers no request with keefast's news", async () => {
+    await client.pair();
+    keefast.entries.set("example.com", [alice]);
+    keefast.holdLogins = true;
+    const entries = client.entries("https://example.com/");
+    await vi.waitFor(() =>
+      expect(keefast.received.some(({ action }) => action === "get-logins")).toBe(true),
+    );
+
+    keefast.announce("database-unlocked");
+    await vi.waitFor(() => expect(news()).toEqual([{ type: "unlocked" }]));
+    keefast.release();
+
+    expect((await entries).map(({ uuid }) => uuid)).toEqual(["0011"]);
+  });
+
+  it("ignores other messages that answer no request", async () => {
+    await client.status();
+
+    keefast.announce("toString");
+    keefast.announce("__proto__");
+    keefast.announce("database-locked");
+
+    await vi.waitFor(() => expect(news()).toEqual([{ type: "locked" }]));
+  });
+
+  it("tells its listeners when the connection to keefast ends, failing what was waiting", async () => {
+    await client.pair();
+    keefast.entries.set("example.com", [alice]);
+    keefast.holdLogins = true;
+    const entries = client.entries("https://example.com/");
+    await vi.waitFor(() =>
+      expect(keefast.received.some(({ action }) => action === "get-logins")).toBe(true),
+    );
+
+    keefast.disconnectAll();
+
+    await expect(entries).rejects.toMatchObject({ reason: "not-running" });
+    expect(news()).toEqual([{ type: "disconnected" }]);
+  });
+
+  it("tells its listeners the status each status request found, and a Pairing made", async () => {
+    expect(await client.status()).toBe("unpaired");
+    await client.pair();
+    expect((await client.pairingStatus()).status).toBe("paired");
+    keefast.locked = true;
+    await client.status();
+
+    expect(events.filter(({ type }) => type === "status")).toEqual([
+      { type: "status", status: "unpaired" },
+      { type: "status", status: "paired" },
+      { type: "status", status: "paired" },
+      { type: "status", status: "locked" },
+    ]);
+  });
+
+  it("stops telling a listener once it stops listening", async () => {
+    const heard: KeefastEvent[] = [];
+    const stop = client.onEvent((event) => heard.push(event));
+    stop();
+
+    await client.status();
+    keefast.lock();
+    await vi.waitFor(() => expect(news()).toEqual([{ type: "locked" }]));
+
+    expect(heard).toEqual([]);
+  });
+});
+
+describe("lockVaults", () => {
+  it("has keefast lock its Vaults once the extension proved its Pairing", async () => {
+    const events: KeefastEvent[] = [];
+    client.onEvent((event) => events.push(event));
+    await client.pair();
+
+    await client.lockVaults();
+
+    const asked = keefast.received.map(({ action }) => action);
+    expect(asked.indexOf("test-associate")).toBeLessThan(asked.indexOf("lock-database"));
+    await vi.waitFor(() => expect(events).toContainEqual({ type: "locked" }));
+    expect(keefast.locked).toBe(true);
+    expect(await client.status()).toBe("locked");
+  });
+
+  it("asks nothing of keefast while the extension isn't paired", async () => {
+    await expect(client.lockVaults()).rejects.toMatchObject({ reason: "failed" });
+
+    expect(keefast.received.map(({ action }) => action)).not.toContain("lock-database");
+    expect(keefast.locked).toBe(false);
+  });
+
+  it("fails as locked when keefast is locked already", async () => {
+    await client.pair();
+    keefast.locked = true;
+
+    await expect(client.lockVaults()).rejects.toMatchObject({ reason: "locked" });
+  });
+});
+
+describe("focusApp", () => {
+  it("brings keefast to the front while it is locked, without a Pairing", async () => {
+    keefast.locked = true;
+
+    await client.focusApp();
+
+    expect(keefast.focused).toBe(1);
+    expect(keefast.received.map(({ action }) => action)).toEqual([
+      "change-public-keys",
+      "keefast-focus-app",
+    ]);
+  });
+
+  it("fails as not running when keefast isn't, and starts nothing", async () => {
+    keefast.running = false;
+
+    await expect(client.focusApp()).rejects.toMatchObject({ reason: "not-running" });
+    expect(keefast.focused).toBe(0);
   });
 });
