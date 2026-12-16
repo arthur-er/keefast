@@ -43,6 +43,18 @@ describe("a sign-in", () => {
     expect(submittedLogin(form())?.username).toBe("alice@example.com");
   });
 
+  it("recognises username webauthn and section-prefixed autocomplete tokens", () => {
+    page(
+      `<form id="form">
+        <input id="user" type="text" autocomplete="section-login username webauthn">
+        <input id="code" type="text"><input id="pass" type="password" autocomplete="section-login current-password">
+      </form>`,
+      { user: "alice", code: "1234", pass: "s3cret" },
+    );
+
+    expect(submittedLogin(form())).toEqual({ username: "alice", password: "s3cret" });
+  });
+
   it("takes the text field just before the password", () => {
     page(
       `<form id="form">
@@ -184,6 +196,18 @@ describe("a password change", () => {
       `<form id="form">
         <input id="new" type="password" autocomplete="new-password">
         <input id="current" type="password" autocomplete="current-password">
+      </form>`,
+      { new: "fresh-one", current: "old-one" },
+    );
+
+    expect(submittedLogin(form())).toMatchObject({ password: "fresh-one", current: "old-one" });
+  });
+
+  it("recognises section-prefixed password change autocomplete tokens", () => {
+    page(
+      `<form id="form">
+        <input id="new" type="password" autocomplete="section-change new-password">
+        <input id="current" type="password" autocomplete="section-change current-password">
       </form>`,
       { new: "fresh-one", current: "old-one" },
     );

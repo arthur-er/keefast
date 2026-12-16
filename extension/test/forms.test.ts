@@ -65,6 +65,25 @@ describe("findLoginFields", () => {
     expect(findLoginFields(document)?.username).toBe(byId("user"));
   });
 
+  it("recognises autocomplete tokens with webauthn and section prefixes", () => {
+    page(`
+      <form>
+        <input id="user" type="text" name="f1" autocomplete="username webauthn">
+        <input id="other" type="text">
+        <input id="new" type="password" autocomplete="section-signup new-password">
+        <input id="current" type="password" autocomplete="section-login current-password">
+      </form>`);
+
+    const fields = findLoginFields(document);
+
+    expect(fields?.username).toBe(byId("user"));
+    expect(fields?.password).toBe(byId("current"));
+
+    page(`<form><input id="passkey" type="text" name="f1" autocomplete="section-signin username webauthn"></form>`);
+
+    expect(findLoginFields(document)?.username).toBe(byId("passkey"));
+  });
+
   it("finds fields outside any form", () => {
     page(`<div><input id="user" type="text"><input id="pass" type="password"></div>`);
 
@@ -251,6 +270,12 @@ describe("findTotpFields", () => {
     expect(findTotpFields(document)).toEqual([byId("code")]);
   });
 
+  it("finds a 2FA field with a section-prefixed one-time-code autocomplete token", () => {
+    page(`<form><input id="code" type="text" autocomplete="section-2fa one-time-code"></form>`);
+
+    expect(findTotpFields(document)).toEqual([byId("code")]);
+  });
+
   it.each([
     `<input id="code" type="text" name="totp">`,
     `<input id="code" type="tel" name="otp_code">`,
@@ -359,6 +384,21 @@ describe("findNewPasswordFields", () => {
       </form>`);
 
     expect(findNewPasswordFields(document)).toEqual([byId("new"), byId("again")]);
+  });
+
+  it("finds new password fields with section-prefixed autocomplete tokens", () => {
+    page(`
+      <form>
+        <input id="current" type="password" autocomplete="section-change current-password">
+        <input id="new" type="password" autocomplete="section-change new-password">
+        <input id="again" type="password" autocomplete="section-change new-password">
+      </form>`);
+
+    expect(findNewPasswordFields(document)).toEqual([byId("new"), byId("again")]);
+
+    page(`<form><input id="lone" type="password" autocomplete="section-signup new-password"></form>`);
+
+    expect(findNewPasswordFields(document)).toEqual([byId("lone")]);
   });
 
   it("finds a sign-up's password and its confirmation, unmarked", () => {

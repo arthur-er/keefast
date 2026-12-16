@@ -1,6 +1,6 @@
 // Reading the login a user submits in a page, to offer keefast to save it. This runs only in
 // pages the user has already asked the extension to fill.
-import { TEXT_TYPES, autocomplete, precedes, shown } from "./forms";
+import { TEXT_TYPES, hasAutocomplete, precedes, shown } from "./forms";
 
 /** What a scripted button that submits a login says. */
 const SUBMIT_LABEL =
@@ -51,19 +51,18 @@ export function submittedLogin(scope: HTMLFormElement | Document): SubmittedLogi
 function roles(
   passwords: HTMLInputElement[],
 ): { password: string; current?: string } | undefined {
-  const marked = passwords.some((input) => {
-    const mark = autocomplete(input);
-    return mark === "current-password" || mark === "new-password";
-  });
+  const marked = passwords.some(
+    (input) => hasAutocomplete(input, "current-password") || hasAutocomplete(input, "new-password"),
+  );
   let current: HTMLInputElement | undefined;
   let fresh: HTMLInputElement[];
   if (marked) {
     // Unmarked fields go by their place: before every new password, one is the current.
-    const news = passwords.filter((input) => autocomplete(input) === "new-password");
+    const news = passwords.filter((input) => hasAutocomplete(input, "new-password"));
     current = passwords.find(
       (input) =>
-        autocomplete(input) === "current-password" ||
-        (autocomplete(input) !== "new-password" && news.every((news) => precedes(input, news))),
+        hasAutocomplete(input, "current-password") ||
+        (!hasAutocomplete(input, "new-password") && news.every((news) => precedes(input, news))),
     );
     fresh = passwords.filter((input) => input !== current);
   } else if (passwords.length === 1) {
@@ -87,7 +86,7 @@ function roles(
  * password change forms, or else the last text field the user could see before the password.
  */
 function usernameBefore(textInputs: HTMLInputElement[], password: HTMLInputElement): string {
-  const marked = textInputs.find((input) => autocomplete(input) === "username");
+  const marked = textInputs.find((input) => hasAutocomplete(input, "username"));
   const before = textInputs.filter((input) => shown(input) && precedes(input, password));
   return (marked ?? before[before.length - 1])?.value ?? "";
 }

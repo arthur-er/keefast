@@ -74,8 +74,8 @@ export function findLoginFields(document: Document): LoginFields | undefined {
   const inputs = Array.from(document.querySelectorAll("input")).filter(fillable);
   const passwords = inputs.filter((input) => input.type === "password");
   const password =
-    passwords.find((input) => autocomplete(input) === "current-password") ??
-    passwords.find((input) => autocomplete(input) !== "new-password") ??
+    passwords.find((input) => hasAutocomplete(input, "current-password")) ??
+    passwords.find((input) => !hasAutocomplete(input, "new-password")) ??
     passwords[0];
   const textInputs = inputs.filter(
     (input) => TEXT_TYPES.has(input.type) && !isTotpField(input) && !isPaymentMarked(input),
@@ -88,12 +88,12 @@ export function findLoginFields(document: Document): LoginFields | undefined {
       (input) => input.form === password.form && precedes(input, password),
     );
     const username =
-      before.find((input) => autocomplete(input) === "username") ?? before[before.length - 1];
+      before.find((input) => hasAutocomplete(input, "username")) ?? before[before.length - 1];
     return withSubmitUrl({ username, password });
   }
 
   const username =
-    textInputs.find((input) => autocomplete(input) === "username") ??
+    textInputs.find((input) => hasAutocomplete(input, "username")) ??
     textInputs.find((input) => input.type === "email") ??
     textInputs.find((input) => USERNAME_HINT.test(`${input.name} ${input.id}`));
   return username ? withSubmitUrl({ username }) : undefined;
@@ -163,12 +163,12 @@ export function findNewPasswordFields(document: Document): HTMLInputElement[] {
   const passwords = Array.from(document.querySelectorAll("input")).filter(
     (input) => input.type === "password" && fillable(input),
   );
-  const marked = passwords.filter((input) => autocomplete(input) === "new-password");
+  const marked = passwords.filter((input) => hasAutocomplete(input, "new-password"));
   if (marked.length > 0) return marked;
   const forms = new Set(passwords.map((input) => input.form));
   for (const form of forms) {
     const fields = passwords.filter((input) => input.form === form);
-    const unmarked = fields.filter((input) => autocomplete(input) !== "current-password");
+    const unmarked = fields.filter((input) => !hasAutocomplete(input, "current-password"));
     let fresh: HTMLInputElement[];
     if (unmarked.length < fields.length || fields.length === 2) {
       fresh = unmarked;
@@ -195,7 +195,7 @@ export function fillNewPassword(document: Document, origin: string, password: st
 
 /** Whether a field is for a 2FA code, by how it is marked or labelled. */
 function isTotpField(input: HTMLInputElement): boolean {
-  if (autocomplete(input) === "one-time-code") return true;
+  if (hasAutocomplete(input, "one-time-code")) return true;
   if (!TOTP_TYPES.has(input.type)) return false;
   const label = labels(input);
   if (NOT_TOTP_HINT.test(label)) return false;
@@ -255,8 +255,15 @@ function withSubmitUrl(fields: LoginFields): LoginFields {
   return form ? { ...fields, submitUrl: form.action } : fields;
 }
 
-export function autocomplete(input: HTMLInputElement): string {
-  return input.autocomplete.toLowerCase();
+/**
+ * Whether `input`'s `autocomplete` attribute has the token `token`, among others such as a
+ * `section-*` prefix or `webauthn`, as passkey sign-ins mark their username field.
+ */
+export function hasAutocomplete(input: HTMLInputElement, token: string): boolean {
+  return (input.getAttribute("autocomplete") ?? "")
+    .toLowerCase()
+    .split(/\s+/)
+    .includes(token);
 }
 
 export function precedes(a: Node, b: Node): boolean {
