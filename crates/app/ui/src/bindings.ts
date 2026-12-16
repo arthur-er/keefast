@@ -380,26 +380,27 @@ export const commands = {
 	 */
 	revokePairing: (vault: VaultId, name: string) => typedError<null, ApiError>(__TAURI_INVOKE("revoke_pairing", { vault, name })),
 	getAgentSettings: (vault: VaultId) => typedError<AgentSettingsView, ApiError>(__TAURI_INVOKE("get_agent_settings", { vault })),
-	/**  Makes the Group the Vault's Agent group: Agents reach only Entries in its subgroups. */
+	/**  Makes the Group the Vault's Agent group, which holds each pairing's own subgroup. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
 	/**
-	 *  Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, which
-	 *  also reads the subgroups `reads`, and creates Entries in its subgroup if `can_create`. The
-	 *  reply has its token, which no command returns again.
+	 *  Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, whose
+	 *  Pairing scope also holds the Groups `scope`, anywhere in the Vault (the root Group for the
+	 *  whole Vault), and which creates Entries in its subgroup if `can_create`. The reply has its
+	 *  token, which no command returns again.
 	 */
-	createAgentPairing: (vault: VaultId, name: string, reads: GroupId[], canCreate: boolean) => typedError<CreatedAgentPairing, ApiError>(__TAURI_INVOKE("create_agent_pairing", { vault, name, reads, canCreate })),
+	createAgentPairing: (vault: VaultId, name: string, scope: GroupId[], canCreate: boolean) => typedError<CreatedAgentPairing, ApiError>(__TAURI_INVOKE("create_agent_pairing", { vault, name, scope, canCreate })),
 	/**
 	 *  Pairs a Gateway called `name` (ADR 0015), such as agentes-chat, with its own subgroup of the
-	 *  Agent group by that name, which also reads the subgroups `reads`, and creates and changes
-	 *  logins in its own subgroup if `can_write`. The reply has its token, which no command
-	 *  returns again. Only this makes a Gateway pairing: OAuth never does.
+	 *  Agent group by that name, whose Pairing scope also holds the Groups `scope`, and which
+	 *  creates and changes logins in its own subgroup if `can_write`. The reply has its token,
+	 *  which no command returns again. Only this makes a Gateway pairing: OAuth never does.
 	 */
-	createGatewayPairing: (vault: VaultId, name: string, reads: GroupId[], canWrite: boolean) => typedError<CreatedAgentPairing, ApiError>(__TAURI_INVOKE("create_gateway_pairing", { vault, name, reads, canWrite })),
+	createGatewayPairing: (vault: VaultId, name: string, scope: GroupId[], canWrite: boolean) => typedError<CreatedAgentPairing, ApiError>(__TAURI_INVOKE("create_gateway_pairing", { vault, name, scope, canWrite })),
 	/**
-	 *  Sets which other subgroups of the Agent group a pairing reads, and whether it creates
-	 *  Entries in its own subgroup.
+	 *  Sets the Groups of a pairing's Pairing scope besides its own subgroup, anywhere in the Vault
+	 *  (the root Group for the whole Vault), and whether it creates Entries in its own subgroup.
 	 */
-	setAgentPairingAccess: (vault: VaultId, pairing: string, reads: GroupId[], canCreate: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_pairing_access", { vault, pairing, reads, canCreate })),
+	setAgentPairingAccess: (vault: VaultId, pairing: string, scope: GroupId[], canCreate: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_pairing_access", { vault, pairing, scope, canCreate })),
 	/**
 	 *  Revokes an Agent or Gateway pairing: its token is refused from now on. Its subgroup and
 	 *  Entries stay. Ask the user first.
@@ -606,8 +607,11 @@ export type AgentPairingView = {
 	name: string,
 	/**  Its own subgroup of the Agent group, which it always reads. */
 	group: GroupId,
-	/**  The other subgroups of the Agent group it reads. */
-	reads: GroupId[],
+	/**
+	 *  The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
+	 *  root Group for the whole Vault.
+	 */
+	scope: GroupId[],
 	/**
 	 *  Whether it creates Entries in its own subgroup, and sets their fields: for a Gateway
 	 *  pairing, whether it creates and changes logins there.
@@ -618,18 +622,15 @@ export type AgentPairingView = {
 export type AgentSettingsView = {
 	agentGroup: GroupId | null,
 	agentGroupName: string | null,
-	/**  The Agent group's subgroups, in Vault file order. */
-	subgroups: AgentSubgroup[],
+	/**
+	 *  The Groups a Pairing scope can hold, in tree order from the root Group: every Group
+	 *  outside the Recycle Bin.
+	 */
+	groups: ScopeGroup[],
 	/**  The Agent pairings, without revoked ones, in the order they were made. */
 	pairings: AgentPairingView[],
 	/**  The Gateway pairings, listed apart: without revoked ones, in the order they were made. */
 	gateways: AgentPairingView[],
-};
-
-/**  A subgroup of the Agent group: one pairing's own, and any others may read it. */
-export type AgentSubgroup = {
-	id: GroupId,
-	name: string,
 };
 
 /**  What an Agent access decision is for. */
@@ -1623,6 +1624,19 @@ export type SaveState = "saving" | "failed" | "unsaved" | "saved";
  *  lists, or the Entries of every open Vault with a tag or colour (outside the Recycle Bin).
  */
 export type Scope = { kind: "allVaults" } | { kind: "vault"; vault: VaultId } | { kind: "group"; vault: VaultId; group: GroupId } | { kind: "smartList"; vault: VaultId; list: SmartList } | { kind: "tag"; tag: string } | { kind: "color"; color: Color };
+
+/**  A Group a Pairing scope can hold: any Group of the Vault outside the Recycle Bin. */
+export type ScopeGroup = {
+	id: GroupId,
+	name: string,
+	/**
+	 *  Its path from the root Group, which it leaves out, as Secret references start: empty
+	 *  for the root Group itself, the whole Vault.
+	 */
+	path: string,
+	/**  How far below the root Group it is: 0 for the root Group. */
+	depth: number,
+};
 
 /**
  *  A list of a Vault's Entries outside the Recycle Bin, by what they have: those with TOTP, those

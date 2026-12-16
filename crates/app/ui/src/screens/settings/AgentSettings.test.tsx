@@ -9,23 +9,28 @@ vi.mock("@/api", () => ({
     createAgentPairing: vi.fn(),
     createGatewayPairing: vi.fn(),
     revokeAgentPairing: vi.fn(),
+    setAgentPairingAccess: vi.fn(),
   },
 }));
 
 const { gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText } = await import("./AgentSettings");
 const { api } = await import("@/api");
 
-const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", reads: ["shared"], canCreate: false };
+const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false };
 
-const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", reads: ["shared"], canCreate: true };
+const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", scope: ["shared"], canCreate: true };
 
 const settings: AgentSettingsView = {
   agentGroup: "agents",
   agentGroupName: "Agents",
-  subgroups: [
-    { id: "claude", name: "claude" },
-    { id: "shared", name: "shared" },
-    { id: "agentes", name: "agentes" },
+  groups: [
+    { id: "root", name: "Vault", path: "", depth: 0 },
+    { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+    { id: "claude", name: "claude", path: "Agents/claude", depth: 2 },
+    { id: "shared", name: "shared", path: "Agents/shared", depth: 2 },
+    { id: "agentes", name: "agentes", path: "Agents/agentes", depth: 2 },
+    { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+    { id: "github", name: "GitHub", path: "Dev/GitHub", depth: 2 },
   ],
   pairings: [claude],
   gateways: [agentes],
@@ -39,9 +44,9 @@ afterEach(() => {
 });
 
 describe("Pair an Agent", () => {
-  it("pairs the Agent with the subgroups it also reads, then shows its token once", async () => {
+  it("pairs the Agent with the Groups it was given, anywhere in the Vault, then shows its token once", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", reads: ["shared"], canCreate: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["shared", "github"], canCreate: false },
       token: "kfa_secret-token",
     });
     const onClose = vi.fn();
@@ -49,10 +54,11 @@ describe("Pair an Agent", () => {
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "codex" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "shared" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "GitHub" }));
     fireEvent.click(screen.getByRole("button", { name: "Pair" }));
 
     const token = await screen.findByLabelText("Token");
-    expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", ["shared"], false);
+    expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", ["shared", "github"], false);
     expect(api.createGatewayPairing).not.toHaveBeenCalled();
     expect((token as HTMLInputElement).value).toBe("kfa_secret-token");
     expect(screen.getByText(/shows it only now/)).toBeTruthy();
@@ -63,7 +69,7 @@ describe("Pair an Agent", () => {
 
   it("lets the Agent create Entries in its own subgroup when asked to", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", reads: [], canCreate: true },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: [], canCreate: true },
       token: "kfa_secret-token",
     });
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -76,13 +82,35 @@ describe("Pair an Agent", () => {
     expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", [], true);
   });
 
-  it("doesn't offer an Agent its own subgroup to read as well", () => {
+  it("shows the subgroup an Agent gets by its name as its own, already in its scope", () => {
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "claude" } });
 
-    expect(screen.queryByRole("checkbox", { name: "claude" })).toBeNull();
-    expect(screen.getByRole("checkbox", { name: "shared" })).toBeTruthy();
+    const own = screen.getByRole("checkbox", { name: /claude.*its own subgroup/ });
+    expect(own.getAttribute("aria-checked")).toBe("true");
+    expect((own as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "shared" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("gives the Agent the Whole Vault in one choice", async () => {
+    vi.mocked(api.createAgentPairing).mockResolvedValue({
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["root"], canCreate: false },
+      token: "kfa_secret-token",
+    });
+    render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "codex" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "shared" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole Vault" }));
+
+    const github = screen.getByRole("checkbox", { name: "GitHub" }) as HTMLButtonElement;
+    expect(github.getAttribute("aria-checked")).toBe("true");
+    expect(github.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+
+    await screen.findByLabelText("Token");
+    expect(api.createAgentPairing).toHaveBeenCalledWith(1, "codex", ["root"], false);
   });
 
   it("says why a pairing was refused, and shows no token", async () => {
@@ -98,29 +126,32 @@ describe("Pair an Agent", () => {
 });
 
 describe("an Agent pairing's row", () => {
-  it("says which subgroups it reads, its own first, and whether it creates Entries", () => {
-    expect(readsText(claude, settings)).toBe("Reads claude, shared");
-    expect(readsText({ ...claude, reads: [] }, settings)).toBe("Reads claude");
-    expect(readsText({ ...claude, canCreate: true }, settings)).toBe("Reads claude, shared · creates Entries");
+  it("says which Groups it reaches by path, its own subgroup first, and whether it creates Entries", () => {
+    expect(readsText(claude, settings)).toBe("Reaches Agents/claude, Agents/shared");
+    expect(readsText({ ...claude, scope: [] }, settings)).toBe("Reaches Agents/claude");
+    expect(readsText({ ...claude, scope: ["github"], canCreate: true }, settings)).toBe("Reaches Agents/claude, Dev/GitHub · creates Entries");
+    expect(readsText({ ...claude, scope: ["root"] }, settings)).toBe("Reaches the Whole Vault");
   });
 });
 
 describe("Pair a Gateway", () => {
-  it("pairs the Gateway with the subgroups it reads and whether it writes, then shows its token once", async () => {
+  it("pairs the Gateway with the Groups it was given and whether it writes, then shows its token once", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", reads: ["shared"], canCreate: true },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: ["dev"], canCreate: true },
       token: "kfa_gateway-token",
     });
     const onClose = vi.fn();
     render(<PairGatewayDialog vault={1} settings={settings} onClose={onClose} />);
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "chat" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "shared" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "GitHub" }));
+    // Giving Dev covers GitHub, inside it, which no longer needs giving on its own.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dev" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Creates and changes logins in its own subgroup" }));
     fireEvent.click(screen.getByRole("button", { name: "Pair" }));
 
     const token = await screen.findByLabelText("Token");
-    expect(api.createGatewayPairing).toHaveBeenCalledWith(1, "chat", ["shared"], true);
+    expect(api.createGatewayPairing).toHaveBeenCalledWith(1, "chat", ["dev"], true);
     expect(api.createAgentPairing).not.toHaveBeenCalled();
     expect((token as HTMLInputElement).value).toBe("kfa_gateway-token");
     expect(screen.getByText(/shows it only now/)).toBeTruthy();
@@ -132,7 +163,7 @@ describe("Pair a Gateway", () => {
 
   it("is read-only unless asked to write", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", reads: [], canCreate: false },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: [], canCreate: false },
       token: "kfa_gateway-token",
     });
     render(<PairGatewayDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -168,7 +199,7 @@ describe("the Gateways section", () => {
 
     expect(section.count).toBe(1);
     expect(screen.getByText("agentes")).toBeTruthy();
-    expect(screen.getByText("Reads agentes, shared · writes logins")).toBeTruthy();
+    expect(screen.getByText("Reaches Agents/agentes, Agents/shared · writes logins")).toBeTruthy();
     expect(screen.queryByText("claude")).toBeNull();
   });
 
@@ -191,8 +222,20 @@ describe("the Gateways section", () => {
 });
 
 describe("a Gateway pairing's row", () => {
-  it("says which subgroups it reads, its own first, and whether it writes", () => {
-    expect(gatewayText(agentes, settings)).toBe("Reads agentes, shared · writes logins");
-    expect(gatewayText({ ...agentes, canCreate: false, reads: [] }, settings)).toBe("Reads agentes · read only");
+  it("says which Groups it reaches, its own subgroup first, and whether it writes", () => {
+    expect(gatewayText(agentes, settings)).toBe("Reaches Agents/agentes, Agents/shared · writes logins");
+    expect(gatewayText({ ...agentes, canCreate: false, scope: [] }, settings)).toBe("Reaches Agents/agentes · read only");
+    expect(gatewayText({ ...agentes, scope: ["root"] }, settings)).toBe("Reaches the Whole Vault · writes logins");
+  });
+
+  it("gives a paired Gateway the Whole Vault from its Access popover", async () => {
+    vi.mocked(api.setAgentPairingAccess).mockResolvedValue(null);
+    const section = gatewaysSection(1, settings);
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Whole Vault" }));
+
+    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["root"], true));
   });
 });

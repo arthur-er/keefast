@@ -66,22 +66,27 @@ Three ways to publish the host:
 ## Pairing Agents
 
 An Agent needs an **Agent pairing** to reach the host: a name, its own subgroup of the Vault's
-Agent group, the other subgroups it may read, and a bearer token. Make one on the host, with the
-Vault unlocked:
+Agent group, its **Pairing scope** (the Groups of the Vault it may read besides that subgroup,
+anywhere up to the whole Vault), and a bearer token. Make one on the host, with the Vault
+unlocked:
 
 ```sh
 keefast-agent pairing add claude --agent-group Agents   # the first time: makes Agents the Agent group
-keefast-agent pairing add codex --read shared           # also reads the subgroup "shared"
+keefast-agent pairing add codex --read Dev/GitHub       # also reads the Group Dev/GitHub and its subgroups
+keefast-agent pairing add helper --whole-vault          # reads every Group (same as --read /)
 keefast-agent pairing add ci --write                    # may create Entries in Agents/ci
 keefast-agent pairing list
 keefast-agent pairing revoke codex                      # its token stops working at once
 ```
 
 `add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
-**once**: the Vault keeps only its hash. `--agent-group <path>` is needed only while the Vault
-has no Agent group; it makes the Group at that path if it is missing. The desktop app does the
-same under Vault settings → Agents. Revoking leaves the subgroup and its Entries where they are.
-`pairing create`, `--reads` and `--can-create`, the names these had before, still work.
+**once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
+root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, or that two
+Groups share, is refused. The Recycle Bin is never in a scope, even with `--whole-vault`.
+`--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
+that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
+pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
+are. `pairing create`, `--reads` and `--can-create`, the names these had before, still work.
 
 Give the token to the Agent. For Claude Code:
 
@@ -90,9 +95,9 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
     --header "Authorization: Bearer kfa_…"
 ```
 
-The Agent then sees, through `list_secrets`, the Entries in its subgroup and the subgroups it
-reads: titles, usernames, URLs, tags, field names and Secret references, and the last four
-characters of a long password. Never values, never notes, and nothing outside the Agent group.
+The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
+tags, field names and Secret references, and the last four characters of a long password. Never
+values, never notes, and nothing outside its scope.
 
 ### Pairing by OAuth
 
@@ -104,16 +109,18 @@ your browser. The page asks for no sign-in and no Master key: it shows an eight-
 Approve that code either
 
 - in keefast on a desktop paired as an [Approver](#approvers): a dialog names the client and
-  where it returns to; type the code from the page, name the pairing, and tick the subgroups it
-  also reads; or
+  where it returns to; type the code from the page, name the pairing, and tick the subgroups of
+  the Agent group it also reads; or
 - on the host:
 
   ```sh
   keefast-agent pairing approve ABCD-EFGH --name executor --read shared
   ```
 
-  Without `--name`, the pairing is named as the client calls itself. `--read` and `--write` work
-  as for `pairing add`.
+  Without `--name`, the pairing is named as the client calls itself. Here `--read` names a
+  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. To
+  give an OAuth-paired Agent Groups elsewhere, or the whole Vault, change its scope afterwards in
+  Vault settings → Agents.
 
 Either way the Agent pairing is made in the Vault, with its subgroup, as `pairing add` makes
 one, and the page sends your browser back to the client, which gets its tokens. Nobody approves
@@ -132,7 +139,7 @@ your proxy set them (Caddy does by default; with nginx, `proxy_set_header`), or 
 A Gateway pairing is for another program's vault, such as agentes-chat's, which resolves values
 for its own agents rather than using them through keefast: `keefast-agent pairing add --gateway
 <name>`. Its token works only at `/gateway/v1/`, never at `/mcp`, and it gets the values in its
-subgroups without a prompt. [Connecting agentes-chat](agentes-chat.md) covers it.
+scope without a prompt. [Connecting agentes-chat](agentes-chat.md) covers it.
 
 ## Self-signed certificates
 
@@ -155,13 +162,13 @@ Agent's own machine, Linux or Windows:
 ```sh
 export KEEFAST_AGENT_URL=https://agents.example.com/mcp   # the host, or its /mcp endpoint
 export KEEFAST_AGENT_TOKEN=kfa_…                           # the Agent pairing's token
-keefast-agent run --env GH_TOKEN=GitHub/token#password -- gh auth status
+keefast-agent run --env GH_TOKEN=Dev/GitHub/token#password -- gh auth status
 ```
 
-Each `--env NAME=<Secret reference>` names a value: an Entry's UUID or its path below the Agent
-group, then `#` and a field (`password`, `username`, `url`, or a custom field's name). A path
-that matches two Entries, a field the Entry hasn't got, or an Entry the pairing can't read is an
-error that names the reference. `run` asks the host for the values (at `/agent/use-secrets`,
+Each `--env NAME=<Secret reference>` names a value: an Entry's UUID or its path from the Vault's
+root Group (`list_secrets` shows it), then `#` and a field (`password`, `username`, `url`, or a custom field's name). A path
+that matches two Entries in the pairing's scope, a field the Entry hasn't got, or an Entry the
+pairing can't read is an error that names the reference. `run` asks the host for the values (at `/agent/use-secrets`,
 with the same token), starts the program with them in its environment, and passes its exit code
 through; it exits with 125 when keefast refuses or can't be reached. The values are replaced by
 `[redacted by keefast]` in the program's output, even when written in pieces. That is best
@@ -188,7 +195,7 @@ body and basic auth, with `{{secret:<Secret reference>}}` where a value goes:
 {
   "method": "GET",
   "url": "https://api.github.com/user",
-  "headers": { "Authorization": "Bearer {{secret:GitHub/token#password}}" }
+  "headers": { "Authorization": "Bearer {{secret:Dev/GitHub/token#password}}" }
 }
 ```
 
@@ -225,11 +232,11 @@ and non-secret custom fields, and can have keefast generate its password, which 
 returned. With a shell, `keefast-agent store` saves a value it reads from its input:
 
 ```sh
-mint-token | keefast-agent store ci/deploy-token#token
+mint-token | keefast-agent store Agents/ci/deploy-token#token
 ```
 
 It sets that field (`password`, `username`, `url`, or a custom field, stored protected) on the
-Entry `ci/deploy-token`, creating the Entry if it isn't there, and prints its Secret references,
+Entry `Agents/ci/deploy-token`, in the pairing's own subgroup, creating the Entry if it isn't there, and prints its Secret references,
 never the value. The one line break ending the input is dropped. It reaches the host as `run`
 does, through `KEEFAST_AGENT_URL` and `KEEFAST_AGENT_TOKEN`, at `/agent/store`.
 

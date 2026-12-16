@@ -121,7 +121,9 @@ export interface MockAgentPairing {
   id: string;
   name: string;
   group: string;
-  reads: string[];
+  /** The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the root
+   * Group for the Whole Vault. */
+  scope: string[];
   /** For a Gateway pairing, whether it creates and changes logins in its own subgroup. */
   canCreate: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
@@ -317,8 +319,8 @@ export function fakeVaults(): MockVault[] {
       ],
       agentGroup: "agents",
       agentPairings: [
-        { id: "ap-claude", name: "claude", group: "agent-claude", reads: ["agent-shared"], canCreate: false },
-        { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", reads: ["agent-shared"], canCreate: true, gateway: true },
+        { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "infra"], canCreate: false },
+        { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
       recycleBin: "bin",
       recycleBinEnabled: true,

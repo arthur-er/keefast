@@ -26,3 +26,7 @@ Agent access decisions are "on each Entry" as far as the user sees them, but the
 ## Update 2026-11-17: Gateway pairings live there too
 
 Agent pairings gain a kind, `agent` or `gateway` (ADR 0015). Gateway pairings are stored beside Agent pairings, with their token hash, for the same reason: one made on a desktop must reach the Headless host that serves the Vault. A pairing stored before kinds existed is an Agent pairing.
+
+## Update 2026-12-16: Pairing scopes have items of their own
+
+A pairing's Pairing scope (ADR 0016), the Group UUIDs it reaches besides its own subgroup, is a timed item of its own, `keefast_AGENT_SCOPE_<pairing id>`, rather than a key in the pairing's JSON, so that a scope changed on one copy of the Vault and the pairing's create right changed on another both survive a Merge. Emptying a scope leaves the item as an empty list, which a Merge keeps. A pairing stored with a list of the Agent group's subgroups and no scope item reaches those Groups, so existing pairings keep their reach.

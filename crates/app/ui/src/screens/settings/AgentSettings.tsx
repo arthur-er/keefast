@@ -1,9 +1,10 @@
-// Vault settings → Agents (ADR 0012): the Agent group, whose subgroups are all Agents ever see,
-// and the Agent pairings: each owns a subgroup by its name, may read others, and may create
-// Entries in its own. Pairing an Agent shows its bearer token once; the Vault keeps only its hash.
-// Gateway pairings (ADR 0015), another program's vault such as agentes-chat's, are listed apart
-// in their own section: made by hand only, never by OAuth, with the same subgroups and a write
-// right that lets them create and change logins in their own subgroup.
+// Vault settings → Agents (ADR 0012, ADR 0016): the Agent group, which holds each pairing's own
+// subgroup, and the Agent pairings: each owns a subgroup by its name, reaches the Groups it was
+// given as its Pairing scope, anywhere up to the Whole Vault, and may create Entries in its own.
+// Pairing an Agent shows its bearer token once; the Vault keeps only its hash. Gateway pairings
+// (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
+// section: made by hand only, never by OAuth, with the same scopes and a write right that lets
+// them create and change logins in their own subgroup.
 
 import { type ReactNode, useState } from "react";
 import { Bot, Copy, History, Plus, Waypoints } from "lucide-react";
@@ -15,36 +16,40 @@ import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, toast } f
 import { ActivityDialog } from "./AgentHostSettings";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
+import { ScopePicker, scopeSummary } from "./PairingScope";
 import { Hl, SettingRow, type SettingsSection } from "./SettingsLayout";
 
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 
-const SECTION_NOTE = "AI agents reach this Vault through keefast's MCP server. They see only Entries in the Agent group's subgroups, and never their notes.";
-const GROUP_NOTE = "Each Agent gets a subgroup of it. Entries anywhere else never reach an Agent.";
+const SECTION_NOTE =
+  "AI agents reach this Vault through keefast's MCP server. Each sees only its scope: its own subgroup and the Groups you give it, never the Recycle Bin, and never an Entry's notes.";
+const GROUP_NOTE = "Each pairing gets its own subgroup of it, where what it creates is saved. What a pairing reaches is its scope, chosen for each one.";
 const CREATE_LABEL = "Creates Entries in its own subgroup";
 const CREATE_NOTE = "It can save secrets it mints, and set their fields. It never deletes, and its changes stay in each Entry's history.";
 const GATEWAYS_NOTE =
-  "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Agent group's subgroups. It gets a value each time it uses one, without asking, and every use is logged. A Headless host serving this Vault answers it.";
+  "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Groups you give it. It gets a value each time it uses one, without asking, and every use is logged. A Headless host serving this Vault answers it.";
+const SCOPE_NOTE = "Besides its own subgroup. A Group brings its subgroups with it.";
 const WRITE_LABEL = "Creates and changes logins in its own subgroup";
 const WRITE_NOTE = "It can save logins its agents make and change their passwords. It never deletes, and its changes stay in each Entry's history.";
 
-/** "Reads <own>, <others>": the names of the subgroups a pairing reads, its own first. */
-function readsOf(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  const name = (id: GroupId) => settings.subgroups.find((group) => group.id === id)?.name;
-  const own = name(pairing.group) ?? pairing.name;
-  const others = pairing.reads.map(name).filter((n): n is string => n !== undefined);
-  return others.length > 0 ? `Reads ${own}, ${others.join(", ")}` : `Reads ${own}`;
-}
-
-/** The names of the subgroups an Agent pairing reads, its own first, and whether it creates. */
+/** What an Agent pairing reaches, its own subgroup first, and whether it creates Entries. */
 export function readsText(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  const reads = readsOf(pairing, settings);
-  return pairing.canCreate ? `${reads} · creates Entries` : reads;
+  const reaches = scopeSummary(settings, pairing.group, pairing.scope);
+  return pairing.canCreate ? `${reaches} · creates Entries` : reaches;
 }
 
-/** The names of the subgroups a Gateway pairing reads, its own first, and whether it writes. */
+/** What a Gateway pairing reaches, its own subgroup first, and whether it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  return `${readsOf(pairing, settings)} · ${pairing.canCreate ? "writes logins" : "read only"}`;
+  return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${pairing.canCreate ? "writes logins" : "read only"}`;
+}
+
+/** The own subgroup a pairing called `name` gets: the Agent group's subgroup by that name, if
+ * one is there already, such as one a revoked pairing left. */
+function ownSubgroup(settings: AgentSettingsView, name: string): GroupId | null {
+  const agentGroup = settings.groups.find((group) => group.id === settings.agentGroup);
+  if (!agentGroup || name.trim() === "") return null;
+  const path = agentGroup.path === "" ? name.trim() : `${agentGroup.path}/${name.trim()}`;
+  return settings.groups.find((group) => group.path === path)?.id ?? null;
 }
 
 export function agentsSection(vault: VaultId, settings: AgentSettingsView, vaultName: string): SettingsSection {
@@ -87,7 +92,7 @@ export function agentsSection(vault: VaultId, settings: AgentSettingsView, vault
       settings.pairings.length > 0
         ? settings.pairings.map((pairing) => ({
             id: `agent-${pairing.id}`,
-            search: `${pairing.name} Agent pairing reads subgroups creates entries revoke`,
+            search: `${pairing.name} Agent pairing scope groups whole vault creates entries revoke`,
             render: () => <AgentPairingRow vault={vault} settings={settings} pairing={pairing} />,
           }))
         : [{
@@ -125,7 +130,7 @@ export function gatewaysSection(vault: VaultId, settings: AgentSettingsView): Se
       settings.gateways.length > 0
         ? settings.gateways.map((pairing) => ({
             id: `gateway-${pairing.id}`,
-            search: `${pairing.name} Gateway pairing reads subgroups writes logins read only revoke`,
+            search: `${pairing.name} Gateway pairing scope groups whole vault writes logins read only revoke`,
             render: () => <GatewayPairingRow vault={vault} settings={settings} pairing={pairing} />,
           }))
         : [{
@@ -190,50 +195,21 @@ function ActivityRow({ vault, vaultName }: { vault: VaultId; vaultName: string }
   );
 }
 
-/** The other subgroups a pairing may read, as checkboxes. */
-function ReadsChecklist({
-  settings,
-  except,
-  reads,
-  onChange,
-}: {
-  settings: AgentSettingsView;
-  except: GroupId | null;
-  reads: GroupId[];
-  onChange: (reads: GroupId[]) => void;
-}) {
-  const others = settings.subgroups.filter((group) => group.id !== except);
-  if (others.length === 0) return <div className="hint">The Agent group has no other subgroups to read.</div>;
-  return (
-    <div className="flex flex-col gap-2">
-      {others.map((group) => (
-        <Check
-          key={group.id}
-          checked={reads.includes(group.id)}
-          onCheckedChange={(on) => onChange(on ? [...reads, group.id] : reads.filter((id) => id !== group.id))}
-        >
-          <span className="truncate">{group.name}</span>
-        </Check>
-      ))}
-    </div>
-  );
-}
-
-/** Names the Agent and picks what else it reads, then shows its token, once. */
+/** Names the Agent and picks its scope, then shows its token, once. */
 export function PairAgentDialog({ vault, settings, onClose }: { vault: VaultId; settings: AgentSettingsView; onClose: () => void }) {
   const [name, setName] = useState("");
-  const [reads, setReads] = useState<GroupId[]>([]);
+  const [scope, setScope] = useState<GroupId[]>([]);
   const [canCreate, setCanCreate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const own = settings.subgroups.find((group) => group.name === name.trim())?.id ?? null;
+  const own = ownSubgroup(settings, name);
 
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const created = await api.createAgentPairing(vault, name, reads.filter((id) => id !== own), canCreate);
+      const created = await api.createAgentPairing(vault, name, scope.filter((id) => id !== own), canCreate);
       setToken(created.token);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -255,7 +231,7 @@ export function PairAgentDialog({ vault, settings, onClose }: { vault: VaultId; 
       open
       onOpenChange={(next) => next || onClose()}
       title="Pair an Agent"
-      description={`It gets its own subgroup of ${settings.agentGroupName ?? "the Agent group"}, by its name, and reads the Entries there.`}
+      description={`It gets its own subgroup of ${settings.agentGroupName ?? "the Agent group"}, by its name, and reaches the Entries there and in the Groups you give it.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -277,8 +253,8 @@ export function PairAgentDialog({ vault, settings, onClose }: { vault: VaultId; 
         <Field label="Name" htmlFor="agent-name" error={error}>
           <Input id="agent-name" autoFocus value={name} placeholder="Claude Code on my laptop" invalid={error !== null} onChange={(event) => setName(event.target.value)} />
         </Field>
-        <Field label="Also reads">
-          <ReadsChecklist settings={settings} except={own} reads={reads} onChange={setReads} />
+        <Field label="Scope" hint={SCOPE_NOTE}>
+          <ScopePicker settings={settings} own={own} scope={scope} onChange={setScope} />
         </Field>
         <CreateCheck checked={canCreate} onChange={setCanCreate} />
       </form>
@@ -318,21 +294,21 @@ function TokenDialog({ name, token, who, onClose, children }: { name: string; to
   );
 }
 
-/** Names the Gateway, picks what else it reads and whether it writes, then shows its token, once. */
+/** Names the Gateway, picks its scope and whether it writes, then shows its token, once. */
 export function PairGatewayDialog({ vault, settings, onClose }: { vault: VaultId; settings: AgentSettingsView; onClose: () => void }) {
   const [name, setName] = useState("");
-  const [reads, setReads] = useState<GroupId[]>([]);
+  const [scope, setScope] = useState<GroupId[]>([]);
   const [canWrite, setCanWrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const own = settings.subgroups.find((group) => group.name === name.trim())?.id ?? null;
+  const own = ownSubgroup(settings, name);
 
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const created = await api.createGatewayPairing(vault, name, reads.filter((id) => id !== own), canWrite);
+      const created = await api.createGatewayPairing(vault, name, scope.filter((id) => id !== own), canWrite);
       setToken(created.token);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -355,7 +331,7 @@ export function PairGatewayDialog({ vault, settings, onClose }: { vault: VaultId
       open
       onOpenChange={(next) => next || onClose()}
       title="Pair a Gateway"
-      description={`It gets its own subgroup of ${settings.agentGroupName ?? "the Agent group"}, by its name, and reads the logins and keys there, resolving their values without asking.`}
+      description={`It gets its own subgroup of ${settings.agentGroupName ?? "the Agent group"}, by its name, and reads the logins and keys there and in the Groups you give it, resolving their values without asking.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -377,8 +353,8 @@ export function PairGatewayDialog({ vault, settings, onClose }: { vault: VaultId
         <Field label="Name" htmlFor="gateway-name" error={error}>
           <Input id="gateway-name" autoFocus value={name} placeholder="agentes-chat" invalid={error !== null} onChange={(event) => setName(event.target.value)} />
         </Field>
-        <Field label="Also reads">
-          <ReadsChecklist settings={settings} except={own} reads={reads} onChange={setReads} />
+        <Field label="Scope" hint={SCOPE_NOTE}>
+          <ScopePicker settings={settings} own={own} scope={scope} onChange={setScope} />
         </Field>
         <WriteCheck checked={canWrite} onChange={setCanWrite} />
       </form>
@@ -426,17 +402,17 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
             </Button>
           </PopoverTrigger>
           <RowPop onClose={() => setReading(false)}>
-            <h4>What “{pairing.name}” also reads</h4>
-            <p>Besides its own subgroup.</p>
-            <ReadsChecklist
+            <h4>What “{pairing.name}” reaches</h4>
+            <p>{SCOPE_NOTE}</p>
+            <ScopePicker
               settings={settings}
-              except={pairing.group}
-              reads={pairing.reads}
-              onChange={(reads) => void api.setAgentPairingAccess(vault, pairing.id, reads, pairing.canCreate).catch(fail)}
+              own={pairing.group}
+              scope={pairing.scope}
+              onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />
             <WriteCheck
               checked={pairing.canCreate}
-              onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.reads, on).catch(fail)}
+              onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.scope, on).catch(fail)}
             />
           </RowPop>
         </Popover>
@@ -493,17 +469,17 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
             </Button>
           </PopoverTrigger>
           <RowPop onClose={() => setReading(false)}>
-            <h4>What “{pairing.name}” also reads</h4>
-            <p>Besides its own subgroup.</p>
-            <ReadsChecklist
+            <h4>What “{pairing.name}” reaches</h4>
+            <p>{SCOPE_NOTE}</p>
+            <ScopePicker
               settings={settings}
-              except={pairing.group}
-              reads={pairing.reads}
-              onChange={(reads) => void api.setAgentPairingAccess(vault, pairing.id, reads, pairing.canCreate).catch(fail)}
+              own={pairing.group}
+              scope={pairing.scope}
+              onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />
             <CreateCheck
               checked={pairing.canCreate}
-              onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.reads, on).catch(fail)}
+              onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.scope, on).catch(fail)}
             />
           </RowPop>
         </Popover>

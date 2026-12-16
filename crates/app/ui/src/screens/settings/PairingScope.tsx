@@ -1,0 +1,115 @@
+// A pairing's Pairing scope (ADR 0016), as Vault settings → Agents shows and picks it: its own
+// subgroup of the Agent group, and any Groups of the Vault the user gives it, up to the Whole
+// Vault, the root Group. A Group inside one given, or inside its own subgroup, is in scope
+// already, so it shows ticked and can't be picked on its own. The Recycle Bin is never listed.
+
+import type { AgentSettingsView, GroupId, ScopeGroup } from "@/bindings";
+import { Check } from "@/kit";
+
+/** How a Group stands in a scope being picked. */
+export type ScopeMark = "own" | "given" | "inside" | "out";
+
+/** The root Group: the Whole Vault. */
+export function rootGroup(settings: AgentSettingsView): ScopeGroup | undefined {
+  return settings.groups.find((group) => group.depth === 0);
+}
+
+/** Whether `scope` is the Whole Vault. */
+export function isWholeVault(settings: AgentSettingsView, scope: GroupId[]): boolean {
+  const root = rootGroup(settings);
+  return root !== undefined && scope.includes(root.id);
+}
+
+/** Each Group's mark for a pairing whose own subgroup is `own` and which was given `scope`. */
+export function scopeMarks(settings: AgentSettingsView, own: GroupId | null, scope: GroupId[]): Map<GroupId, ScopeMark> {
+  const marks = new Map<GroupId, ScopeMark>();
+  // The Groups above the one being looked at, by depth, and whether any of them is in scope.
+  const covered: boolean[] = [];
+  for (const group of settings.groups) {
+    const above = covered.slice(0, group.depth).some(Boolean);
+    const mark: ScopeMark = group.id === own ? "own" : scope.includes(group.id) ? "given" : above ? "inside" : "out";
+    marks.set(group.id, mark);
+    covered[group.depth] = mark !== "out";
+    covered.length = group.depth + 1;
+  }
+  return marks;
+}
+
+/** `scope` with `group` given or taken back; giving a Group drops the Groups inside it, which
+ * it covers. */
+export function toggleGroup(settings: AgentSettingsView, scope: GroupId[], group: GroupId, give: boolean): GroupId[] {
+  if (!give) return scope.filter((id) => id !== group);
+  const at = settings.groups.findIndex((candidate) => candidate.id === group);
+  const given = settings.groups[at];
+  const inside = new Set<GroupId>();
+  if (given) {
+    const depth = given.depth;
+    for (const below of settings.groups.slice(at + 1)) {
+      if (below.depth <= depth) break;
+      inside.add(below.id);
+    }
+  }
+  return [...scope.filter((id) => !inside.has(id)), group];
+}
+
+/** The Groups a pairing reaches, as its row says: its own subgroup's path first, then those it
+ * was given, or the Whole Vault. */
+export function scopeSummary(settings: AgentSettingsView, own: GroupId, scope: GroupId[]): string {
+  if (isWholeVault(settings, scope)) return "Reaches the Whole Vault";
+  const path = (id: GroupId) => settings.groups.find((group) => group.id === id)?.path;
+  const paths = [own, ...scope.filter((id) => id !== own)].map(path).filter((p): p is string => p !== undefined);
+  return paths.length > 0 ? `Reaches ${paths.join(", ")}` : "Reaches nothing";
+}
+
+/** Picks a pairing's scope: the Whole Vault, or Groups from the Vault's tree. */
+export function ScopePicker({
+  settings,
+  own,
+  scope,
+  onChange,
+}: {
+  settings: AgentSettingsView;
+  /** Its own subgroup, if it has one yet. */
+  own: GroupId | null;
+  scope: GroupId[];
+  onChange: (scope: GroupId[]) => void;
+}) {
+  const root = rootGroup(settings);
+  const whole = isWholeVault(settings, scope);
+  const marks = scopeMarks(settings, own, scope);
+  const groups = settings.groups.filter((group) => group.depth > 0);
+  return (
+    <div className="flex flex-col gap-2">
+      {root && (
+        <div className="flex flex-col gap-1">
+          <Check checked={whole} onCheckedChange={(on) => onChange(on ? [root.id] : [])}>
+            Whole Vault
+          </Check>
+          <div className="hint">Every Group and Entry, never the Recycle Bin.</div>
+        </div>
+      )}
+      {groups.length === 0 ? (
+        <div className="hint">The Vault has no Groups to choose.</div>
+      ) : (
+        <div className="scope-groups flex max-h-[220px] flex-col gap-2 overflow-y-auto" role="group" aria-label="Groups">
+          {groups.map((group) => {
+            const mark = whole ? "inside" : (marks.get(group.id) ?? "out");
+            return (
+              <div key={group.id} className="min-w-0" style={{ paddingLeft: (group.depth - 1) * 18 }}>
+                <Check
+                  className="min-w-0"
+                  checked={mark !== "out"}
+                  disabled={mark === "own" || mark === "inside"}
+                  onCheckedChange={(on) => onChange(toggleGroup(settings, scope, group.id, on))}
+                >
+                  <span className="truncate">{group.name}</span>
+                  {mark === "own" && <span className="hint flex-none">· its own subgroup</span>}
+                </Check>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
