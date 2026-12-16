@@ -214,8 +214,21 @@ describe("mock backend", () => {
     expect(login.suggested).toMatchObject({ kind: "update", entry: "w5" });
     expect(login.options[0]!.label).toBe("Update an existing Entry");
     expect(login.options.some((option) => option.target?.kind === "newEntry")).toBe(true);
-    await api.saveLogin(login.id, login.suggested);
+    await api.saveLogin(login.id, login.suggested, { title: null, username: null });
     expect((await api.getWorkspace()).pendingLogin).toBeNull();
+  });
+
+  it("saves a captured login as a new Entry with the title and username the user gave it", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    mock.simulate("login");
+    const login = (await api.getWorkspace()).pendingLogin!;
+    const target = login.options.find((option) => option.target?.kind === "newEntry")!.target!;
+
+    await api.saveLogin(login.id, target, { title: "My shop", username: "carol@shop.test" });
+
+    const entries = await api.listEntries({ scope: { kind: "allVaults" }, search: "My shop", sort: "title" });
+    expect(entries).toContainEqual(expect.objectContaining({ title: "My shop", username: "carol@shop.test" }));
   });
 
   it("asks for the Entries of the site", async () => {
@@ -386,5 +399,93 @@ describe("Plugins' shortcuts, as the host gives them", () => {
     expect(given.get("keefast.card/card/copy-number")).toBe("Ctrl Shift C");
     expect(given.get("example.passport/card/copy-cvv")).toBe("Ctrl J");
     expect(refused).toEqual([{ plugin: "example.passport", facet: "card", command: "copy-number", reason: "Ctrl Shift C is taken by the Card Plugin" }]);
+  });
+});
+
+describe("the Recycle Bin, Duplicate and changing several Entries at once (#205)", () => {
+  const setup = async () => {
+    const api = unwrap(createMockBackend().commands);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const list = async (scope: Parameters<typeof api.listEntries>[0]["scope"] = { kind: "vault", vault: personal.id }, search = "") =>
+      (await api.listEntries({ scope, search, sort: "title" })).filter((entry) => entry.vault === personal.id);
+    const bin = { kind: "group" as const, vault: personal.id, group: personal.recycleBin! };
+    // In the Vault's list or its Recycle Bin's.
+    const find = async (title: string) =>
+      [...(await list(undefined, title)), ...(await list(bin, title))].find((entry) => entry.title === title)!;
+    return { api, personal, list, find, bin };
+  };
+
+  it("restores an Entry to the Group it was deleted from, as Undo does", async () => {
+    const { api, personal, find } = await setup();
+    const github = await find("GitHub");
+    await api.deleteEntry(personal.id, github.id);
+    expect((await find("GitHub")).inRecycleBin).toBe(true);
+    expect(await api.restoreEntry(personal.id, github.id)).toBe(github.group);
+    expect(await find("GitHub")).toMatchObject({ group: github.group, inRecycleBin: false });
+  });
+
+  it("restores an Entry deleted before keefast to its recorded Group, and refuses one outside the Recycle Bin", async () => {
+    const { api, personal, find } = await setup();
+    const yahoo = await find("Old Yahoo");
+    const email = (await find("Proton Mail")).group;
+    expect(await api.restoreEntry(personal.id, yahoo.id)).toBe(email);
+    const again = await api.restoreEntry(personal.id, yahoo.id).catch((error) => error);
+    expect(again).toBeInstanceOf(ApiError);
+  });
+
+  it("empties the Recycle Bin for good in one action", async () => {
+    const { api, personal, list, bin } = await setup();
+    expect((await list(bin)).length).toBeGreaterThan(0);
+    const emptied = await api.emptyRecycleBin(personal.id);
+    expect(emptied.entries).toBeGreaterThan(0);
+    expect(await list(bin)).toEqual([]);
+    expect(await api.emptyRecycleBin(personal.id)).toEqual({ entries: 0, groups: 0 });
+  });
+
+  it("duplicates an Entry beside it under a new UUID, without its history", async () => {
+    const { api, personal, find, list } = await setup();
+    const github = await find("GitHub");
+    const copy = await api.duplicateEntry(personal.id, github.id);
+    expect(copy).not.toBe(github.id);
+    const made = (await list()).find((entry) => entry.id === copy)!;
+    expect(made).toMatchObject({ title: "GitHub - Copy", group: github.group, username: github.username });
+    expect((await api.getEntry(personal.id, copy)).historyCount).toBe(0);
+    const binned = await find("Old Yahoo");
+    expect(await api.duplicateEntry(personal.id, binned.id).catch((error) => error)).toBeInstanceOf(ApiError);
+  });
+
+  it("moves, tags, colours, deletes and restores several Entries at once, saying which it skipped", async () => {
+    const { api, personal, find } = await setup();
+    const [a, b] = [await find("GitHub"), await find("Google")];
+    const keys = [{ vault: personal.id, entry: a.id }, { vault: personal.id, entry: b.id }];
+    const to = (await find("Proton Mail")).group;
+
+    const moved = await api.moveEntries(personal.id, keys, to);
+    expect(moved.done.map((key) => key.entry)).toEqual([a.id]);
+    expect(moved.skipped.map((key) => key.entry)).toEqual([b.id]);
+
+    await api.editEntries(keys, { kind: "addTags", text: "shared, work" });
+    expect((await find("GitHub")).tags).toEqual(expect.arrayContaining(["shared", "work"]));
+    await api.editEntries(keys, { kind: "setColor", color: "red" });
+    expect((await find("Google")).color).toBe("red");
+
+    expect(await api.entriesDeletedForGood(keys)).toBe(0);
+    const deleted = await api.deleteEntries(keys);
+    expect(deleted.done).toHaveLength(2);
+    expect((await find("GitHub")).inRecycleBin).toBe(true);
+    expect(await api.entriesDeletedForGood(keys)).toBe(2);
+
+    const restored = await api.restoreEntries(keys);
+    expect(restored.done).toHaveLength(2);
+    expect(await find("GitHub")).toMatchObject({ group: to, inRecycleBin: false });
+  });
+
+  it("remembers which Groups are collapsed in the sidebar", async () => {
+    const { api, find } = await setup();
+    const group = (await find("GitHub")).group;
+    await api.setGroupCollapsed(group, true);
+    expect((await api.getSettings()).collapsedGroups).toEqual([group]);
+    await api.setGroupCollapsed(group, false);
+    expect((await api.getSettings()).collapsedGroups).toEqual([]);
   });
 });

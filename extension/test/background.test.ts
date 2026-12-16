@@ -12,6 +12,12 @@ function createBrowserMock(keefast: FakeKeefast) {
     onPermissionsAdded: [] as (() => void | Promise<void>)[],
     onPermissionsRemoved: [] as (() => void | Promise<void>)[],
     onTabRemoved: [] as ((tabId: number) => void)[],
+    onTabActivated: [] as (() => void)[],
+    onTabUpdated: [] as ((
+      tabId: number,
+      change: { url?: string; status?: string },
+      tab?: { url?: string },
+    ) => void)[],
     onInstalled: [] as (() => void)[],
     onContextMenuClicked: [] as ((
       info: { menuItemId: string | number; frameUrl?: string },
@@ -21,13 +27,33 @@ function createBrowserMock(keefast: FakeKeefast) {
 
   let allSitesGranted = false;
   const registeredScripts = new Map<string, { id: string; allFrames?: boolean }>();
-  const openTabs = new Map<number, { id: number; url?: string; page?: InspectedPage }>();
+  const openTabs = new Map<
+    number,
+    {
+      id: number;
+      url?: string;
+      page?: InspectedPage;
+      /** The tab's frames' pages, by frame id. */
+      frames?: Map<number, InspectedPage>;
+      /** The frame the page's focus is on, and that frame's on a sign-in field. */
+      focusedFrame?: number;
+    }
+  >();
   const sentTabMessages: { tabId: number; message: unknown; options?: unknown }[] = [];
   const executedScripts: { target: { tabId: number; allFrames?: boolean; documentIds?: string[] }; files?: string[] }[] = [];
-  const filledTabs: { tabId: number; origin: string; credentials: Credentials }[] = [];
+  const filledTabs: {
+    tabId: number;
+    origin: string;
+    credentials: Credentials;
+    frameId?: number;
+  }[] = [];
   let popupOpened = 0;
   const contextMenuItems: { id: string; title?: string }[] = [];
-  const badges = new Map<number, string>();
+  /** The toolbar button's badge text: by tab, and for every tab under `undefined`. */
+  const badges = new Map<number | undefined, string | null>();
+  const titles = new Map<number | undefined, string>();
+  /** What the service worker told the extension's own pages, such as the popup. */
+  const sentRuntimeMessages: unknown[] = [];
 
   const browser = {
     runtime: {
@@ -50,6 +76,9 @@ function createBrowserMock(keefast: FakeKeefast) {
         addListener: (fn: () => void) => listeners.onInstalled.push(fn),
       },
       onStartup: { addListener: () => {} },
+      sendMessage: vi.fn(async (message: unknown) => {
+        sentRuntimeMessages.push(message);
+      }),
     },
     storage: {
       local: {
@@ -78,7 +107,12 @@ function createBrowserMock(keefast: FakeKeefast) {
       }),
       executeScript: vi.fn(
         async (injection: {
-          target: { tabId: number; allFrames?: boolean; documentIds?: string[] };
+          target: {
+            tabId: number;
+            allFrames?: boolean;
+            documentIds?: string[];
+            frameIds?: number[];
+          };
           files?: string[];
           func?: (...args: unknown[]) => unknown;
           args?: unknown[];
@@ -90,12 +124,33 @@ function createBrowserMock(keefast: FakeKeefast) {
           const tab = openTabs.get(injection.target.tabId);
           if (!tab?.page) return [{ result: undefined }];
           const source = injection.func?.toString() ?? "";
+          if (injection.target.allFrames && source.includes("activeElement")) {
+            // Where the user's focus is, frame by frame.
+            if (!allSitesGranted) throw new Error("Cannot access contents of the page's frames");
+            return [
+              { frameId: 0, result: { protocol: "https:", onFrame: tab.focusedFrame !== undefined, inField: false } },
+              ...[...(tab.frames ?? new Map()).keys()].map((frameId) => ({
+                frameId,
+                result: { protocol: "https:", onFrame: false, inField: frameId === tab.focusedFrame },
+              })),
+            ];
+          }
+          const frameId = injection.target.frameIds?.[0];
+          const page = frameId === undefined || frameId === 0 ? tab.page : tab.frames?.get(frameId);
+          if (!page) throw new Error(`no frame ${frameId}`);
           if (source.includes("inspect")) {
-            return [{ result: tab.page }];
+            return [{ result: page }];
           }
           if (source.includes("fill(")) {
             const [origin, credentials] = (injection.args ?? []) as [string, Credentials];
-            filledTabs.push({ tabId: injection.target.tabId, origin, credentials });
+            // The page script fills only a document still at the origin asked for.
+            if (origin !== page.origin) return [{ result: false }];
+            filledTabs.push({
+              tabId: injection.target.tabId,
+              origin,
+              credentials,
+              ...(frameId ? { frameId } : {}),
+            });
             return [{ result: true }];
           }
           return [{ result: false }];
@@ -121,6 +176,13 @@ function createBrowserMock(keefast: FakeKeefast) {
       onRemoved: {
         addListener: (fn: (tabId: number) => void) => listeners.onTabRemoved.push(fn),
       },
+      onActivated: {
+        addListener: (fn: () => void) => listeners.onTabActivated.push(fn),
+      },
+      onUpdated: {
+        addListener: (fn: (typeof listeners.onTabUpdated)[number]) =>
+          listeners.onTabUpdated.push(fn),
+      },
     },
     commands: {
       onCommand: {
@@ -131,10 +193,13 @@ function createBrowserMock(keefast: FakeKeefast) {
       openPopup: vi.fn(async () => {
         popupOpened += 1;
       }),
-      setBadgeText: vi.fn(async ({ tabId, text }: { tabId: number; text: string }) => {
+      setBadgeText: vi.fn(async ({ tabId, text }: { tabId?: number; text: string | null }) => {
         badges.set(tabId, text);
       }),
       setBadgeBackgroundColor: vi.fn(async () => {}),
+      setTitle: vi.fn(async ({ tabId, title }: { tabId?: number; title: string }) => {
+        titles.set(tabId, title);
+      }),
     },
     contextMenus: {
       removeAll: vi.fn(async () => {
@@ -172,6 +237,8 @@ function createBrowserMock(keefast: FakeKeefast) {
     registeredScripts,
     contextMenuItems,
     badges,
+    titles,
+    sentRuntimeMessages,
     sendRuntimeMessage,
     get popupOpened() {
       return popupOpened;
@@ -186,9 +253,11 @@ let keefast: FakeKeefast;
 let mock: ReturnType<typeof createBrowserMock>;
 let storageState: Map<string, unknown>;
 
-async function loadBackground() {
+/** Starts the service worker, as the browser does, with keefast as `setUp` leaves it. */
+async function loadBackground(setUp: (keefast: FakeKeefast) => void = () => {}) {
   vi.resetModules();
   keefast = new FakeKeefast();
+  setUp(keefast);
   mock = createBrowserMock(keefast);
   storageState = new Map<string, unknown>();
 
@@ -638,5 +707,433 @@ describe("Main Entry, Shift+click and the context menu", () => {
     });
     expect(await fromPalette(1, { type: "copy", uuid: "0022" })).toBe(true);
     expect(keefast.copied).toEqual([{ uuid: "0022", field: "username", value: "bob@example.com" }]);
+  });
+});
+
+describe("keefast's status, live", () => {
+  const alice = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+
+  function openSignIn(tabId: number) {
+    mock.openTabs.set(tabId, {
+      id: tabId,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", signIn),
+    });
+  }
+
+  /** A message from the page script in `frameId` of tab 1. */
+  const fromPage = <T,>(message: unknown, frameId = 0) =>
+    mock.sendRuntimeMessage<T>(message, {
+      id: "ext-id",
+      tab: { id: 1, url: "https://shop.test/login" },
+      url: "https://shop.test/login",
+      frameId,
+    });
+
+  /** The toolbar button's badge text in every tab. */
+  const badge = () => mock.badges.get(undefined);
+
+  it("shows keefast's status on the toolbar button once the service worker starts", async () => {
+    await vi.waitFor(() => expect(badge()).toBe("!"));
+    expect(mock.titles.get(undefined)).toBe("keefast: pair this browser to fill sign-in forms");
+  });
+
+  it("shows it again after the browser restarts the service worker, without any news", async () => {
+    await loadBackground((keefast) => {
+      keefast.locked = true;
+    });
+
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    expect(mock.titles.get(undefined)).toBe("keefast is locked: unlock it in keefast");
+  });
+
+  it("shows keefast locking and unlocking at once, and tells the popup", async () => {
+    await pairExtension();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    expect(mock.sentRuntimeMessages).toContainEqual({ type: "status-changed", status: "locked" });
+
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(mock.sentRuntimeMessages.at(-1)).toEqual({ type: "status-changed", status: "paired" });
+  });
+
+  it("shows keefast isn't running once its native host goes", async () => {
+    await pairExtension();
+
+    keefast.disconnectAll();
+
+    await vi.waitFor(() => expect(badge()).toBe("off"));
+  });
+
+  it("drops the Entries it kept the moment keefast locks: nothing fills from them after", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    await mock.sendRuntimeMessage({ type: "entries", tab: 1 });
+
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    const filled = await mock.sendRuntimeMessage<{ ok: boolean; value: boolean }>({
+      type: "fill",
+      tab: 1,
+      uuid: "0011",
+    });
+    expect(filled).toEqual({ ok: true, value: false });
+    expect(mock.filledTabs).toEqual([]);
+  });
+
+  it("retries a Field icon click keefast was locked for once it unlocks, in that frame only", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [alice]);
+    openSignIn(1);
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+
+    const answer = await fromPage({ type: "field-click", field: "payment" }, 3);
+    expect(answer).toEqual({ kind: "unavailable", status: "locked" });
+    expect(retries()).toEqual([]);
+
+    keefast.unlock();
+
+    await vi.waitFor(() =>
+      expect(retries()).toEqual([
+        { tabId: 1, message: { type: "retry-field" }, options: { frameId: 3 } },
+      ]),
+    );
+    // Once: a later unlock retries nothing more.
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(retries()).toHaveLength(1);
+  });
+
+  const retries = () =>
+    mock.sentTabMessages.filter(
+      ({ message }) => (message as { type?: string }).type === "retry-field",
+    );
+
+  it("tells no page when keefast unlocks unless its tooltip waited for it", async () => {
+    await pairExtension();
+    keefast.lock();
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+
+    keefast.unlock();
+
+    await vi.waitFor(() => expect(badge()).toBe(""));
+    expect(retries()).toEqual([]);
+  });
+
+  it("brings keefast to the front from the popup and from a tooltip, while locked", async () => {
+    keefast.locked = true;
+
+    expect(await mock.sendRuntimeMessage({ type: "open-app" })).toEqual({ ok: true, value: null });
+    expect(await fromPage({ type: "open-app" }, 3)).toEqual({ ok: true, value: null });
+
+    expect(keefast.focused).toBe(2);
+  });
+
+  it("locks keefast from the popup's Lock Vaults once paired", async () => {
+    await pairExtension();
+
+    expect(await mock.sendRuntimeMessage({ type: "lock" })).toEqual({ ok: true, value: null });
+
+    expect(keefast.locked).toBe(true);
+    await vi.waitFor(() => expect(badge()).toBe("lock"));
+  });
+
+  it("asks keefast to lock or come to the front only when asked", async () => {
+    await pairExtension();
+    keefast.lock();
+    keefast.unlock();
+    await vi.waitFor(() => expect(badge()).toBe(""));
+
+    const actions = keefast.received.map(({ action }) => action);
+    expect(actions).not.toContain("lock-database");
+    expect(actions).not.toContain("keefast-focus-app");
+    expect(keefast.focused).toBe(0);
+  });
+
+  it("asks again on a tab switch while keefast wasn't running", async () => {
+    await loadBackground((keefast) => {
+      keefast.running = false;
+    });
+    await vi.waitFor(() => expect(badge()).toBe("off"));
+    keefast.running = true;
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      mock.listeners.onTabActivated.forEach((listener) => listener());
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await vi.waitFor(() => expect(badge()).toBe("!"));
+  });
+});
+
+describe("logins submitted with the Field icons on", () => {
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+  const pageSender = (url: string, frameId = 0, tabUrl = url) => ({
+    id: "ext-id",
+    tab: { id: 1, url: tabUrl },
+    url,
+    frameId,
+  });
+  /** Tells the service worker, as a page's script would, and waits for keefast to be asked. */
+  const tell = (message: object, sender = pageSender("https://shop.test/login")) =>
+    mock.sendRuntimeMessage(message, sender);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const actions = () => keefast.received.map(({ action }) => action);
+
+  it("are offered to keefast to save, without asking it the site's Entries", async () => {
+    await pairExtension();
+    const before = actions().length;
+
+    await tell({
+      type: "submitted",
+      login: { username: "alice@example.com", password: "s3cret" },
+      submitUrl: "https://shop.test/session",
+    });
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({
+        url: "https://shop.test/login",
+        login: "alice@example.com",
+        password: "s3cret",
+      }),
+    ]);
+    expect(actions().slice(before)).not.toContain("get-logins");
+  });
+
+  it("are saved whole over a 2-step sign-in, its first step telling keefast nothing", async () => {
+    await pairExtension();
+    const before = actions().length;
+
+    await tell({ type: "username-step", username: "alice@example.com" });
+    await settled();
+    expect(actions()).toHaveLength(before);
+
+    await tell({ type: "submitted", login: { username: "", password: "s3cret" } });
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "alice@example.com", password: "s3cret" }),
+    ]);
+  });
+
+  it("forget a first step's username once the tab goes to another site, or closes", async () => {
+    await pairExtension();
+    await tell({ type: "username-step", username: "alice@example.com" });
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { status: "loading", url: "https://elsewhere.test/" });
+    }
+    await tell({ type: "submitted", login: { username: "", password: "s3cret" } });
+
+    await tell({ type: "username-step", username: "bob@example.com" });
+    for (const listener of mock.listeners.onTabRemoved) listener(1);
+    await tell({ type: "submitted", login: { username: "", password: "hunter2" } });
+    await settled();
+
+    expect(keefast.saved.map(({ login }) => login)).toEqual(["", ""]);
+  });
+
+  it("are offered from a login frame for the frame's own site", async () => {
+    await pairExtension();
+
+    await tell(
+      { type: "submitted", login: { username: "alice", password: "s3cret" } },
+      pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+    );
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ url: "https://login.idp.test/frame", login: "alice" }),
+    ]);
+  });
+
+  it("start the Field icons with the user's settings, on focus only when asked", async () => {
+    expect(await tell({ type: "fields-start" })).toEqual({ show: true, onlyOnFocus: false });
+
+    storageState.set("local:fieldIconsOnFocus", true);
+    expect(await tell({ type: "fields-start" })).toEqual({ show: true, onlyOnFocus: true });
+
+    storageState.set("local:hiddenSites", ["https://shop.test"]);
+    expect(await tell({ type: "fields-start" })).toMatchObject({ show: false });
+  });
+
+  it("refuses a frame's new password field icon, as frames get none", () => {
+    const answered = mock.listeners.onMessage.map((listener) =>
+      listener(
+        { type: "field-click", field: "new-password" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+        () => {},
+      ),
+    );
+
+    expect(answered).toEqual([false]);
+  });
+
+  describe("a login form in a frame", () => {
+    const idp = { uuid: "0099", name: "IdP", username: "alice@idp.test", password: "idp-s3cret" };
+    const shop = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+
+    function openShopWithLoginFrame() {
+      mock.openTabs.set(1, {
+        id: 1,
+        url: "https://shop.test/",
+        page: page("https://shop.test/", { ...signIn, login: false, password: false }),
+        frames: new Map([[4, page("https://login.idp.test/frame", signIn)]]),
+      });
+    }
+
+    it("is filled there, from its icon, with the Entries keefast gives for the frame's site", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+
+      const answer = await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      expect(answer).toEqual({ kind: "filled" });
+      expect(mock.filledTabs).toEqual([
+        {
+          tabId: 1,
+          frameId: 4,
+          origin: "https://login.idp.test",
+          credentials: { username: "alice@idp.test", password: "idp-s3cret" },
+        },
+      ]);
+    });
+
+    it("never gets the page's Entries, and the palette names the frame's site", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      openShopWithLoginFrame();
+
+      const answer = await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      expect(answer).toEqual({ kind: "palette" });
+      expect(mock.filledTabs).toEqual([]);
+      const opened = mock.sentTabMessages.find(
+        ({ message }) => (message as { type?: string }).type === "open-palette",
+      )!;
+      // Over the page, never in the frame.
+      expect(opened.options).toEqual({ frameId: 0 });
+      const url = (opened.message as { url: string }).url;
+      const start = await mock.sendRuntimeMessage<{ ok: true; value: { site: string; entries: unknown[] } }>(
+        { type: "palette", token: new URL(url).hash.slice(1), request: { type: "open" } },
+        { id: "ext-id", tab: { id: 1 }, url },
+      );
+      expect(start.value).toMatchObject({ site: "login.idp.test", entries: [] });
+    });
+
+    it("is filled by the shortcut when the user is in it", async () => {
+      await pairExtension();
+      mock.setAllSitesGranted(true);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+      mock.openTabs.get(1)!.focusedFrame = 4;
+
+      for (const listener of mock.listeners.onCommand) await listener("fill", { id: 1 });
+
+      expect(mock.filledTabs).toEqual([
+        expect.objectContaining({ frameId: 4, origin: "https://login.idp.test" }),
+      ]);
+    });
+
+    it("is left for the page's form once the user clicks a Field icon in the page", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+      mock.openTabs.get(1)!.page = page("https://shop.test/", signIn);
+      await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      await tell({ type: "field-click", field: "login" }, pageSender("https://shop.test/", 0));
+
+      expect(mock.filledTabs.at(-1)).toEqual({
+        tabId: 1,
+        origin: "https://shop.test",
+        credentials: { username: "alice@example.com", password: "s3cret" },
+      });
+    });
+  });
+});
+
+describe("a tab going to another page", () => {
+  it("closes its Command palette, which no longer answers, but not for an address a script changes", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [
+      { uuid: "0011", name: "A", username: "a", password: "1" },
+      { uuid: "0022", name: "B", username: "b", password: "2" },
+    ]);
+    mock.openTabs.set(1, {
+      id: 1,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", {
+        login: true,
+        password: true,
+        totp: false,
+        newPassword: false,
+        payment: false,
+      }),
+    });
+    for (const listener of mock.listeners.onCommand) await listener("fill", { id: 1 });
+    const opened = mock.sentTabMessages.find(
+      ({ message }) => (message as { type?: string }).type === "open-palette",
+    )!;
+    const url = (opened.message as { url: string }).url;
+    const fromPalette = () =>
+      mock.listeners.onMessage.map((listener) =>
+        listener(
+          { type: "palette", token: new URL(url).hash.slice(1), request: { type: "open" } },
+          { id: "ext-id", tab: { id: 1 }, url },
+          () => {},
+        ),
+      );
+    expect(fromPalette()).toEqual([true]);
+
+    // A single-page site changing its address keeps the palette.
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { url: "https://shop.test/login#password" }, { url: "https://shop.test/login#password" });
+    }
+    expect(fromPalette()).toEqual([true]);
+
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { status: "loading", url: "https://shop.test/account" });
+    }
+
+    expect(fromPalette()).toEqual([false]);
   });
 });

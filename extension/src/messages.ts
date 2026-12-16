@@ -16,7 +16,11 @@ export type Request =
   /** Shows keefast in the sign-in fields of the tab's site again, after the user hid it. */
   | { type: "show-on-site"; tab: number }
   /** Pins `uuid` as the tab's site's Main Entry, or clears it when `null`. */
-  | { type: "set-main"; tab: number; uuid: string | null };
+  | { type: "set-main"; tab: number; uuid: string | null }
+  /** Has keefast lock every Vault: the user clicked Lock Vaults. */
+  | { type: "lock" }
+  /** Brings keefast's window to the front: the user clicked Open keefast. */
+  | { type: "open-app" };
 
 export type Answer<T> = { ok: true; value: T } | { ok: false; reason: FailureReason };
 
@@ -31,7 +35,15 @@ export interface Answers {
   "fill-generated": boolean;
   "show-on-site": null;
   "set-main": null;
+  lock: null;
+  "open-app": null;
 }
+
+/**
+ * What the service worker tells the popup, if it is open, unasked: keefast's status changed. Sent
+ * to the extension's own pages only, never to a page's scripts.
+ */
+export type PopupMessage = { type: "status-changed"; status: Status };
 
 /** What the command palette is open for: Entries, a new password, a Card, or copying a field. */
 export type PaletteMode = "entries" | "generate" | "payment" | "copy";
@@ -110,25 +122,40 @@ export type FieldClickAnswer =
   | { kind: "unavailable"; status: Exclude<Status, "paired"> | "failed" };
 
 /**
- * What the scripts in a page tell and ask the service worker. Those in a page's frames only show
- * keefast in payment fields: they ask whether to (`fields-start`), say a payment field's icon
- * was clicked, and connect.
+ * What the scripts in a page tell and ask the service worker. Those in a page's frames show
+ * keefast in sign-in, 2FA and payment fields, not new password fields: they ask whether to
+ * (`fields-start`), say a field's icon was clicked, tell what the user submits there, and
+ * connect.
  */
 export type PageMessage =
-  /** A login the user submitted in a page the user filled. */
+  /** A login the user submitted, in a page the user filled or with the Field icons on. */
   | { type: "submitted"; login: SubmittedLogin; submitUrl?: string }
+  /** The username a sign-in's first step submitted alone, for its password step. */
+  | { type: "username-step"; username: string }
   /** Whether to show keefast in the page's sign-in fields: the user may have hidden it. */
   | { type: "fields-start" }
   /** The user clicked keefast's icon in a field; `choose` opens the Command palette directly. */
   | { type: "field-click"; field: FieldKind; choose?: boolean }
   /** The user asked, from a field's icon, to connect the browser to keefast. */
-  | { type: "connect" };
+  | { type: "connect" }
+  /** The user clicked Open keefast in a field icon's tooltip, keefast being locked. */
+  | { type: "open-app" };
+
+/** Whether to show keefast in a page's fields, and how. */
+export interface FieldsStart {
+  /** False when the user hid keefast on the site. */
+  show: boolean;
+  /** Shows a field's icon only while the user is in the field. */
+  onlyOnFocus: boolean;
+}
 
 export interface PageAnswers {
   submitted: null;
-  "fields-start": boolean;
+  "username-step": null;
+  "fields-start": FieldsStart;
   "field-click": FieldClickAnswer;
   connect: Answer<null>;
+  "open-app": Answer<null>;
 }
 
 /** What the service worker tells a page's top frame. */
@@ -137,4 +164,9 @@ export type TabMessage =
   | { type: "open-palette"; url: string }
   | { type: "close-palette" }
   /** Removes keefast's icons from the page's fields: the user hid keefast on the site. */
-  | { type: "hide-fields" };
+  | { type: "hide-fields" }
+  /**
+   * keefast unlocked: the frame's Field icon tooltip that said it was locked does again what the
+   * user clicked the icon for. Sent only to the frame the tooltip was shown in.
+   */
+  | { type: "retry-field" };

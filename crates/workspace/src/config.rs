@@ -1,7 +1,7 @@
 //! The app config: machine-local preferences, kept as TOML in the OS config directory. It never
 //! holds secrets (ADR 0005).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,10 @@ pub struct AppConfig {
     /// Whether keefast checks for updates on its own: `None` until the user is asked, as keefast
     /// makes no network requests they haven't agreed to (ADR 0014).
     pub check_for_updates: Option<bool>,
+    /// The Groups the user collapsed in the sidebar, by UUID in hex. A UI preference of this
+    /// machine, not the Vault file's `IsExpanded`, so collapsing one isn't an edit to save and
+    /// Merge (ADR 0002).
+    pub collapsed_groups: BTreeSet<String>,
     /// Where the window was and how big, as the user last left it; `None` until then, when it
     /// opens at its default size in the middle of the screen.
     pub window: Option<WindowGeometry>,
@@ -135,6 +139,7 @@ impl Default for AppConfig {
             shortcuts: BTreeMap::new(),
             close_to_tray: false,
             check_for_updates: None,
+            collapsed_groups: BTreeSet::new(),
             window: None,
             remember_key_files: true,
             key_files: HashMap::new(),
@@ -235,6 +240,9 @@ struct ConfigFile {
     /// Left out until the user is asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     check_for_updates: Option<bool>,
+    /// The UUIDs, in hex, of the Groups collapsed in the sidebar.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    collapsed_groups: BTreeSet<String>,
     remember_key_files: bool,
     /// `[window]`, left out until the window has been placed by the user. Read leniently: a
     /// table this version doesn't understand opens the window at its default place.
@@ -324,6 +332,7 @@ impl From<ConfigFile> for AppConfig {
             shortcuts: file.shortcuts,
             close_to_tray: file.close_to_tray,
             check_for_updates: file.check_for_updates,
+            collapsed_groups: file.collapsed_groups,
         }
     }
 }
@@ -361,6 +370,7 @@ impl From<&AppConfig> for ConfigFile {
             shortcuts: config.shortcuts.clone(),
             close_to_tray: config.close_to_tray,
             check_for_updates: config.check_for_updates,
+            collapsed_groups: config.collapsed_groups.clone(),
             remember_key_files: config.remember_key_files,
             window: config.window.and_then(|window| {
                 toml::Value::try_from(WindowFile {

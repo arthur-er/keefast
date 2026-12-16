@@ -118,6 +118,12 @@ export const commands = {
 	/**  Makes the Group the Vault's Browser group, where captured logins are saved. */
 	setBrowserGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_browser_group", { vault, group })),
 	/**
+	 *  Deletes everything in the Vault's Recycle Bin for good, keeping the Recycle Bin. Each
+	 *  deletion is recorded, as deleting for good records it, so a Merge with another copy of the
+	 *  Vault file doesn't bring it back. Ask first: it can't be undone.
+	 */
+	emptyRecycleBin: (vault: VaultId) => typedError<EmptiedRecycleBin, ApiError>(__TAURI_INVOKE("empty_recycle_bin", { vault })),
+	/**
 	 *  The Entry list. Plugins derive subtitles for Entries without a username after the Workspace
 	 *  is let go of, so a slow `derive` never holds it.
 	 */
@@ -158,6 +164,39 @@ export const commands = {
 	 *  disabled or the Entry is in it already. Ask first when `deletesForGood` says so.
 	 */
 	deleteEntry: (vault: VaultId, entry: EntryId) => typedError<null, ApiError>(__TAURI_INVOKE("delete_entry", { vault, entry })),
+	/**
+	 *  Moves an Entry out of the Recycle Bin, back to the Group it was deleted from when the Vault
+	 *  file says which and that Group is still outside the Recycle Bin, or else to the Vault's top
+	 *  Group, and returns where it went. Undoes a delete, too.
+	 */
+	restoreEntry: (vault: VaultId, entry: EntryId) => typedError<GroupId, ApiError>(__TAURI_INVOKE("restore_entry", { vault, entry })),
+	/**
+	 *  Makes a copy of an Entry beside it, titled "… - Copy", and returns it. The copy has the
+	 *  Entry's fields, attachments, tags, colour and TOTP, but not its history or the Access
+	 *  decisions remembered on it. An Entry in the Recycle Bin is not copied.
+	 */
+	duplicateEntry: (vault: VaultId, entry: EntryId) => typedError<EntryId, ApiError>(__TAURI_INVOKE("duplicate_entry", { vault, entry })),
+	/**
+	 *  Moves several Entries into a Group of `vault`. Entries of other Vaults stay where they are,
+	 *  and are skipped.
+	 */
+	moveEntries: (vault: VaultId, entries: EntryKey[], to: GroupId) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("move_entries", { vault, entries, to })),
+	/**
+	 *  Deletes several Entries: each to the Recycle Bin, or for good when it is in the Recycle Bin
+	 *  already or its Vault has none. Ask first when `entriesDeletedForGood` is more than 0.
+	 */
+	deleteEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("delete_entries", { entries })),
+	/**  How many of the Entries deleting would delete for good, rather than move to the Recycle Bin. */
+	entriesDeletedForGood: (entries: EntryKey[]) => typedError<number, ApiError>(__TAURI_INVOKE("entries_deleted_for_good", { entries })),
+	/**
+	 *  Moves several Entries out of the Recycle Bin, each back to the Group it was deleted from when
+	 *  the Vault file says which and that Group is still outside the Recycle Bin, or else to its
+	 *  Vault's top Group. This is how a delete is undone. Entries outside the Recycle Bin are
+	 *  skipped.
+	 */
+	restoreEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("restore_entries", { entries })),
+	/**  Tags or colours several Entries, keeping the version each replaces in its history. */
+	editEntries: (entries: EntryKey[], edit: EntriesEdit) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("edit_entries", { entries, edit })),
 	/**
 	 *  Forgets the Access decision remembered on the Entry for `host`, or for every host when none
 	 *  is given.
@@ -315,6 +354,11 @@ export const commands = {
 	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
+	/**
+	 *  Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
+	 *  Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
+	 */
+	setGroupCollapsed: (group: GroupId, collapsed: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_collapsed", { group, collapsed })),
 	/**
 	 *  Gives keefast's shortcut `name` these keys ("Ctrl J"), or its default keys back with `None`.
 	 *  Keys another of keefast's shortcuts, a running Plugin's command or text fields have are
@@ -510,10 +554,10 @@ export const commands = {
 	 */
 	answerAccess: (id: RequestId, allow: boolean, remember: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_access", { id, allow, remember })),
 	/**
-	 *  Saves the captured login where the user chose. A place it can't go is refused, and the login
-	 *  stays pending.
+	 *  Saves the captured login where the user chose, with the title and username they gave it. A
+	 *  place it can't go is refused, and the login stays pending.
 	 */
-	saveLogin: (id: RequestId, target: LoginTarget) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target })),
+	saveLogin: (id: RequestId, target: LoginTarget, edits: LoginEdits) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target, edits })),
 	/**  Turns the captured login down: nothing is saved. */
 	cancelLogin: (id: RequestId) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_login", { id })),
 	/**
@@ -698,6 +742,8 @@ export type AppSettings = {
 	downloadFavicons: boolean,
 	generator: GeneratorOptions,
 	paneWidths: PaneWidthsView,
+	/**  The Groups the user collapsed in the sidebar, on this machine. */
+	collapsedGroups: GroupId[],
 	/**
 	 *  The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
 	 *  their defaults. Only those the user changed.
@@ -881,11 +927,36 @@ export type DropboxStatus = {
 	connecting: boolean,
 };
 
+/**  What emptying the Recycle Bin deleted for good. */
+export type EmptiedRecycleBin = {
+	/**  Entries, those in Groups inside the Recycle Bin included. */
+	entries: number,
+	groups: number,
+};
+
 /**  The cipher and key derivation a Vault file is encrypted with. */
 export type EncryptionSettings = {
 	cipher: CipherChoice,
 	kdf: KdfChoice,
 };
+
+/**  What a change to several Entries did. */
+export type EntriesChanged = {
+	/**  The Entries it was made to, in the order given. */
+	done: EntryKey[],
+	/**
+	 *  Those it couldn't be made to: gone since they were selected, in a Vault that locked, in
+	 *  another Vault than the Group they were to move to, or already there.
+	 */
+	skipped: EntryKey[],
+};
+
+/**  A change to make to several Entries. */
+export type EntriesEdit = 
+/**  Adds tags, split on commas and semicolons as KeePass does, to those that haven't them. */
+{ kind: "addTags"; text: string } | 
+/**  Marks them with a colour, or with `null` takes it off. */
+{ kind: "setColor"; color: Color | null };
 
 /**  What the Entry editor's Agents section shows for an Entry. */
 export type EntryAgentAccess = {
@@ -1276,6 +1347,14 @@ export type LockAnswer =
 "discard" | 
 /**  Don't lock the Vault (only when the user asked for the lock). */
 "cancel";
+
+/**  What the user changed of a captured login before saving it. */
+export type LoginEdits = {
+	/**  The new Entry's title, instead of the site's host; an Entry updated keeps its own. */
+	title: string | null,
+	/**  The username to save, instead of the one captured. */
+	username: string | null,
+};
 
 export type LoginOption = {
 	/**  `None` for a heading. */

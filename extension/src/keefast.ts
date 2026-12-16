@@ -1,6 +1,7 @@
 // Talking to the running keefast app through its native host, in the KeePassXC-Browser
 // protocol (ADR 0003). The extension holds no secrets of its own (ADR 0001): it never asks for
-// a master password, and only asks keefast for an Entry when the user wants to fill it.
+// a master password, and only asks keefast for an Entry when the user wants to fill it. It hears
+// keefast's news unasked, a Vault locking or unlocking, and the connection ending, as events.
 import nacl from "tweetnacl";
 import { decodeBase64, encodeBase64, incrementNonce, randomNonce } from "./crypto";
 import { type CardValues, PAYMENT_TOKENS, type PaymentToken } from "./payment";
@@ -102,6 +103,22 @@ export interface PairingStatus {
 
 export type FailureReason = "not-running" | "locked" | "denied" | "failed";
 
+/**
+ * What the client tells its listeners: keefast said, unasked, that a Vault locked or unlocked;
+ * the connection to keefast ended; or a request found out keefast's {@link Status}.
+ */
+export type KeefastEvent =
+  | { type: "locked" }
+  | { type: "unlocked" }
+  | { type: "disconnected" }
+  | { type: "status"; status: Status };
+
+/** keefast's news, as KeePassXC broadcasts it with no `requestID`, and the event each is. */
+const BROADCASTS = new Map<unknown, KeefastEvent>([
+  ["database-locked", { type: "locked" }],
+  ["database-unlocked", { type: "unlocked" }],
+]);
+
 export class KeefastError extends Error {
   constructor(
     readonly reason: FailureReason,
@@ -147,20 +164,37 @@ export class KeefastClient {
   private ready?: Promise<Session>;
   private readonly clientId = encodeBase64(nacl.randomBytes(24));
   private nextRequest = 0;
+  private readonly listeners = new Set<(event: KeefastEvent) => void>();
 
   constructor(
     private readonly connect: () => NativePort,
     private readonly store: PairingStore,
   ) {}
 
+  /** Calls `listener` with each {@link KeefastEvent} from now on, until the returned stop. */
+  onEvent(listener: (event: KeefastEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
   /** Whether keefast is running, unlocked, and paired with the extension. */
   async status(): Promise<Status> {
+    return this.told(await this.findStatus());
+  }
+
+  private async findStatus(): Promise<Status> {
     try {
       await this.checkUnlocked();
       return (await this.provenPairing()) ? "paired" : "unpaired";
     } catch (error) {
       return statusOf(error);
     }
+  }
+
+  /** Tells the listeners the status a request found, and gives it back. */
+  private told(status: Status): Status {
+    this.emit({ type: "status", status });
+    return status;
   }
 
   /**
@@ -170,6 +204,12 @@ export class KeefastClient {
    * nothing from it until it is paired (ADR 0005).
    */
   async pairingStatus(): Promise<PairingStatus> {
+    const found = await this.findPairingStatus();
+    this.told(found.status);
+    return found;
+  }
+
+  private async findPairingStatus(): Promise<PairingStatus> {
     try {
       const shown = await this.checkUnlocked();
       let paired = false;
@@ -206,6 +246,7 @@ export class KeefastClient {
     const pairing = { id: String(reply.id), key: idKey };
     // A Pairing's name is unique only within its Vault: another Vault's of the same name stays.
     await this.store.save([...(await this.store.load()), pairing]);
+    this.told("paired");
     return pairing;
   }
 
@@ -425,6 +466,29 @@ export class KeefastClient {
   }
 
   /**
+   * Asks keefast to lock every Vault, when the user clicks Lock Vaults: never on the extension's
+   * own. keefast takes it only from an extension that proved a Pairing with an open Vault on
+   * this connection (`lock-database`, ADR 0003), so this proves one first. keefast may save or
+   * ask the user about unsaved changes before it locks; the `locked` event says when it has.
+   */
+  async lockVaults(): Promise<void> {
+    if (!(await this.provenPairing())) {
+      throw new KeefastError("failed", "The extension isn't paired with an open Vault");
+    }
+    await this.sendEncrypted("lock-database", {});
+  }
+
+  /**
+   * Asks keefast to bring its window to the front, from the Tray if it is hidden there, when
+   * the user clicks Open keefast, so they can unlock it there: never on the extension's own.
+   * keefast's own protocol extension (`keefast-focus-app`, ADR 0003), answered while every Vault
+   * is locked. It doesn't start keefast, which is the user's to do (ADR 0001).
+   */
+  async focusApp(): Promise<void> {
+    await this.sendEncrypted("keefast-focus-app", {});
+  }
+
+  /**
    * Fails unless keefast is running with a Vault open. Gives the hash of the Vault keefast deals
    * with the browser in, if keefast says it.
    */
@@ -543,9 +607,14 @@ export class KeefastClient {
     return session;
   }
 
-  /** Ends a session, failing its requests still waiting, so the next request reconnects. */
+  /**
+   * Ends a session, failing its requests still waiting, so the next request reconnects. Ending
+   * the current one tells the listeners: keefast can't tell this extension anything more until
+   * it reconnects.
+   */
   private close(session: Session, error?: KeefastError): void {
-    if (this.session === session) {
+    const current = this.session === session;
+    if (current) {
       this.session = undefined;
       this.ready = undefined;
       session.port.disconnect();
@@ -554,6 +623,17 @@ export class KeefastClient {
     session.pending.clear();
     const reason = error ?? notRunning();
     pending.forEach(({ reject }) => reject(reason));
+    if (current) this.emit({ type: "disconnected" });
+  }
+
+  private emit(event: KeefastEvent): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // One listener failing doesn't keep the event from the others.
+      }
+    }
   }
 
   private request(session: Session, message: Message, waitsForUser = false): Promise<Message> {
@@ -579,6 +659,13 @@ export class KeefastClient {
   }
 
   private receive(session: Session, reply: Message): void {
+    if (reply.requestID === undefined) {
+      // keefast's news, which answers no request. Only the current session's: an old one's
+      // port may still deliver what was on its way.
+      const event = BROADCASTS.get(reply.action);
+      if (event && this.session === session) this.emit(event);
+      return;
+    }
     const requestID = String(reply.requestID);
     const pending = session.pending.get(requestID);
     if (!pending) return;

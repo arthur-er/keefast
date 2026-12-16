@@ -87,3 +87,50 @@ describe("A toast counting down to the clipboard clearing", () => {
     expect(screen.getByText("Clipboard cleared")).toBeTruthy();
   });
 });
+
+describe("A toast with an action, as Undo after a delete", () => {
+  it("offers the action, which hides the toast and runs once", () => {
+    const undo = vi.fn();
+    render(<Toaster />);
+
+    act(() => {
+      toast("Moved to the Recycle Bin", { action: { label: "Undo", run: undo } });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "Undo" }).click();
+    });
+
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("stays up longer than a plain toast, so there is time to reach for it", () => {
+    render(<Toaster />);
+
+    act(() => {
+      toast("Moved to the Recycle Bin", { action: { label: "Undo", run: () => {} } });
+    });
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("is not hidden when the clipboard is cleared", () => {
+    render(<Toaster />);
+
+    act(() => {
+      toast("Moved to the Recycle Bin", { action: { label: "Undo", run: () => {} } });
+    });
+    act(() => {
+      dismissCountdownToast();
+    });
+
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+});

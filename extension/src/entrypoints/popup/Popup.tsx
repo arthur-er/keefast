@@ -2,10 +2,12 @@
 // Entries to fill, with their TOTP codes on a 2FA step and the site's Main Entry first, pinned
 // and unpinned there, and fills new passwords from keefast's generator. Its settings turn
 // keefast's icons in sign-in fields on and off, and say what a pick in the palette remembers.
-// It never asks for a master password: keefast is unlocked in keefast itself (ADR 0001).
-import { useCallback, useEffect, useMemo, useState } from "react";
+// It never asks for a master password: keefast is unlocked in keefast itself (ADR 0001), which
+// Open keefast brings to the front. It follows keefast locking and unlocking while open, and its
+// Lock Vaults locks keefast.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browser, type Browser } from "wxt/browser";
-import { Pin, PinOff, RefreshCw } from "lucide-react";
+import { Lock, Pin, PinOff, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,16 +17,29 @@ import { Switch } from "@/components/ui/switch";
 import type { EntrySummary } from "@/companion";
 import { explain } from "@/explain";
 import { type PageFields, isTwoFactorStep } from "@/forms";
-import type { FailureReason } from "@/keefast";
-import type { Answer, Answers, Request } from "@/messages";
-import { ALL_SITES, addSiteOnPick, autoSetMainOnPick, hiddenSites } from "@/settings";
+import type { FailureReason, Status } from "@/keefast";
+import type { Answer, Answers, PopupMessage, Request } from "@/messages";
+import {
+  ALL_SITES,
+  addSiteOnPick,
+  autoSetMainOnPick,
+  fieldIconsOnFocus,
+  hiddenSites,
+} from "@/settings";
 
 async function ask<R extends Request>(request: R): Promise<Answer<Answers[R["type"]]>> {
   return browser.runtime.sendMessage(request);
 }
 
 type View =
-  | { kind: "message"; title: string; detail?: string; retry?: boolean }
+  | {
+      kind: "message";
+      title: string;
+      detail?: string;
+      retry?: boolean;
+      /** Offers Open keefast: keefast runs, locked. */
+      openApp?: boolean;
+    }
   | { kind: "pair" }
   | {
       kind: "entries";
@@ -36,7 +51,7 @@ type View =
 
 function failure(reason: FailureReason, retry = false): View {
   const [title, detail] = explain(reason);
-  return { kind: "message", title, detail, retry };
+  return { kind: "message", title, detail, retry, openApp: reason === "locked" };
 }
 
 async function activeTab(): Promise<Browser.tabs.Tab | undefined> {
@@ -48,6 +63,9 @@ export function Popup() {
   const [view, setView] = useState<View>({ kind: "message", title: "Connecting to keefast…" });
   // With several Vaults open, the one keefast shows may not be paired yet, beside those that are.
   const [unpairedVault, setUnpairedVault] = useState(false);
+  // keefast's status as the popup last found it; Lock Vaults is offered once it is paired.
+  const [status, setStatus] = useState<Status>();
+  const shownStatus = useRef<Status>(undefined);
 
   const listEntries = useCallback(async () => {
     const tab = (await activeTab())?.id;
@@ -69,6 +87,8 @@ export function Popup() {
   const start = useCallback(async () => {
     setView({ kind: "message", title: "Connecting to keefast…" });
     const status = await ask({ type: "status" });
+    shownStatus.current = status.ok ? status.value.status : undefined;
+    setStatus(shownStatus.current);
     if (!status.ok) return setView(failure(status.reason, true));
     setUnpairedVault(status.value.status === "paired" && status.value.unpairedVault);
     switch (status.value.status) {
@@ -83,6 +103,33 @@ export function Popup() {
   }, [listEntries]);
 
   useEffect(() => void start(), [start]);
+
+  // keefast locked, unlocked, started or went while the popup is open: start again from its
+  // status, so a locked popup lists the page's Entries as soon as keefast unlocks.
+  useEffect(() => {
+    const onMessage = (message: PopupMessage) => {
+      if (message?.type !== "status-changed") return;
+      if (message.status !== shownStatus.current) void start();
+    };
+    browser.runtime.onMessage.addListener(onMessage);
+    return () => browser.runtime.onMessage.removeListener(onMessage);
+  }, [start]);
+
+  const openApp = async () => {
+    const opened = await ask({ type: "open-app" });
+    if (!opened.ok) setView(failure(opened.reason, true));
+  };
+
+  const lockVaults = async () => {
+    setView({
+      kind: "message",
+      title: "Locking keefast…",
+      detail: "If keefast asks about unsaved changes, answer there.",
+      retry: true,
+    });
+    const locked = await ask({ type: "lock" });
+    if (!locked.ok) setView(failure(locked.reason, true));
+  };
 
   const pair = async () => {
     setUnpairedVault(false);
@@ -102,12 +149,36 @@ export function Popup() {
       <header className="flex items-center gap-2 border-b px-3 py-2.5 font-semibold">
         <img src="/icons/icon-32.png" alt="" width={20} height={20} />
         keefast
+        {status === "paired" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            title="Lock every Vault in keefast"
+            onClick={() => void lockVaults()}
+          >
+            <Lock />
+            Lock Vaults
+          </Button>
+        )}
       </header>
       <main className="space-y-3 p-3" aria-live="polite">
         {view.kind === "message" && (
           <>
             <Message title={view.title} detail={view.detail} />
-            {view.retry && <Button onClick={() => void start()}>Try again</Button>}
+            {(view.openApp || view.retry) && (
+              <div className="flex gap-2">
+                {view.openApp && <Button onClick={() => void openApp()}>Open keefast</Button>}
+                {view.retry && (
+                  <Button
+                    variant={view.openApp ? "secondary" : "default"}
+                    onClick={() => void start()}
+                  >
+                    Try again
+                  </Button>
+                )}
+              </div>
+            )}
           </>
         )}
         {view.kind === "pair" && (
@@ -360,6 +431,7 @@ function Generator({ tab, fields }: { tab: number; fields: PageFields }) {
 /** The extension's settings, kept on this browser only. */
 function Settings() {
   const [fieldIcons, setFieldIcons] = useState(false);
+  const [onlyOnFocus, setOnlyOnFocus] = useState(false);
   const [addSite, setAddSite] = useState(true);
   const [autoSetMain, setAutoSetMain] = useState(true);
   const [hidden, setHidden] = useState<{ tab: number; host: string }>();
@@ -367,6 +439,7 @@ function Settings() {
   useEffect(() => {
     void (async () => {
       setFieldIcons(await browser.permissions.contains(ALL_SITES));
+      setOnlyOnFocus(await fieldIconsOnFocus.getValue());
       setAddSite(await addSiteOnPick.getValue());
       setAutoSetMain(await autoSetMainOnPick.getValue());
       const tab = await activeTab();
@@ -416,6 +489,16 @@ function Settings() {
           </Button>
         </div>
       )}
+      <Setting
+        id="icons-on-focus"
+        label="Show the icon only in the field I'm in"
+        detail="Keeps keefast's icon off the site's own icons. Pages opened from now on follow it."
+        checked={onlyOnFocus}
+        onChange={(on) => {
+          setOnlyOnFocus(on);
+          void fieldIconsOnFocus.setValue(on);
+        }}
+      />
       <Setting
         id="add-site"
         label="Add the site to Entries I fill from search"

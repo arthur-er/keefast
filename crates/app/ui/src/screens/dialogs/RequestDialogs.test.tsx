@@ -17,6 +17,8 @@ vi.mock("@/api", () => ({
     getEntry: () => new Promise(() => {}),
     getVaultSettings: () => new Promise(() => {}),
     getWorkspace: () => new Promise(() => {}),
+    saveLogin: vi.fn(() => new Promise(() => {})),
+    cancelLogin: vi.fn(() => Promise.resolve(null)),
   },
   errorMessage: String,
 }));
@@ -122,6 +124,7 @@ beforeEach(() => {
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
   vi.mocked(api.approvePairing).mockClear();
+  vi.mocked(api.saveLogin).mockClear();
   vi.mocked(api.denyPairing).mockClear();
   vi.mocked(api.answerQuit).mockClear();
 });
@@ -474,5 +477,63 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     expect(screen.getByRole("alertdialog", { name: "Let “Executor” in again?" })).toBeTruthy();
     expect(screen.queryByLabelText("Agent pairing name")).toBeNull();
     expect(screen.getByText(/paired already as/)).toBeTruthy();
+  });
+});
+
+describe("a captured sign-in", () => {
+  const newEntry = { kind: "newEntry", vault: 0, group: null } as const;
+  const update = { kind: "update", vault: 0, entry: "e1" } as const;
+  const login = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingLogin"]>> = {}) =>
+    snapshot({
+      pendingLogin: {
+        id: 9,
+        site: "shop.test",
+        username: "",
+        pairings: ["Chrome on my laptop"],
+        asked: NOW / 1000,
+        options: [
+          { target: update, label: "Shop", detail: null, icon: null, depth: 1 },
+          { target: newEntry, label: "Personal", detail: "Browser group", icon: null, depth: 1 },
+        ],
+        suggested: newEntry,
+        ...changes,
+      },
+    });
+  const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+
+  it("is saved with the title and username the user gave it", async () => {
+    show(login());
+    expect(field("Title").value).toBe("shop.test");
+    expect(field("Username").value).toBe("");
+
+    fireEvent.change(field("Title"), { target: { value: "My shop" } });
+    fireEvent.change(field("Username"), { target: { value: "carol@shop.test" } });
+    await act(async () => fireEvent.click(button(/^Save/)));
+
+    expect(api.saveLogin).toHaveBeenCalledWith(9, newEntry, {
+      title: "My shop",
+      username: "carol@shop.test",
+    });
+  });
+
+  it("updates an Entry keeping its title, with the username the user gave it", async () => {
+    show(login({ username: "carol", suggested: update }));
+    expect(screen.queryByLabelText("Title")).toBeNull();
+
+    fireEvent.change(field("Username"), { target: { value: "carol@shop.test" } });
+    await act(async () => fireEvent.keyDown(field("Username"), { key: "Enter" }));
+
+    expect(api.saveLogin).toHaveBeenCalledWith(9, update, { title: null, username: "carol@shop.test" });
+  });
+
+  it("leaves the arrows to the caret in a field, not to choosing where it goes", () => {
+    show(login());
+
+    fireEvent.keyDown(field("Username"), { key: "ArrowUp" });
+
+    expect(screen.getByLabelText("Title")).toBeTruthy();
+    const chosen = screen.getAllByRole("radio").filter((radio) => radio.getAttribute("aria-checked") === "true");
+    expect(chosen).toHaveLength(1);
+    expect(chosen[0]!.textContent).toContain("Personal");
   });
 });

@@ -4,13 +4,15 @@
 // Settings C; leaves when the Vault locks.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderOpen, Globe, Lock, PlugZap, Save, Shield, X } from "lucide-react";
+import { FolderOpen, Globe, Lock, PlugZap, Save, Shield, Trash2, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AccessPolicy, PairingView, VaultId, VaultSettings, VaultSummary } from "@/bindings";
-import { useAgentSettings, useVaultSettings, useWorkspace } from "@/api/queries";
+import type { AccessPolicy, GroupId, PairingView, VaultId, VaultSettings, VaultSummary } from "@/bindings";
+import { useAgentSettings, useGroups, useVaultSettings, useWorkspace } from "@/api/queries";
 import { Button, Popover, PopoverTrigger, Segmented, Switch, toast } from "@/kit";
 import { cn } from "@/lib/utils";
+import { findGroup } from "@/screens/dialogs/logic";
+import { emptyRecycleBin } from "@/screens/vault-browser/actions";
 import { useShell } from "@/shell/state";
 import { vaultStatus } from "@/shell/vaultStatus";
 
@@ -33,6 +35,7 @@ const POLICY_NOTE = "When a site asks for an Entry you haven't decided on for it
 
 const NAME_NOTE = "Shown in the sidebar and when a browser asks for logins.";
 const RECYCLE_NOTE = "Deleted Entries and Groups move to the Recycle Bin, so a delete can be undone.";
+const EMPTY_NOTE = "Deletes everything in the Recycle Bin for good.";
 
 export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?: string }) {
   const snapshot = useWorkspace().data;
@@ -92,6 +95,19 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
               </SettingRow>
             ),
           },
+          ...(summary.recycleBin
+            ? [
+                {
+                  id: "emptyRecycleBin",
+                  search: `Empty Recycle Bin ${EMPTY_NOTE} trash delete for good purge`,
+                  render: () => (
+                    <SettingRow label="Empty Recycle Bin" desc={EMPTY_NOTE}>
+                      <EmptyRecycleBinButton vault={vault} bin={summary.recycleBin!} />
+                    </SettingRow>
+                  ),
+                },
+              ]
+            : []),
         ]],
       },
       {
@@ -260,6 +276,20 @@ function VaultFileRow({ settings, summary }: { settings: VaultSettings; summary:
         <X /> Close
       </Button>
     </SettingRow>
+  );
+}
+
+/** Empties the Recycle Bin, after a confirmation that starts on Cancel. */
+function EmptyRecycleBinButton({ vault, bin }: { vault: VaultId; bin: GroupId }) {
+  const { actions } = useShell();
+  const groups = useGroups(vault).data;
+  const node = groups ? findGroup(groups, bin) : null;
+  const empty = !node || (node.totalEntries === 0 && node.children.length === 0);
+  return (
+    <Button variant="secondary" className="text-danger" disabled={empty} onClick={() => emptyRecycleBin(vault, node?.totalEntries ?? 0, actions)}>
+      <Trash2 />
+      Empty Recycle Bin…
+    </Button>
   );
 }
 
