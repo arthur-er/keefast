@@ -59,7 +59,8 @@ describe("General Settings", SLOW, () => {
   it("resets every changed shortcut once confirmed, Cancel first", async () => {
     const api = await settings((backend) => backend.setShortcut("history", "Ctrl J"));
     const set = vi.spyOn(api, "setShortcut");
-    const reset = screen.getByRole("button", { name: "Reset all shortcuts" });
+    // The shortcuts card comes once the settings are read.
+    const reset = await screen.findByRole("button", { name: "Reset all shortcuts" }, { timeout: 10_000 });
     await waitFor(() => expect(reset.hasAttribute("disabled")).toBe(false));
 
     fireEvent.click(reset);
