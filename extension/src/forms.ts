@@ -116,13 +116,16 @@ export function fillLogin(
   if (!fields) {
     return false;
   }
-  if (fields.username) {
+  let filled = false;
+  if (fields.username && username !== "") {
     setValue(fields.username, username);
+    filled = true;
   }
-  if (fields.password) {
+  if (fields.password && password !== "") {
     setValue(fields.password, password);
+    filled = true;
   }
-  return true;
+  return filled;
 }
 
 /**

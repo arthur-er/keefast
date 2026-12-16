@@ -256,6 +256,27 @@ describe("fillLogin", () => {
 
     expect(fillLogin(document, location.origin, alice)).toBe(false);
   });
+
+  it("keeps pre-filled fields intact when the Entry's username or password is empty", () => {
+    page(`<form><input id="user" type="text" value="prefilled@example.com"><input id="pass" type="password"></form>`);
+    const userEvents: string[] = [];
+    byId("user").addEventListener("input", () => userEvents.push("input"));
+    byId("user").addEventListener("change", () => userEvents.push("change"));
+
+    expect(fillLogin(document, location.origin, { username: "", password: "s3cret" })).toBe(true);
+    expect(byId("user").value).toBe("prefilled@example.com");
+    expect(byId("pass").value).toBe("s3cret");
+    expect(userEvents).toEqual([]);
+
+    page(`<form><input id="user" type="text"><input id="pass" type="password" value="existing"></form>`);
+    expect(fillLogin(document, location.origin, { username: "alice", password: "" })).toBe(true);
+    expect(byId("user").value).toBe("alice");
+    expect(byId("pass").value).toBe("existing");
+
+    page(`<form><input id="email" type="email" value="prefilled@example.com"></form>`);
+    expect(fillLogin(document, location.origin, { username: "", password: "s3cret" })).toBe(false);
+    expect(byId("email").value).toBe("prefilled@example.com");
+  });
 });
 
 /** A 6-digit code's fields, one for each digit. */
