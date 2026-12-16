@@ -63,7 +63,7 @@ impl EntryId {
 }
 
 /// KeePassXC reads every field whose name starts with this as another URL for the Entry.
-const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
+pub(crate) const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
 
 /// A field of an Entry besides its title, username, password, URL and notes.
 #[derive(Clone)]

@@ -23,7 +23,7 @@ mod secret_store;
 mod storage;
 mod unlock_secrets;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -33,9 +33,9 @@ use std::time::{Duration, SystemTime};
 use secrecy::ExposeSecret;
 
 use keefast_core::{
-    CustomIconId, EditError, Entry, EntryColor, EntryFields, EntryId, EntrySearch, EntrySort,
-    GeneratorError, Group, GroupId, KeyFileError, MergeSummary, OpenError, SaveError, Timestamp,
-    Totp, TotpCode, TotpError, Vault,
+    CustomIconId, EditError, Entry, EntryColor, EntryFields, EntryId, EntryOrder, EntrySearch,
+    EntrySort, GeneratorError, Group, GroupId, KeyFileError, MergeSummary, OpenError, SaveError,
+    Searched, Timestamp, Totp, TotpCode, TotpError, Vault,
 };
 use secrecy::SecretString;
 
@@ -1098,11 +1098,20 @@ impl Workspace {
                 .map_or(("", false), |field| {
                     (field.value.expose_secret(), field.protected)
                 }),
-            CopyField::TotpCode => {
+            CopyField::Notes => (entry.notes(), true),
+            CopyField::AdditionalUrl(index) => (
+                entry
+                    .additional_urls()
+                    .get(index)
+                    .map_or("", String::as_str),
+                false,
+            ),
+            CopyField::TotpCode | CopyField::NextTotpCode => {
+                let next = field == CopyField::NextTotpCode;
                 totp_code = zeroize::Zeroizing::new(
                     self.totp_code(vault, entry_id)
                         .and_then(Result::ok)
-                        .map(|code| code.code().to_owned())
+                        .map(|code| if next { code.next() } else { code.code() }.to_owned())
                         .unwrap_or_default(),
                 );
                 (totp_code.as_str(), true)
@@ -1376,16 +1385,17 @@ impl Workspace {
 
     /// The Entry list narrowed by a search: the Entries in scope that match, best match first
     /// and equally good ones in `sort` order. Entries that tie on both stay in the order their
-    /// Vaults were opened. Recently modified is always newest first.
+    /// Vaults were opened. Recently modified is always newest first. The search looks in the
+    /// name of the Group each Entry is in too.
     pub fn find_entries(
         &self,
         scope: EntryScope,
         search: &EntrySearch,
-        sort: EntrySort,
+        sort: impl Into<EntryOrder>,
     ) -> Vec<ListedEntry<'_>> {
         let sort = match scope {
-            EntryScope::Smart(_, SmartList::RecentlyModified) => EntrySort::Modified,
-            _ => sort,
+            EntryScope::Smart(_, SmartList::RecentlyModified) => EntrySort::Modified.into(),
+            _ => sort.into(),
         };
         let entries = match scope {
             EntryScope::Smart(vault, list) => self.smart_list(vault, list),
@@ -1414,7 +1424,28 @@ impl Workspace {
                 .flat_map(|group| listed(vault, group))
                 .collect(),
         };
-        search.rank(entries, |listed| listed.entry, sort)
+        if search.is_empty() {
+            return search.rank(entries, |listed| listed.entry, sort);
+        }
+        let mut groups: HashMap<VaultId, HashMap<EntryId, &str>> = HashMap::new();
+        for listed in &entries {
+            if let Some(open) = self.readable_vault(listed.vault) {
+                groups
+                    .entry(listed.vault)
+                    .or_insert_with(|| group_names(&open.vault));
+            }
+        }
+        search.rank_searched(
+            entries,
+            |listed| Searched {
+                entry: listed.entry,
+                group: groups
+                    .get(&listed.vault)
+                    .and_then(|names| names.get(&listed.entry.id()))
+                    .copied(),
+            },
+            sort,
+        )
     }
 
     /// The Entries the Vault's Smart list has, in Vault file order: count them for the sidebar.
@@ -1935,6 +1966,21 @@ fn listed(vault: VaultId, group: &Group) -> impl Iterator<Item = ListedEntry<'_>
     group
         .all_entries()
         .map(move |entry| ListedEntry { vault, entry })
+}
+
+/// The name of the Group each Entry of the Vault is in, for a search to look in.
+fn group_names(vault: &Vault) -> HashMap<EntryId, &str> {
+    fn walk<'a>(group: &'a Group, out: &mut HashMap<EntryId, &'a str>) {
+        for entry in group.entries() {
+            out.insert(entry.id(), group.name());
+        }
+        for child in group.groups() {
+            walk(child, out);
+        }
+    }
+    let mut names = HashMap::new();
+    walk(vault.root(), &mut names);
+    names
 }
 
 /// The Entries of a Vault, except those in its Recycle Bin.
