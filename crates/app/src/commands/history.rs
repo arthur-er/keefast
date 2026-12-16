@@ -141,7 +141,7 @@ pub async fn get_entry_history(
 }
 
 /// A version of the Entry, by its index in the history.
-fn old_version<'a>(found: &'a Entry, version: u32) -> ApiResult<&'a Entry> {
+fn old_version(found: &Entry, version: u32) -> ApiResult<&Entry> {
     found
         .history()
         .get(version as usize)
