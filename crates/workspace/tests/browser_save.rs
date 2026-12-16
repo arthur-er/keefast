@@ -9,10 +9,12 @@ mod support;
 
 use std::sync::Arc;
 
-use keefast_core::{DEFAULT_BROWSER_GROUP, EditError, EntryId, GroupId};
+use keefast_core::{
+    AccessDecision, DEFAULT_BROWSER_GROUP, DefaultAccessPolicy, EditError, EntryId, GroupId,
+};
 use keefast_workspace::{
-    AppConfig, ConnectionId, EditVaultError, EntryScope, LoginEdits, LoginTarget, Outgoing,
-    PendingLogin, UnlockSecrets, VaultId, VaultLocation, View, Workspace,
+    AccessAnswer, AppConfig, ConnectionId, EditVaultError, EntryScope, LoginEdits, LoginTarget,
+    Outgoing, PendingLogin, UnlockSecrets, VaultId, VaultLocation, View, Workspace,
 };
 use secrecy::ExposeSecret;
 use serde_json::Value;
@@ -641,6 +643,49 @@ fn the_same_password_under_another_username_still_asks_the_user() {
         browser
             .extension
             .set_login(EXAMPLE, "alice@example.com", "example-secret", None, None);
+
+    browser.ask(&sent);
+}
+
+#[test]
+fn a_login_of_an_entry_denied_the_site_still_asks_the_user() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    let key = browser.extension.id_key();
+    let asked = browser
+        .extension
+        .get_logins(EXAMPLE, None, &[("Home", &key)]);
+    assert_eq!(browser.request(&asked), None, "asks for an Access decision");
+    let access = browser.workspace.pending_access().unwrap();
+    browser.workspace.answer_access(
+        access.id,
+        AccessAnswer {
+            decision: AccessDecision::Deny,
+            remember: true,
+        },
+    );
+    let example = browser.entry_titled(vaults[0], "Example");
+    let entry = browser.workspace.entry(vaults[0], example).unwrap();
+    assert_eq!(
+        entry.access_decision(&["example.com".to_owned()]),
+        Some(AccessDecision::Deny)
+    );
+    let sent = browser
+        .extension
+        .set_login(EXAMPLE, "alice", "example-secret", None, None);
+
+    browser.ask(&sent);
+}
+
+#[test]
+fn a_login_in_a_vault_that_denies_by_default_still_asks_the_user() {
+    let (mut browser, vaults) = Browser::new(&[personal_vault()]);
+    browser
+        .workspace
+        .set_default_access_policy(vaults[0], DefaultAccessPolicy::AlwaysDeny)
+        .unwrap();
+    let sent = browser
+        .extension
+        .set_login(EXAMPLE, "alice", "example-secret", None, None);
 
     browser.ask(&sent);
 }

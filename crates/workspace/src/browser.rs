@@ -1270,15 +1270,20 @@ impl Workspace {
     }
 
     /// The open, paired Vault that already has a captured login: an Entry offered to its site
-    /// with the same username and password.
+    /// with the same username and password. An Entry denied the site, by its Access decision
+    /// or its Vault's Default access policy, doesn't count: answering for it would tell the
+    /// extension a login it may not have.
     fn vault_with_login(&self, request: &LoginRequest) -> Option<VaultId> {
         let site = Site::parse(&request.login.url)?;
+        let hosts = [site.host()];
         let password = request.login.password.expose_secret();
         self.login_vaults(request).into_iter().find(|&vault| {
             self.readable_vault(vault).is_some_and(|open| {
                 open.vault.entries_for_site(&site).iter().any(|found| {
                     found.entry.username() == request.login.username
                         && found.entry.password().expose_secret() == password
+                        && open.vault.access_decision(found.entry, &hosts)
+                            != Some(AccessDecision::Deny)
                 })
             })
         })
