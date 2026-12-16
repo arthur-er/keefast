@@ -112,6 +112,19 @@ export function GeneralSettings({ section }: { section?: string }) {
               </SettingRow>
             ),
           },
+          {
+            id: "rememberKeyFiles",
+            search: "Remember Key files Offer the Key file that last unlocked each Vault file again keyfile forget",
+            render: () => (
+              <SettingRow label="Remember Key files" desc="Offer the Key file that last unlocked each Vault file again. Only where it is is kept, never what it holds">
+                <Switch
+                  label="Remember Key files"
+                  checked={settings.rememberKeyFiles}
+                  onCheckedChange={(enabled) => change({ rememberKeyFiles: enabled }, () => api.setRememberKeyFiles(enabled))}
+                />
+              </SettingRow>
+            ),
+          },
         ]],
       },
       {

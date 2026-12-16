@@ -45,6 +45,19 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
   });
 
+  it("offers the Key file that last unlocked a Vault file, and forgets it with the setting", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    const locked = (await api.getWorkspace()).vaults.find((vault) => vault.state === "locked")!;
+    await api.unlockVault(locked.location, { password: "anything", keyFile: "/media/usb/Work.keyx" });
+    await api.lockVault(locked.id);
+    expect((await api.getWorkspace()).vaults.find((vault) => vault.id === locked.id)?.location.keyFile).toBe("/media/usb/Work.keyx");
+
+    await api.setRememberKeyFiles(false);
+
+    expect((await api.getWorkspace()).vaults.find((vault) => vault.id === locked.id)?.location.keyFile).toBeNull();
+  });
+
   it("refuses a wrong master password the way the app does", async () => {
     const api = unwrap(createMockBackend().commands);
     const locked = (await api.getWorkspace()).vaults.find((vault) => vault.state === "locked")!;

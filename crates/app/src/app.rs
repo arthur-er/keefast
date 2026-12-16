@@ -109,6 +109,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings::set_browser_integration,
             commands::settings::set_download_favicons,
             commands::settings::set_close_to_tray,
+            commands::settings::set_remember_key_files,
             commands::settings::set_pane_widths,
             commands::settings::set_shortcut,
             commands::settings::get_start_on_boot,

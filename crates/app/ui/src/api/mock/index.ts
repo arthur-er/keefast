@@ -82,6 +82,7 @@ class MockError extends Error {
   constructor(
     readonly kind: ErrorKind,
     message: string,
+    readonly detail: string | null = null,
   ) {
     super(message);
   }
@@ -113,7 +114,7 @@ function command<Args extends unknown[], T>(
       return { status: "ok", data: await run(...args) };
     } catch (error) {
       if (error instanceof MockError) {
-        return { status: "error", error: { kind: error.kind, message: error.message, detail: null } };
+        return { status: "error", error: { kind: error.kind, message: error.message, detail: error.detail } };
       }
       if (error instanceof PluginRefusal) {
         return { status: "error", error: { kind: "invalid", message: error.message, detail: error.detail } };
@@ -164,12 +165,13 @@ function estimateStrength(password: string): StrengthView {
   return strengthOf(bits);
 }
 
-function locationView(location: Location): LocationView {
+function locationView(location: Location, keyFile: string | null = null): LocationView {
   const name = location.path.split("/").pop()!.replace(/\.[^.]+$/, "");
   return {
     ...location,
     name,
     description: location.provider === "dropbox" ? `Dropbox: ${location.path}` : location.path,
+    keyFile,
   };
 }
 
@@ -265,6 +267,8 @@ interface MockState {
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
   pendingLock: { vault: number; canCancel: boolean } | null;
+  /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
+  keyFiles: Map<string, string>;
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
    * quit, so once nothing is unsaved the mock just stops waiting. */
   quitAsked: boolean;
@@ -325,8 +329,10 @@ function initialState(): MockState {
       shortcuts: {},
       closeToTray: false,
       checkForUpdates: null,
+      rememberKeyFiles: true,
     },
     pendingLock: null,
+    keyFiles: new Map(),
     quitAsked: false,
     pendingPairing: null,
     pendingAccess: null,
@@ -396,6 +402,7 @@ export type MockScene =
   | "configError"
   | "noTray"
   | "launched"
+  | "keyFileRemembered"
   | "agentHosts"
   | "agentPrompt"
   | "agentPrompt-shell"
@@ -773,7 +780,7 @@ export function createMockBackend(): Backend & {
         return {
           id: v.id,
           name: v.name,
-          location: locationView(v.location),
+          location: locationView(v.location, state.keyFiles.get(v.location.path) ?? null),
           state: v.locked ? "locked" : locking ? "locking" : "unlocked",
           unsavedChanges: !v.locked && v.unsaved,
           saving: !v.locked && v.saving,
@@ -797,7 +804,7 @@ export function createMockBackend(): Backend & {
             ? "unsaved"
             : "saved",
       vaultToUnlock: locked.find((v) => v.id === shown)?.id ?? locked[0]?.id ?? null,
-      recentVaults: state.recents.map(locationView),
+      recentVaults: state.recents.map((recent) => locationView(recent, state.keyFiles.get(recent.path) ?? null)),
       tags: [...tags].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
       pendingLock: state.pendingLock && {
         vault: state.pendingLock.vault,
@@ -966,6 +973,14 @@ export function createMockBackend(): Backend & {
       await new Promise((resolve) => setTimeout(resolve, 600));
       if (key.password === "wrong") throw new MockError("wrongKey", "Wrong master password or Key file.");
       if (!key.password && !key.keyFile) throw new MockError("wrongKey", "Wrong master password or Key file.");
+      if (key.keyFile?.includes("missing")) {
+        throw new MockError("notFound", "The Key file could not be found.", key.keyFile);
+      }
+      // The Key file that unlocked it is offered next time; none forgets one remembered.
+      if (state.settings.rememberKeyFiles) {
+        if (key.keyFile) state.keyFiles.set(location.path, key.keyFile);
+        else state.keyFiles.delete(location.path);
+      }
       const existing = state.vaults.find((v) => v.location.path === location.path);
       if (existing) {
         existing.locked = false;
@@ -1024,6 +1039,7 @@ export function createMockBackend(): Backend & {
     }),
     forgetRecent: command((location: Location) => {
       state.recents = state.recents.filter((r) => r.path !== location.path);
+      state.keyFiles.delete(location.path);
       changed();
       return null;
     }),
@@ -1439,6 +1455,12 @@ export function createMockBackend(): Backend & {
       state.settings.browserIntegration = enabled;
       // Turned on again, the native host registers anew: as the real one, it works this time.
       if (enabled) state.browserHosts = "ok";
+      changed();
+      return null;
+    }),
+    setRememberKeyFiles: command((enabled) => {
+      state.settings.rememberKeyFiles = enabled;
+      if (!enabled) state.keyFiles.clear();
       changed();
       return null;
     }),
@@ -2118,6 +2140,16 @@ export function createMockBackend(): Backend & {
         first.unsaved = true;
         state.pendingLock = { vault: first.id, canCancel: true };
         break;
+      case "keyFileRemembered": {
+        // Personal unlocked with a Key file, then locked: its card offers the Key file again.
+        const personal = state.vaults[0];
+        if (!personal) return;
+        state.keyFiles.set(personal.location.path, "/media/usb/Personal.keyx");
+        for (const recent of state.recents) state.keyFiles.set(recent.path, "/media/usb/Old.keyx");
+        personal.locked = true;
+        state.view = { scope: { kind: "vault", vault: personal.id }, entry: null };
+        break;
+      }
       case "quitUnsaved":
         if (!first) return;
         first.unsaved = true;

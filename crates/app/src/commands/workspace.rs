@@ -379,7 +379,7 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         .chain(workspace.locked_vaults().map(|locked| VaultSummary {
             id: locked.id().into(),
             name: locked.display_name(),
-            location: locked.location().into(),
+            location: location_view(workspace, locked.location()),
             state: VaultState::Locked,
             unsaved_changes: false,
             saving: false,
@@ -401,7 +401,10 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         view: View::from_workspace(&workspace.view()),
         save_status: workspace.save_status().into(),
         vault_to_unlock: workspace.vault_to_unlock().map(Into::into),
-        recent_vaults: workspace.closed_recent_vaults().map(Into::into).collect(),
+        recent_vaults: workspace
+            .closed_recent_vaults()
+            .map(|location| location_view(workspace, location))
+            .collect(),
         tags: workspace.tags().into_iter().map(str::to_owned).collect(),
         pending_lock: workspace.pending_lock().map(|vault| PendingLock {
             vault: vault.into(),
@@ -452,6 +455,18 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         dropbox_available: workspace.dropbox().is_some(),
         config_error: workspace.config_error().map(ToString::to_string),
     }
+}
+
+/// A Vault file's location to offer for unlocking, with the Key file that last unlocked it while
+/// that Key file is still there: one on a drive that isn't plugged in is offered again once it
+/// is, and stays remembered meanwhile.
+fn location_view(workspace: &Workspace, location: &ws::VaultLocation) -> LocationView {
+    let mut view = LocationView::from(location);
+    view.key_file = workspace
+        .remembered_key_file(location)
+        .filter(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned());
+    view
 }
 
 fn asked_entries(

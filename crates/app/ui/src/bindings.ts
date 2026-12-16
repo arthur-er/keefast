@@ -301,6 +301,11 @@ export const commands = {
 	 *  checks again whether the desktop has a Tray, which it may have gained since keefast started.
 	 */
 	setCloseToTray: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_close_to_tray", { enabled })),
+	/**
+	 *  Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+	 *  off, every Key file remembered so far is forgotten.
+	 */
+	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
 	/**
@@ -690,6 +695,8 @@ export type AppSettings = {
 	trayAvailable: boolean,
 	/**  Whether keefast checks for updates on its own; `None` until the user is asked. */
 	checkForUpdates: boolean | null,
+	/**  Whether the Key file that last unlocked each recent Vault file is offered again. */
+	rememberKeyFiles: boolean,
 	/**  Why the app config couldn't be read or saved, if it couldn't. */
 	configError: string | null,
 };
@@ -1232,6 +1239,8 @@ export type LocationView = {
 	name: string,
 	/**  Where it is, in full, saying which Storage provider holds it when it isn't local. */
 	description: string,
+	/**  The Key file that last unlocked it, to offer again, when keefast remembers one. */
+	keyFile: string | null,
 };
 
 /**  The user's answer when a Vault to lock has unsaved changes. */
