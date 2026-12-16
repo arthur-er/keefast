@@ -83,13 +83,24 @@ describe("a Pairing scope being picked", () => {
   it("never shows a Group Hidden from Agents, or one below it, as reached, the Whole Vault's included", () => {
     const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["github"] };
 
-    const marks = scopeMarks(hidden, "own", ["dev", "github"]);
+    const marks = scopeMarks(hidden, "own", ["dev"]);
 
     expect(marks.get("dev")).toBe("given");
     expect(marks.get("github")).toBe("hidden");
     expect(marks.get("ci")).toBe("hidden");
     expect(marks.get("personal")).toBe("out");
     expect(scopeMarks(hidden, "own", ["root"]).get("ci")).toBe("hidden");
+  });
+
+  it("marks a Group Hidden from Agents that the scope holds apart, so it shows ticked and can be taken out", () => {
+    const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["github"] };
+
+    const marks = scopeMarks(hidden, "own", ["github"]);
+
+    expect(marks.get("github")).toBe("hiddenGiven");
+    expect(marks.get("ci")).toBe("hidden");
+    expect(marks.get("dev")).toBe("out");
+    expect(scopeMarks(hidden, "own", ["root", "github"]).get("github")).toBe("hiddenGiven");
   });
 
   it("names no Group Hidden from Agents among the Groups a pairing reaches", () => {

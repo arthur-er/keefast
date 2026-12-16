@@ -317,15 +317,18 @@ export function fakeVaults(): MockVault[] {
         { id: "agent-claude", name: "claude", parent: "agents", icon: 0 },
         { id: "agent-agentes", name: "agentes-chat", parent: "agents", icon: 0 },
         { id: "agent-shared", name: "shared", parent: "agents", icon: 0 },
+        { id: "agent-codex", name: "codex", parent: "agents", icon: 0 },
         { id: "bin", name: "Recycle Bin", parent: "root", icon: 43 },
       ],
       agentGroup: "agents",
       agentPairings: [
-        { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "infra"], canCreate: false },
+        { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "saas", "servers"], canCreate: false },
+        { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
-      // The production servers stay out of every pairing's reach, the Whole Vault's included.
-      hiddenFromAgents: ["servers"],
+      // The production servers stay out of every pairing's reach, the Whole Vault's included,
+      // though claude was given them before they were hidden; and so does codex's own subgroup.
+      hiddenFromAgents: ["servers", "agent-codex"],
       recycleBin: "bin",
       recycleBinEnabled: true,
       browserGroup: null,

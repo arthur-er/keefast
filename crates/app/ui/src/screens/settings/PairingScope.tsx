@@ -3,16 +3,17 @@
 // Vault, the root Group. A Group inside one given, or inside its own subgroup, is in scope
 // already, so it shows ticked and can't be picked on its own. The own subgroup counts only while
 // it is in the Agent group. The Recycle Bin is never listed. A Group Hidden from Agents, marked
-// or below one that is, is listed but never shown as reached: it shows unticked, says so, and
-// can't be picked, whatever the scope holds.
+// or below one that is, is listed but never shown as reached, and says so: one the scope holds
+// shows ticked, so it can be taken out, and any other unticked, and can't be picked.
 
 import type { AgentSettingsView, GroupId, ScopeGroup } from "@/bindings";
 import { Check } from "@/kit";
 
 import { hiddenGroups } from "./hidden";
 
-/** How a Group stands in a scope being picked. */
-export type ScopeMark = "own" | "given" | "inside" | "out" | "hidden";
+/** How a Group stands in a scope being picked. `hiddenGiven` is a Group Hidden from Agents
+ * that the scope holds, which reaches nothing while it is; `hidden`, any other one. */
+export type ScopeMark = "own" | "given" | "inside" | "out" | "hidden" | "hiddenGiven";
 
 /** The root Group: the Whole Vault. */
 export function rootGroup(settings: AgentSettingsView): ScopeGroup | undefined {
@@ -62,7 +63,9 @@ export function scopeMarks(settings: AgentSettingsView, ownGroup: GroupId | null
   for (const group of settings.groups) {
     const above = covered.slice(0, group.depth).some(Boolean);
     const mark: ScopeMark = hidden.has(group.id)
-      ? "hidden"
+      ? scope.includes(group.id)
+        ? "hiddenGiven"
+        : "hidden"
       : group.id === own
         ? "own"
         : scope.includes(group.id)
@@ -71,7 +74,7 @@ export function scopeMarks(settings: AgentSettingsView, ownGroup: GroupId | null
             ? "inside"
             : "out";
     marks.set(group.id, mark);
-    covered[group.depth] = mark !== "out" && mark !== "hidden";
+    covered[group.depth] = mark !== "out" && mark !== "hidden" && mark !== "hiddenGiven";
     covered.length = group.depth + 1;
   }
   return marks;
@@ -143,7 +146,8 @@ export function ScopePicker({
         <div className="scope-groups flex max-h-[220px] flex-col gap-2 overflow-y-auto" role="group" aria-label="Groups">
           {groups.map((group) => {
             const marked = marks.get(group.id) ?? "out";
-            const mark = whole && marked !== "hidden" ? "inside" : marked;
+            const mark = whole && marked !== "hidden" && marked !== "hiddenGiven" ? "inside" : marked;
+            const isHidden = mark === "hidden" || mark === "hiddenGiven";
             return (
               <div key={group.id} className="min-w-0" style={{ paddingLeft: (group.depth - 1) * 18 }}>
                 <Check
@@ -154,7 +158,7 @@ export function ScopePicker({
                 >
                   <span className="truncate">{group.name}</span>
                   {mark === "own" && <span className="hint flex-none">· its own subgroup</span>}
-                  {mark === "hidden" && <span className="hint flex-none">· Hidden from Agents</span>}
+                  {isHidden && <span className="hint flex-none">· Hidden from Agents</span>}
                 </Check>
               </div>
             );

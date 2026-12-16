@@ -7,7 +7,7 @@
 // them create and change logins in their own subgroup.
 
 import { type ReactNode, useState } from "react";
-import { Bot, Copy, History, Plus, Waypoints } from "lucide-react";
+import { Bot, Copy, EyeOff, History, Plus, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AgentPairingView, AgentSettingsView, GroupId, VaultId } from "@/bindings";
@@ -16,6 +16,7 @@ import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, toast } f
 import { ActivityDialog } from "./AgentHostSettings";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
+import { hiddenGroups } from "./hidden";
 import { ScopePicker, scopeSummary } from "./PairingScope";
 import { Hl, SettingRow, type SettingsSection } from "./SettingsLayout";
 
@@ -41,6 +42,13 @@ export function readsText(pairing: AgentPairingView, settings: AgentSettingsView
 /** What a Gateway pairing reaches, its own subgroup first, and whether it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
   return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${pairing.canCreate ? "writes logins" : "read only"}`;
+}
+
+/** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
+ * Group marked, such as the Agent group: it reads and writes nothing there until it is cleared. */
+export function ownSubgroupHiddenText(pairing: AgentPairingView, settings: AgentSettingsView, kind: "agent" | "gateway"): string | null {
+  if (!hiddenGroups(settings).has(pairing.group)) return null;
+  return `Its own subgroup is Hidden from Agents, so it reads and ${kind === "agent" ? "creates" : "writes"} nothing there`;
 }
 
 /** The own subgroup a pairing called `name` gets: the Agent group's subgroup by that name, if
@@ -393,6 +401,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
           <Hl>{pairing.name}</Hl>
         </div>
         <div className="desc pair-meta truncate">{gatewayText(pairing, settings)}</div>
+        <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "gateway")} />
       </div>
       <div className="ctl">
         <Popover open={reading} onOpenChange={setReading}>
@@ -429,6 +438,16 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
   );
 }
 
+function OwnSubgroupHidden({ text }: { text: string | null }) {
+  if (text === null) return null;
+  return (
+    <div className="desc pair-meta pair-hidden">
+      <EyeOff className="ico-sm flex-none" aria-hidden />
+      {text}
+    </div>
+  );
+}
+
 /** Whether a pairing creates Entries in its own subgroup, with what that lets it do. */
 function CreateCheck({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
   return (
@@ -460,6 +479,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
           <Hl>{pairing.name}</Hl>
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
+        <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
       </div>
       <div className="ctl">
         <Popover open={reading} onOpenChange={setReading}>
