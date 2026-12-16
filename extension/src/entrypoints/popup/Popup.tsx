@@ -39,6 +39,8 @@ async function activeTab(): Promise<Browser.tabs.Tab | undefined> {
 
 export function Popup() {
   const [view, setView] = useState<View>({ kind: "message", title: "Connecting to keefast…" });
+  // With several Vaults open, the one keefast shows may not be paired yet, beside those that are.
+  const [unpairedVault, setUnpairedVault] = useState(false);
 
   const listEntries = useCallback(async () => {
     const tab = (await activeTab())?.id;
@@ -61,10 +63,11 @@ export function Popup() {
     setView({ kind: "message", title: "Connecting to keefast…" });
     const status = await ask({ type: "status" });
     if (!status.ok) return setView(failure(status.reason, true));
-    switch (status.value) {
+    setUnpairedVault(status.value.status === "paired" && status.value.unpairedVault);
+    switch (status.value.status) {
       case "not-running":
       case "locked":
-        return setView(failure(status.value, true));
+        return setView(failure(status.value.status, true));
       case "unpaired":
         return setView({ kind: "pair" });
       case "paired":
@@ -75,6 +78,7 @@ export function Popup() {
   useEffect(() => void start(), [start]);
 
   const pair = async () => {
+    setUnpairedVault(false);
     setView({
       kind: "message",
       title: "Approve the Pairing in keefast.",
@@ -82,7 +86,8 @@ export function Popup() {
     });
     const paired = await ask({ type: "pair" });
     if (!paired.ok) return setView(failure(paired.reason, true));
-    await listEntries();
+    // Another Vault may still be unpaired.
+    await start();
   };
 
   return (
@@ -114,6 +119,17 @@ export function Popup() {
             fields={view.fields}
             onFailed={(failed) => setView(failed)}
           />
+        )}
+        {unpairedVault && view.kind !== "pair" && (
+          <section className="space-y-2 border-t pt-3">
+            <Message
+              title="keefast shows a Vault this browser isn't paired with."
+              detail="Pair it to fill from it too. The Vaults already paired keep filling."
+            />
+            <Button variant="secondary" onClick={() => void pair()}>
+              Pair
+            </Button>
+          </section>
         )}
       </main>
       <Separator />
@@ -307,12 +323,14 @@ function Settings() {
 
   const toggleFieldIcons = async (on: boolean) => {
     if (on) {
-      // Asked of the user here, while the popup has their click.
+      // Asked of the user here, while the popup has their click. Injection into open tabs runs
+      // from permissions.onAdded in the service worker, since Chromium's permission prompt can
+      // close the popup before this resolves.
       const granted = await browser.permissions.request(ALL_SITES);
       setFieldIcons(granted);
-      const tab = (await activeTab())?.id;
-      if (granted && tab !== undefined) await ask({ type: "show-on-site", tab });
     } else {
+      // Revoking <all_urls> triggers permissions.onRemoved in the service worker, which
+      // unregisters the script and sends hide-fields to open tabs and their frames.
       await browser.permissions.remove(ALL_SITES);
       setFieldIcons(false);
     }
