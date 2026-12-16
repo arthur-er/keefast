@@ -328,3 +328,74 @@ describe("Alt+Shift+K shortcut", () => {
     ]);
   });
 });
+
+describe("Field icons permission and frame injection", () => {
+  it("injects Field icons into all frames when showing on a site again", async () => {
+    mock.setAllSitesGranted(true);
+    mock.openTabs.set(7, { id: 7, url: "https://shop.test/checkout" });
+    storageState.set("local:hiddenSites", ["https://shop.test"]);
+
+    const answer = await mock.sendRuntimeMessage<{ ok: boolean }>({ type: "show-on-site", tab: 7 });
+
+    expect(answer.ok).toBe(true);
+    expect(storageState.get("local:hiddenSites")).toEqual([]);
+    expect(mock.executedScripts).toContainEqual({
+      target: { tabId: 7, allFrames: true },
+      files: ["/fields.js"],
+    });
+  });
+
+  it("injects Field icons across open tabs and frames from permissions.onAdded even if the popup closed", async () => {
+    mock.setAllSitesGranted(true);
+    mock.openTabs.set(1, { id: 1, url: "https://shop.test/checkout" });
+    mock.openTabs.set(2, { id: 2, url: "http://intranet.local/login" });
+    mock.openTabs.set(3, { id: 3, url: "chrome://extensions" });
+
+    for (const listener of mock.listeners.onPermissionsAdded) {
+      await listener();
+    }
+
+    await vi.waitFor(() => {
+      expect(mock.registeredScripts.get("fields")).toMatchObject({ id: "fields", allFrames: true });
+      expect(mock.executedScripts).toContainEqual({
+        target: { tabId: 1, allFrames: true },
+        files: ["/fields.js"],
+      });
+      expect(mock.executedScripts).toContainEqual({
+        target: { tabId: 2, allFrames: true },
+        files: ["/fields.js"],
+      });
+    });
+    expect(mock.executedScripts.some((entry) => entry.target.tabId === 3)).toBe(false);
+  });
+
+  it("sends hide-fields to all open tabs and frames when Field icons permission is revoked", async () => {
+    mock.setAllSitesGranted(true);
+    mock.openTabs.set(1, { id: 1, url: "https://shop.test/checkout" });
+    mock.openTabs.set(2, { id: 2, url: "https://example.com/login" });
+    for (const listener of mock.listeners.onPermissionsAdded) {
+      await listener();
+    }
+    await vi.waitFor(() => expect(mock.registeredScripts.has("fields")).toBe(true));
+
+    // Revoking `<all_urls>` removes `url` from `tabs.query({})` results as Chromium does.
+    mock.setAllSitesGranted(false);
+    for (const listener of mock.listeners.onPermissionsRemoved) {
+      await listener();
+    }
+
+    await vi.waitFor(() => {
+      expect(mock.registeredScripts.has("fields")).toBe(false);
+      expect(mock.sentTabMessages).toContainEqual({
+        tabId: 1,
+        message: { type: "hide-fields" },
+        options: {},
+      });
+      expect(mock.sentTabMessages).toContainEqual({
+        tabId: 2,
+        message: { type: "hide-fields" },
+        options: {},
+      });
+    });
+  });
+});

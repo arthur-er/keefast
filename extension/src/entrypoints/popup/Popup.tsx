@@ -307,12 +307,14 @@ function Settings() {
 
   const toggleFieldIcons = async (on: boolean) => {
     if (on) {
-      // Asked of the user here, while the popup has their click.
+      // Asked of the user here, while the popup has their click. Injection into open tabs runs
+      // from permissions.onAdded in the service worker, since Chromium's permission prompt can
+      // close the popup before this resolves.
       const granted = await browser.permissions.request(ALL_SITES);
       setFieldIcons(granted);
-      const tab = (await activeTab())?.id;
-      if (granted && tab !== undefined) await ask({ type: "show-on-site", tab });
     } else {
+      // Revoking <all_urls> triggers permissions.onRemoved in the service worker, which
+      // unregisters the script and sends hide-fields to open tabs and their frames.
       await browser.permissions.remove(ALL_SITES);
       setFieldIcons(false);
     }

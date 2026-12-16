@@ -204,8 +204,39 @@ async function showOnSite(tab: number): Promise<void> {
   await hiddenSites.setValue((await hiddenSites.getValue()).filter((site) => site !== origin));
   if (!(await browser.permissions.contains(ALL_SITES))) return;
   await browser.scripting
-    .executeScript({ target: { tabId: tab }, files: [FIELDS_SCRIPT.file] })
+    .executeScript({ target: { tabId: tab, allFrames: true }, files: [FIELDS_SCRIPT.file] })
     .catch(() => {});
+}
+
+/** Injects the Field icons script into every open http(s) tab and its frames. */
+async function injectFieldsInOpenTabs(): Promise<void> {
+  if (!(await browser.permissions.contains(ALL_SITES))) return;
+  const openTabs = await browser.tabs.query({});
+  await Promise.all(
+    openTabs.map(async (tab) => {
+      if (tab.id === undefined || !tab.url) return;
+      let protocol: string;
+      try {
+        protocol = new URL(tab.url).protocol;
+      } catch {
+        return;
+      }
+      if (protocol !== "https:" && protocol !== "http:") return;
+      await browser.scripting
+        .executeScript({ target: { tabId: tab.id, allFrames: true }, files: [FIELDS_SCRIPT.file] })
+        .catch(() => {});
+    }),
+  );
+}
+
+/** Removes Field icons from every open tab and its frames after `<all_urls>` is revoked. */
+async function hideFieldsInOpenTabs(): Promise<void> {
+  const openTabs = await browser.tabs.query({});
+  await Promise.all(
+    openTabs.map((tab) =>
+      tab.id !== undefined ? tell(tab.id, { type: "hide-fields" }) : Promise.resolve(),
+    ),
+  );
 }
 
 async function answerPalette(
@@ -440,8 +471,16 @@ export default defineBackground(() => {
 
   browser.runtime.onInstalled.addListener(() => void syncFieldsScript());
   browser.runtime.onStartup.addListener(() => void syncFieldsScript());
-  browser.permissions.onAdded.addListener(() => void syncFieldsScript());
-  browser.permissions.onRemoved.addListener(() => void syncFieldsScript());
+  browser.permissions.onAdded.addListener(() => {
+    void syncFieldsScript().then(() => injectFieldsInOpenTabs());
+  });
+  browser.permissions.onRemoved.addListener(() => {
+    void syncFieldsScript().then(async () => {
+      if (!(await browser.permissions.contains(ALL_SITES))) {
+        await hideFieldsInOpenTabs();
+      }
+    });
+  });
 
   browser.tabs.onRemoved.addListener((tab) => palettes.delete(tab));
 
