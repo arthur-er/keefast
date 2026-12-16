@@ -847,3 +847,28 @@ describe("the context menu's fills and copies", () => {
     expect(keefast.copied).toEqual([{ uuid: carol.uuid, field: "totp", value: "123456" }]);
   });
 });
+
+describe("forgetting everything at once", () => {
+  it("drops the Entries listed and the passwords made for every tab, filling none of them", async () => {
+    tabs.pages.set(2, at("https://example.com/join", signUp));
+    await companion.entries(1);
+    await companion.generate(2);
+
+    companion.forgetAll();
+
+    expect(await companion.fill(1, "0011")).toBe(false);
+    expect(await companion.fillGenerated(2)).toBe(false);
+    expect(tabs.filled).toEqual([]);
+    expect(tabs.newPasswords).toEqual([]);
+  });
+
+  it("asks keefast again for the page's Entries next time", async () => {
+    await companion.entries(1);
+
+    companion.forgetAll();
+    await companion.entries(1);
+
+    expect(getLoginsRequests()).toHaveLength(2);
+    expect(await companion.fill(1, "0011")).toBe(true);
+  });
+});

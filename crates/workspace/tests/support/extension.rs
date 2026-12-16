@@ -236,6 +236,19 @@ impl FakeExtension {
         )
     }
 
+    /// Asks keefast to lock, as the popup's Lock Vaults does.
+    pub fn lock_database(&self) -> Sent {
+        self.encrypted("lock-database", json!({ "action": "lock-database" }))
+    }
+
+    /// Asks keefast to bring its window to the front, as the extension's Open keefast does.
+    pub fn focus_app(&self) -> Sent {
+        self.encrypted(
+            "keefast-focus-app",
+            json!({ "action": "keefast-focus-app" }),
+        )
+    }
+
     /// Opens an encrypted reply, checking it answers `sent`, and returns its message.
     pub fn open(&self, sent: &Sent, reply: &str) -> Value {
         let reply: Value = serde_json::from_str(reply).unwrap();

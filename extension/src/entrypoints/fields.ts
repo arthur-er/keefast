@@ -38,11 +38,19 @@ export default defineUnlistedScript(async () => {
         const answer = await ask({ type: "connect" });
         return answer.ok ? { ok: true } : answer;
       },
+      async openApp() {
+        const answer = await ask({ type: "open-app" });
+        return answer.ok ? { ok: true } : answer;
+      },
     },
     { paymentOnly: inFrame },
   );
   globalThis.keefastFields = icons;
   icons.start();
+  // The service worker says when keefast unlocks, to this frame only if its tooltip said locked.
+  browser.runtime.onMessage.addListener((message: TabMessage) => {
+    if (message?.type === "retry-field" && globalThis.keefastFields === icons) icons.retryLocked();
+  });
   if (!inFrame) watchContextTarget(document);
   const hide = () => {
     icons.stop();
