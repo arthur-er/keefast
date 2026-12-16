@@ -1377,6 +1377,34 @@ impl Workspace {
         Ok(())
     }
 
+    /// Gives the Vault's Pairing made as `name` the name `to`, as the user knows it. Its
+    /// extension keeps working, and its key and last use stay.
+    pub fn rename_pairing(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        to: &str,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| vault.rename_pairing(name, to, now))
+    }
+
+    /// Hides the Entry from browsers, or offers it to them again. A login given to a page from
+    /// it is taken back once it is hidden.
+    pub fn set_hidden_from_browser(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
+    ) -> Result<(), EditVaultError> {
+        self.edit(vault, |vault, now| {
+            vault.set_hidden_from_browser(entry, hidden, now)
+        })?;
+        if hidden {
+            self.take_back_given(|given, given_entry| (given, given_entry) == (vault, entry));
+        }
+        Ok(())
+    }
+
     /// Removes the Vault's Pairing named `name`: the extension holding its key gets nothing
     /// from the Vault any more. Returns the replies to the waiting Access requests that leaves
     /// nothing to decide on.

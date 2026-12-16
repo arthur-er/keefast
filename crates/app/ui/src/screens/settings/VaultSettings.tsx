@@ -18,7 +18,8 @@ import { agentsSection, gatewaysSection } from "./AgentSettings";
 import { ConfirmPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
 import { pairedText, usedText } from "./pairings";
-import { CrumbSep, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
+import { RenamePairing } from "./RenamePairing";
+import { CrumbSep, VaultCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
 import { KEY_SEARCH, VaultKeySection } from "./VaultKeySection";
 
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
@@ -133,8 +134,8 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
           settings.pairings.length > 0
             ? settings.pairings.map((pairing) => ({
                 id: `pairing-${pairing.name}`,
-                search: `${pairing.name} pairing paired browser revoke used`,
-                render: () => <PairingRow vault={vault} pairing={pairing} />,
+                search: `${pairing.shownName} pairing paired browser revoke rename used`,
+                render: () => <PairingRow vault={vault} pairing={pairing} others={settings.pairings} />,
               }))
             : [{
                 id: "none",
@@ -173,7 +174,7 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
     <SettingsLayout
       crumbs={
         <>
-          <span className="truncate">{summary.name}</span> <CrumbSep /> <b>Vault settings</b>
+          <VaultCrumb vault={vault} name={summary.name} /> <CrumbSep /> <b>Vault settings</b>
         </>
       }
       searchLabel="Search Vault settings"
@@ -272,22 +273,28 @@ function BrowserGroupPicker({ vault, settings }: { vault: VaultId; settings: Vau
 
 /** A paired browser, with when it was last used and paired, revoked once the user confirms in
  * a popover. */
-function PairingRow({ vault, pairing }: { vault: VaultId; pairing: PairingView }) {
-  const { name } = pairing;
+function PairingRow({ vault, pairing, others }: { vault: VaultId; pairing: PairingView; others: readonly PairingView[] }) {
+  // Commands take the name it was made with; the user knows it by the one shown.
+  const { name, shownName: shown } = pairing;
   const [open, setOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const used = usedText(pairing.lastUsed);
   const paired = pairedText(pairing.created);
   const revoke = () => {
     setOpen(false);
-    api.revokePairing(vault, name).then(() => toast(`Pairing “${name}” revoked`, { icon: "check" }), fail);
+    api.revokePairing(vault, name).then(() => toast(`Pairing “${shown}” revoked`, { icon: "check" }), fail);
   };
   return (
     <div className="set-row pair">
-      <div className="pair-ico">{/brave/i.test(name) ? <Shield className="ico-sm" /> : <Globe className="ico-sm" />}</div>
+      <div className="pair-ico">{/brave/i.test(shown) ? <Shield className="ico-sm" /> : <Globe className="ico-sm" />}</div>
       <div className="txt">
-        <div className="lbl truncate">
-          <Hl>{name}</Hl>
-        </div>
+        {renaming ? (
+          <RenamePairing vault={vault} pairing={pairing} others={others} onDone={() => setRenaming(false)} />
+        ) : (
+          <div className="lbl truncate" title={shown === name ? undefined : `Paired as “${name}”`}>
+            <Hl>{shown}</Hl>
+          </div>
+        )}
         <div className="desc pair-meta">
           <span className={cn(used.live && "live")}>
             {used.live && <span className="status-dot" />}
@@ -302,11 +309,16 @@ function PairingRow({ vault, pairing }: { vault: VaultId; pairing: PairingView }
         </div>
       </div>
       <div className="ctl">
+        {!renaming && (
+          <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
+            Rename…
+          </Button>
+        )}
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <Button size="sm">Revoke</Button>
           </PopoverTrigger>
-          <ConfirmPop title={`Revoke the Pairing “${name}”?`} action="Revoke" onCancel={() => setOpen(false)} onConfirm={revoke}>
+          <ConfirmPop title={`Revoke the Pairing “${shown}”?`} action="Revoke" onCancel={() => setOpen(false)} onConfirm={revoke}>
             It must pair again to fill Entries.
           </ConfirmPop>
         </Popover>

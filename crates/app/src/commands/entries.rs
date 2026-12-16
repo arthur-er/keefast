@@ -275,6 +275,8 @@ pub struct EntryDetail {
     /// How many earlier versions the Entry's history keeps.
     pub history_count: u32,
     pub remembered_access: Vec<RememberedAccessView>,
+    /// Whether the Entry itself is hidden from browsers (KeePassXC's `BrowserHideEntry`).
+    pub hidden_from_browser: bool,
     /// The Groups from the top Group (the Vault) down to the Entry's.
     pub group_path: Vec<String>,
     /// Whether deleting it deletes it for good rather than moving it to the Recycle Bin.
@@ -808,6 +810,7 @@ fn entry_detail(core: &AppCore, vault: VaultId, entry: &EntryId) -> ApiResult<En
                     allowed: access.decision == AccessDecision::Allow,
                 })
                 .collect(),
+            hidden_from_browser: found.is_hidden_from_browser(),
             group_path: places.path(found.id()),
             deletes_for_good: open
                 .vault()
@@ -966,6 +969,21 @@ pub async fn forget_access(
     let (vault, entry) = core
         .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
     core.edit(|workspace| workspace.forget_access(vault, entry, host.as_deref()))
+}
+
+/// Hides the Entry from browsers, or offers it to them again: a hidden Entry is never offered to
+/// a site nor picked in the in-page palette, and a login given to a page from it is taken back.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_hidden_from_browser(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    hidden: bool,
+) -> ApiResult<()> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    core.edit(|workspace| workspace.set_hidden_from_browser(vault, entry, hidden))
 }
 
 /// Opens the Entry's URL in the user's browser. Only web addresses open: an address without a

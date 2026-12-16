@@ -68,7 +68,10 @@ impl From<KeyParts> for MasterKeyParts {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingView {
+    /// The name it was made with, which its browser sends: what the Pairing commands take.
     pub name: String,
+    /// The name the user knows it by: the one they renamed it to, else `name`.
+    pub shown_name: String,
     /// When it was paired, in seconds since 1970, if the Vault knows.
     pub created: Option<f64>,
     /// When the browser last asked the Vault for anything, in seconds since 1970, if it has
@@ -79,6 +82,7 @@ pub struct PairingView {
 impl From<Pairing> for PairingView {
     fn from(pairing: Pairing) -> Self {
         Self {
+            shown_name: pairing.shown_name().to_owned(),
             name: pairing.name,
             created: pairing.created.map(seconds),
             last_used: pairing.last_used.map(seconds),
@@ -238,6 +242,20 @@ pub async fn set_default_access_policy(
         core.edit(|workspace| workspace.set_default_access_policy(vault, policy.into()))?;
     browser::send(&core, replies);
     Ok(())
+}
+
+/// Renames the Vault's Pairing made as `name` to `to`, as the user knows it. Its browser keeps
+/// working: it still sends the name the Pairing was made with. Names are unique in a Vault.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_pairing(
+    core: Core<'_>,
+    vault: VaultId,
+    name: String,
+    to: String,
+) -> ApiResult<()> {
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    core.edit(|workspace| workspace.rename_pairing(vault, &name, &to))
 }
 
 /// Revokes the Vault's Pairing named `name`: the browser holding its key gets nothing from the

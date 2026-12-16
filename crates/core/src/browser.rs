@@ -23,6 +23,11 @@ const PAIRING_CREATED_PREFIX: &str = "_CREATED_";
 /// keefast records when a Pairing was last used under this prefix plus the Pairing's name, in
 /// ISO 8601 as `_CREATED_` has it. KeePassXC has no such record, so the key is keefast's own.
 const PAIRING_USED_PREFIX: &str = "keefast_PAIRING_USED_";
+/// keefast records the name the user renamed a Pairing to under this prefix plus the name it was
+/// made with. The Companion extension keeps identifying itself by the name it was made with, so a
+/// renamed Pairing keeps working without the extension knowing. An empty value is no rename: a
+/// Merge never removes an item. KeePassXC has no such record, so the key is keefast's own.
+const PAIRING_LABEL_PREFIX: &str = "keefast_PAIRING_LABEL_";
 /// How long a Pairing's last use in the Vault may be out of date, so that a browser asking
 /// often changes the Vault at most this often.
 pub const PAIRING_USE_PRECISION: i64 = 60 * 60;
@@ -164,6 +169,15 @@ pub struct Pairing {
     /// When the browser last asked the Vault for anything, to within
     /// [`PAIRING_USE_PRECISION`], if it has since keefast recorded it.
     pub last_used: Option<Timestamp>,
+    /// The name the user renamed it to, shown in place of `name`, if they did.
+    pub label: Option<String>,
+}
+
+impl Pairing {
+    /// The name the user knows it by: the one they renamed it to, else the one it was made with.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
 }
 
 impl Vault {
@@ -194,11 +208,15 @@ impl Vault {
                     .or_else(|| item_modified(item));
                 let last_used = find(format!("{PAIRING_USED_PREFIX}{name}"))
                     .and_then(|used| Timestamp::from_iso_8601(&item_text(used, "Value")));
+                let label = find(format!("{PAIRING_LABEL_PREFIX}{name}"))
+                    .map(|label| item_text(label, "Value"))
+                    .filter(|label| !label.is_empty());
                 Some(Pairing {
                     key: item_text(item, "Value"),
                     name,
                     created,
                     last_used,
+                    label,
                 })
             })
             .collect()
@@ -239,7 +257,11 @@ impl Vault {
         if name.is_empty() {
             return Err(EditError::PairingNameEmpty);
         }
-        if self.pairings().iter().any(|pairing| pairing.name == name) {
+        if self
+            .pairings()
+            .iter()
+            .any(|pairing| pairing.name == name || pairing.shown_name() == name)
+        {
             return Err(EditError::PairingNameTaken);
         }
         self.set_vault_custom_data(&format!("{PAIRING_KEY_PREFIX}{name}"), key, now);
@@ -248,6 +270,35 @@ impl Vault {
             &now.to_iso_8601(),
             now,
         );
+        Ok(())
+    }
+
+    /// Gives the Pairing made as `name` the name `to`, as the user knows it. Its key, when it was
+    /// made and when it was last used stay, and its extension keeps working: it still sends the
+    /// name the Pairing was made with. Names stay unique within the Vault.
+    pub fn rename_pairing(
+        &mut self,
+        name: &str,
+        to: &str,
+        now: Timestamp,
+    ) -> Result<(), EditError> {
+        let to = to.trim();
+        if to.is_empty() {
+            return Err(EditError::PairingNameEmpty);
+        }
+        let pairings = self.pairings();
+        if !pairings.iter().any(|pairing| pairing.name == name) {
+            return Err(EditError::PairingNotFound);
+        }
+        let taken = pairings
+            .iter()
+            .filter(|pairing| pairing.name != name)
+            .any(|pairing| pairing.name == to || pairing.shown_name() == to);
+        if taken {
+            return Err(EditError::PairingNameTaken);
+        }
+        let label = if to == name { "" } else { to };
+        self.set_vault_custom_data(&format!("{PAIRING_LABEL_PREFIX}{name}"), label, now);
         Ok(())
     }
 
@@ -297,6 +348,7 @@ impl Vault {
         remove_custom_data(custom_data, &format!("{PAIRING_KEY_PREFIX}{name}"));
         remove_custom_data(custom_data, &format!("{PAIRING_CREATED_PREFIX}{name}"));
         remove_custom_data(custom_data, &format!("{PAIRING_USED_PREFIX}{name}"));
+        remove_custom_data(custom_data, &format!("{PAIRING_LABEL_PREFIX}{name}"));
     }
 
     /// The Vault's custom data, `Meta/CustomData`, as key and value pairs. Settings other
@@ -458,6 +510,29 @@ impl Vault {
             &["AutoType", "Binary", "String", "Times"],
         );
         set_custom_data(custom_data, ACCESS_KEY, &settings.into_json());
+        set_time(element, "LastModificationTime", now);
+        self.refresh();
+        Ok(())
+    }
+
+    /// Hides the Entry from browsers, or offers it to them again, as KeePassXC's
+    /// `BrowserHideEntry` does: a hidden Entry is never offered to a site nor picked in the
+    /// in-page palette. A Group hiding its Entries still hides it.
+    pub fn set_hidden_from_browser(
+        &mut self,
+        entry: EntryId,
+        hidden: bool,
+        now: Timestamp,
+    ) -> Result<(), EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        let element = self.at_mut(&path);
+        let custom_data = child_or_insert(
+            element,
+            "CustomData",
+            &["AutoType", "Binary", "String", "Times"],
+        );
+        // Offered again as "false" rather than removed, as a Group shows its Entries again.
+        set_custom_data(custom_data, HIDE_KEY, if hidden { "true" } else { "false" });
         set_time(element, "LastModificationTime", now);
         self.refresh();
         Ok(())
