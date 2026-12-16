@@ -15,6 +15,15 @@ import {
 import type { InspectedPage } from "../companion";
 import type { PageMessage } from "../messages";
 import { hostPalette } from "../palette-host";
+import {
+  type FillPart,
+  captureContextTarget,
+  fillNewPasswordTargeted,
+  fillPasswordOnly,
+  fillTotpTargeted,
+  fillUsernameOnly,
+  watchContextTarget,
+} from "../target-fill";
 
 export interface PageApi {
   /** The page, or none if the extension doesn't fill pages like it. */
@@ -23,6 +32,12 @@ export interface PageApi {
   fill(origin: string, credentials: Credentials): boolean;
   /** Fills a generated password into the new password fields; says whether it did. */
   fillNewPassword(origin: string, password: string): boolean;
+  /** Snapshots the right-clicked or focused input so it survives opening the Command palette. */
+  captureTarget(): void;
+  /** Fills one field into the captured/right-clicked input or detected field. */
+  fillPart(origin: string, part: Exclude<FillPart, "login">, value: string): boolean;
+  /** Fills a generated password into detected new-password fields or the captured input. */
+  fillNewPasswordTargeted(origin: string, password: string): boolean;
 }
 
 declare global {
@@ -91,6 +106,9 @@ function watchSubmissions(): void {
   );
 }
 
+/** The right-clicked or focused input captured for a pending context menu fill. */
+let pendingTarget: HTMLInputElement | undefined;
+
 const pageApi: PageApi = {
   inspect() {
     if (location.protocol !== "https:" && location.protocol !== "http:") return undefined;
@@ -109,11 +127,32 @@ const pageApi: PageApi = {
   fillNewPassword(origin, password) {
     return fillNewPassword(document, origin, password);
   },
+  captureTarget() {
+    pendingTarget = captureContextTarget(document);
+  },
+  fillPart(origin, part, value) {
+    const target = pendingTarget ?? captureContextTarget(document);
+    pendingTarget = undefined;
+    switch (part) {
+      case "username":
+        return fillUsernameOnly(document, origin, value, target);
+      case "password":
+        return fillPasswordOnly(document, origin, value, target);
+      case "totp":
+        return fillTotpTargeted(document, origin, value, target);
+    }
+  },
+  fillNewPasswordTargeted(origin, password) {
+    const target = pendingTarget ?? captureContextTarget(document);
+    pendingTarget = undefined;
+    return fillNewPasswordTargeted(document, origin, password, target);
+  },
 };
 
 export default defineUnlistedScript(() => {
   // Injected again on every fill: the page keeps one watcher.
   if (!globalThis.keefast) watchSubmissions();
+  watchContextTarget(document);
   hostPalette();
   globalThis.keefast = pageApi;
 });

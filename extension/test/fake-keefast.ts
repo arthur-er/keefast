@@ -2,7 +2,7 @@
 // keefast does, so the client can be tested without a browser or the app.
 import nacl from "tweetnacl";
 import { decodeBase64, encodeBase64, incrementNonce } from "../src/crypto";
-import type { Entry, NativePort } from "../src/keefast";
+import type { CopyableField, Entry, NativePort } from "../src/keefast";
 
 type Message = Record<string, unknown>;
 
@@ -45,6 +45,8 @@ export class FakeKeefast {
   cards: FakeCard[] = [];
   /** The Cards given to fill a form, with the page and the frame they were given for. */
   filledForms: { uuid: string; url: string; frameUrl: string }[] = [];
+  /** The fields keefast copied to the clipboard itself, for the context menu. */
+  copied: { uuid: string; field: CopyableField; value: string }[] = [];
   connections = 0;
   received: Message[] = [];
   private held: (() => void)[] = [];
@@ -252,6 +254,7 @@ export class FakeKeefast {
             return;
           }
           this.picked.push({ uuid, url: message.url as string, addUrl: message.addUrl === true });
+          given.add(uuid);
           reply(
             encrypted(request, {
               count: 1,
@@ -301,6 +304,35 @@ export class FakeKeefast {
               id: "",
             }),
           );
+          return;
+        }
+        case "keefast-copy-field": {
+          // Only from an Entry the site may have: one of its own, or one picked for it.
+          const keys = message.keys as { id: string; key: string }[];
+          const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
+          const uuid = message.uuid as string;
+          const field = message.field as CopyableField;
+          const host = new URL(message.url as string).host;
+          const pickedHere = this.picked.some(
+            (pick) => pick.uuid === uuid && new URL(pick.url).host === host,
+          );
+          const entry = paired
+            ? [...(this.entries.get(host) ?? []), ...(pickedHere ? this.allEntries() : [])].find(
+                (entry) => entry.uuid === uuid,
+              )
+            : undefined;
+          if (!entry) {
+            reply(error(request, 15));
+            return;
+          }
+          const value =
+            field === "username"
+              ? entry.username
+              : field === "password"
+                ? entry.password
+                : (entry.totp ?? "");
+          if (value !== "") this.copied.push({ uuid, field, value });
+          reply(encrypted(request, { copied: value !== "" }));
           return;
         }
         case "generate-password":

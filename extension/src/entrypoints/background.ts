@@ -4,9 +4,26 @@
 // otherwise nothing runs in pages until the user asks to fill one.
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
-import { type ChosenFrame, Companion, type PaymentFrame, type Tabs } from "../companion";
+import {
+  type ChosenFrame,
+  Companion,
+  type PaymentFrame,
+  type SiteDefaultsStore,
+  type Tabs,
+} from "../companion";
+import {
+  CONTEXT_MENU_ITEMS,
+  type OpenPaletteOptions,
+  handleContextMenuClick,
+} from "../context-menu";
 import type { Credentials } from "../forms";
-import { KeefastClient, KeefastError, HOST_NAME, type NativePort } from "../keefast";
+import {
+  type CopyableField,
+  HOST_NAME,
+  KeefastClient,
+  KeefastError,
+  type NativePort,
+} from "../keefast";
 import type { CardValues } from "../payment";
 import type {
   Answer,
@@ -22,7 +39,16 @@ import type {
   Request,
   TabMessage,
 } from "../messages";
-import { ALL_SITES, FIELDS_SCRIPT, addSiteOnPick, hiddenSites, pairings } from "../settings";
+import {
+  ALL_SITES,
+  FIELDS_SCRIPT,
+  addSiteOnPick,
+  autoSetMainOnPick,
+  hiddenSites,
+  pairings,
+  siteDefaults,
+} from "../settings";
+import type { FillPart } from "../target-fill";
 
 type MessageSender = Browser.runtime.MessageSender;
 
@@ -50,6 +76,24 @@ function connectNative(): NativePort {
 const pairingStore = {
   load: () => pairings.getValue(),
   save: (value: Parameters<typeof pairings.setValue>[0]) => pairings.setValue(value),
+};
+
+const siteDefaultsStore: SiteDefaultsStore = {
+  async get(origin) {
+    return (await siteDefaults.getValue())[origin];
+  },
+  async set(origin, uuid) {
+    const current = await siteDefaults.getValue();
+    await siteDefaults.setValue({ ...current, [origin]: uuid });
+  },
+  async clear(origin) {
+    const current = await siteDefaults.getValue();
+    if (!(origin in current)) return;
+    const next = { ...current };
+    delete next[origin];
+    await siteDefaults.setValue(next);
+  },
+  autoSetOnPick: () => autoSetMainOnPick.getValue(),
 };
 
 /** Runs `func` in the tab's top frame, with the page script injected first. */
@@ -99,6 +143,20 @@ const tabs: Tabs = {
       [origin, password] as [string, string],
     );
   },
+  fillPart(tab, origin, part, value) {
+    return fillIn(
+      tab,
+      (origin, part, value) => globalThis.keefast?.fillPart(origin, part, value) ?? false,
+      [origin, part, value] as [string, Exclude<FillPart, "login">, string],
+    );
+  },
+  fillNewPasswordTargeted(tab, origin, password) {
+    return fillIn(
+      tab,
+      (origin, password) => globalThis.keefast?.fillNewPasswordTargeted(origin, password) ?? false,
+      [origin, password] as [string, string],
+    );
+  },
   async paymentFrames(tab) {
     // Every frame the extension may read: with keefast in fields on, the frames of every origin;
     // otherwise, the page alone, as the user opened it.
@@ -131,7 +189,27 @@ const tabs: Tabs = {
 };
 
 const client = new KeefastClient(connectNative, pairingStore);
-const companion = new Companion(client, tabs);
+const companion = new Companion(client, tabs, siteDefaultsStore);
+
+/** Remembers the input the user right-clicked in `tab`, before the palette takes focus. */
+async function captureTarget(tab: number): Promise<void> {
+  await inPage(tab, () => globalThis.keefast?.captureTarget(), []).catch(() => {});
+}
+
+/** How long the toolbar button shows whether keefast copied. */
+const SHOW_COPIED_MS = 2000;
+
+/** Shows on the toolbar button in `tab`, for a moment, whether keefast copied what was asked. */
+async function showCopied(tab: number, copied: boolean): Promise<void> {
+  const badge = { tabId: tab, text: copied ? "✓" : "✕" };
+  await browser.action
+    .setBadgeBackgroundColor({ tabId: tab, color: copied ? "#15803d" : "#b91c1c" })
+    .catch(() => {});
+  await browser.action.setBadgeText(badge).catch(() => {});
+  setTimeout(() => {
+    browser.action.setBadgeText({ tabId: tab, text: "" }).catch(() => {});
+  }, SHOW_COPIED_MS);
+}
 
 /** A command palette open in a tab, which only its token opens to. */
 interface OpenPalette {
@@ -140,6 +218,10 @@ interface OpenPalette {
   origin: string;
   /** For a Card, the frame the user clicked keefast's icon in, when it isn't the page. */
   frame?: ChosenFrame;
+  /** When opened from a partial-fill context menu item. */
+  fillPart?: FillPart;
+  /** When opened to copy a field from the context menu. */
+  copyField?: CopyableField;
 }
 
 /** The palette open in each tab: one at most. */
@@ -156,15 +238,27 @@ function tell(tab: number, message: TabMessage): Promise<void> {
 
 /**
  * Opens the command palette over the page in `tab`; says whether it could. For a Card, `frame`
- * is the frame of another origin the user clicked keefast's icon in.
+ * is the frame of another origin the user clicked keefast's icon or context menu in.
  */
-async function openPalette(tab: number, mode: PaletteMode, frame?: ChosenFrame): Promise<boolean> {
+async function openPalette(
+  tab: number,
+  mode: PaletteMode,
+  options?: OpenPaletteOptions,
+): Promise<boolean> {
   const page = await tabs.inspect(tab);
   if (!page) return false;
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const frame = options?.frame;
   const other = frame && frame.origin !== page.origin ? frame : undefined;
-  palettes.set(tab, { token, mode, origin: page.origin, frame: other });
+  palettes.set(tab, {
+    token,
+    mode,
+    origin: page.origin,
+    frame: other,
+    fillPart: options?.fillPart,
+    copyField: options?.copyField,
+  });
   const url = `${browser.runtime.getURL(`/${PALETTE_PAGE}`)}#${token}`;
   await tell(tab, { type: "open-palette", url });
   return true;
@@ -193,6 +287,9 @@ async function answer(request: Request): Promise<Answers[Request["type"]]> {
     case "show-on-site":
       await showOnSite(request.tab);
       return null;
+    case "set-main":
+      await companion.setMainEntry(request.tab, request.uuid);
+      return null;
   }
 }
 
@@ -215,11 +312,27 @@ async function answerPalette(
 ): Promise<PaletteAnswers[PaletteRequest["type"]]> {
   switch (request.type) {
     case "open": {
-      const listed = palette.mode === "entries" ? await companion.entries(tab) : undefined;
+      let listed;
+      if (palette.mode === "entries") {
+        const filter =
+          palette.fillPart === "totp"
+            ? "totp"
+            : palette.fillPart === "username" || palette.fillPart === "password"
+              ? "all"
+              : undefined;
+        listed = await companion.entries(tab, filter ? { filter } : undefined);
+      } else if (palette.mode === "copy") {
+        listed = await companion.entries(tab, {
+          filter: palette.copyField === "totp" ? "totp" : "all",
+        });
+      }
       return {
         mode: palette.mode,
         site: new URL(palette.origin).host,
         entries: listed?.entries ?? [],
+        ...(listed?.mainEntry ? { mainEntry: listed.mainEntry } : {}),
+        ...(palette.fillPart ? { fillPart: palette.fillPart } : {}),
+        ...(palette.copyField ? { copyField: palette.copyField } : {}),
         frame: palette.frame && new URL(palette.frame.origin).host,
       };
     }
@@ -234,11 +347,34 @@ async function answerPalette(
     case "search":
       return (await companion.search(tab, request.query)) ?? [];
     case "fill": {
+      const part = palette.fillPart;
       const filled = request.found
-        ? await companion.fillPicked(tab, request.uuid, await addSiteOnPick.getValue())
-        : await companion.fill(tab, request.uuid);
+        ? await companion.fillPicked(
+            tab,
+            request.uuid,
+            await addSiteOnPick.getValue(),
+            part ? { part } : undefined,
+          )
+        : await companion.fill(tab, request.uuid, part ? { part } : undefined);
       if (filled) await closePalette(tab);
       return filled;
+    }
+    case "copy": {
+      if (palette.mode !== "copy" || !palette.copyField) return false;
+      const copied = request.found
+        ? await companion.copyPicked(
+            tab,
+            request.uuid,
+            palette.copyField,
+            await addSiteOnPick.getValue(),
+          )
+        : await companion.copyListed(tab, request.uuid, palette.copyField);
+      if (copied) await closePalette(tab);
+      return copied;
+    }
+    case "set-main": {
+      await companion.setMainEntry(tab, request.uuid, palette.origin);
+      return null;
     }
     case "generate": {
       const password = await companion.generate(tab);
@@ -264,19 +400,25 @@ async function answerPalette(
 }
 
 /**
- * What clicking keefast's icon in a field does: fills the site's only Entry, or opens the
- * palette to pick one, or to generate a new password; or, when keefast isn't ready, nothing,
- * for the field to say why. A payment field's always opens the palette, never filling a Card
- * the user didn't pick: `frame` is the one it was clicked in.
+ * What clicking keefast's icon in a field does: fills the site's only Entry or remembered
+ * Main Entry (unless `choose` is set, as on Shift+click), or opens the palette to pick one,
+ * or to generate a new password; or, when keefast isn't ready, nothing, for the field to say
+ * why. A payment field's always opens the palette, never filling a Card the user didn't pick:
+ * `frame` is the one it was clicked in.
  */
-async function fieldClick(tab: number, field: FieldKind, frame: ChosenFrame): Promise<FieldClickAnswer> {
+async function fieldClick(
+  tab: number,
+  field: FieldKind,
+  frame: ChosenFrame,
+  choose = false,
+): Promise<FieldClickAnswer> {
   const status = await client.status().catch(() => "failed" as const);
   if (status !== "paired") return { kind: "unavailable", status };
   if (field === "payment") {
-    const opened = await openPalette(tab, "payment", frame);
+    const opened = await openPalette(tab, "payment", { frame });
     return opened ? { kind: "palette" } : { kind: "unavailable", status: "failed" };
   }
-  if (field !== "new-password" && (await companion.shortcut(tab)) === "filled") {
+  if (!choose && field !== "new-password" && (await companion.shortcut(tab)) === "filled") {
     return { kind: "filled" };
   }
   const opened = await openPalette(tab, field === "new-password" ? "generate" : "entries");
@@ -307,7 +449,12 @@ async function answerPage(
       return !hidden.includes(url.origin) && (top === undefined || !hidden.includes(top));
     }
     case "field-click":
-      return fieldClick(tab, message.field, { url: url.href, origin: url.origin });
+      return fieldClick(
+        tab,
+        message.field,
+        { url: url.href, origin: url.origin },
+        message.choose === true,
+      );
     case "connect":
       try {
         await client.pair();
@@ -334,8 +481,11 @@ function isPageMessage(message: unknown): message is PageMessage {
       );
     }
     case "field-click": {
-      const { field } = message as { field?: unknown };
-      return field === "login" || field === "totp" || field === "new-password" || field === "payment";
+      const { field, choose } = message as { field?: unknown; choose?: unknown };
+      return (
+        (field === "login" || field === "totp" || field === "new-password" || field === "payment") &&
+        (choose === undefined || typeof choose === "boolean")
+      );
     }
     case "fields-start":
     case "connect":
@@ -432,18 +582,46 @@ async function syncFieldsScript(): Promise<void> {
   }
 }
 
+/** Registers keefast's right-click context menu items (activeTab-safe, ADR 0007). */
+async function syncContextMenus(): Promise<void> {
+  await browser.contextMenus.removeAll().catch(() => {});
+  for (const item of CONTEXT_MENU_ITEMS) {
+    browser.contextMenus.create(item, () => {
+      void browser.runtime.lastError;
+    });
+  }
+}
+
 export default defineBackground(() => {
   // Pages' scripts never read the extension's storage: Pairings live there.
   void browser.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 
   browser.runtime.onMessage.addListener(onMessage);
 
-  browser.runtime.onInstalled.addListener(() => void syncFieldsScript());
-  browser.runtime.onStartup.addListener(() => void syncFieldsScript());
+  browser.runtime.onInstalled.addListener(() => {
+    void syncFieldsScript();
+    void syncContextMenus();
+  });
+  browser.runtime.onStartup.addListener(() => {
+    void syncFieldsScript();
+    void syncContextMenus();
+  });
   browser.permissions.onAdded.addListener(() => void syncFieldsScript());
   browser.permissions.onRemoved.addListener(() => void syncFieldsScript());
 
   browser.tabs.onRemoved.addListener((tab) => palettes.delete(tab));
+
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (tab?.id === undefined || typeof info.menuItemId !== "string") return;
+    void handleContextMenuClick(info.menuItemId, tab.id, info.frameUrl, {
+      companion,
+      status: () => client.status().catch(() => "failed" as const),
+      captureTarget,
+      openPalette,
+      openPopup: () => browser.action.openPopup().catch(() => {}),
+      showCopied,
+    });
+  });
 
   browser.commands.onCommand.addListener(async (command, tab) => {
     if (command !== "fill" || tab?.id === undefined) return;

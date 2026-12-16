@@ -2,7 +2,8 @@
 // tell and ask it; and what it tells pages.
 import type { SubmittedLogin } from "./capture";
 import type { EntrySummary, PageEntries } from "./companion";
-import type { FailureReason, FoundEntry, Status } from "./keefast";
+import type { CopyableField, FailureReason, FoundEntry, Status } from "./keefast";
+import type { FillPart } from "./target-fill";
 
 /** What the popup asks. */
 export type Request =
@@ -13,7 +14,9 @@ export type Request =
   | { type: "generate"; tab: number }
   | { type: "fill-generated"; tab: number }
   /** Shows keefast in the sign-in fields of the tab's site again, after the user hid it. */
-  | { type: "show-on-site"; tab: number };
+  | { type: "show-on-site"; tab: number }
+  /** Pins `uuid` as the tab's site's Main Entry, or clears it when `null`. */
+  | { type: "set-main"; tab: number; uuid: string | null };
 
 export type Answer<T> = { ok: true; value: T } | { ok: false; reason: FailureReason };
 
@@ -27,10 +30,11 @@ export interface Answers {
   generate: string | null;
   "fill-generated": boolean;
   "show-on-site": null;
+  "set-main": null;
 }
 
-/** What the command palette is open for: a login's Entries, a new password, or a Card. */
-export type PaletteMode = "entries" | "generate" | "payment";
+/** What the command palette is open for: Entries, a new password, a Card, or copying a field. */
+export type PaletteMode = "entries" | "generate" | "payment" | "copy";
 
 /** What the command palette asks, for the tab it was opened in. */
 export type PaletteRequest =
@@ -38,6 +42,10 @@ export type PaletteRequest =
   | { type: "search"; query: string }
   /** Fills an Entry listed for the site, or with `found`, one the search found. */
   | { type: "fill"; uuid: string; found: boolean }
+  /** Copies the requested field of a site Entry or a searched Entry on keefast's side. */
+  | { type: "copy"; uuid: string; found: boolean }
+  /** Pins `uuid` as the site's Main Entry, or clears it when `null`. */
+  | { type: "set-main"; uuid: string | null }
   | { type: "generate" }
   | { type: "fill-generated" }
   /** The Entries with a Card matching `query`; all of them for an empty one. */
@@ -55,6 +63,12 @@ export interface PaletteStart {
   site: string;
   /** The site's Entries, when open for them. */
   entries: EntrySummary[];
+  /** The UUID of the site's remembered Main Entry, if set and present in `entries`. */
+  mainEntry?: string;
+  /** Which field to fill when opened from a partial-fill context menu item. */
+  fillPart?: FillPart;
+  /** Which field to copy when `mode` is `"copy"`. */
+  copyField?: CopyableField;
   /**
    * For a Card, the host of the frame the payment fields are in, when it isn't the site's: the
    * Card's values go there too.
@@ -66,6 +80,8 @@ export interface PaletteAnswers {
   open: PaletteStart;
   search: FoundEntry[];
   fill: boolean;
+  copy: boolean;
+  "set-main": null;
   generate: string;
   "fill-generated": boolean;
   cards: FoundEntry[];
@@ -103,8 +119,8 @@ export type PageMessage =
   | { type: "submitted"; login: SubmittedLogin; submitUrl?: string }
   /** Whether to show keefast in the page's sign-in fields: the user may have hidden it. */
   | { type: "fields-start" }
-  /** The user clicked keefast's icon in a field. */
-  | { type: "field-click"; field: FieldKind }
+  /** The user clicked keefast's icon in a field; `choose` opens the Command palette directly. */
+  | { type: "field-click"; field: FieldKind; choose?: boolean }
   /** The user asked, from a field's icon, to connect the browser to keefast. */
   | { type: "connect" };
 
