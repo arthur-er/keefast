@@ -33,6 +33,7 @@ use crate::oauth::{
     ACCESS_TOKEN_PREFIX, AuthorizeError, AuthorizeRequest, BegunConsent, CONSENT_LIFETIME,
     ConsentError, IssuedTokens, OAuthServer, PendingConsent, TokenError, TokenRequest,
 };
+use crate::scope::{GroupPathError, group_path, hidden_group};
 use crate::{
     AgentError, AgentPairingId, AgentReply, AgentRequest, AgentSession, AgentSettings,
     AgentSettingsError, AgentSettingsExt, PairingKind, VaultAccess,
@@ -99,6 +100,9 @@ pub enum ConsentApprovalError {
     Pairing(#[from] AgentSettingsError),
     #[error("the Agent group has no subgroup called {0}")]
     NoSubgroup(String),
+    /// A subgroup named is Hidden from Agents, refused as `pairing add` refuses it.
+    #[error(transparent)]
+    Scope(#[from] GroupPathError),
     #[error("{0}")]
     Save(String),
 }
@@ -426,6 +430,7 @@ impl HeadlessHost {
                         group
                             .groups()
                             .iter()
+                            .filter(|child| !hidden_group(open.vault(), &settings, child.id()))
                             .map(|child| child.name().to_owned())
                             .collect()
                     })
@@ -508,6 +513,13 @@ impl HeadlessHost {
                     .ok_or(ConsentApprovalError::Locked)?;
                 let reads = subgroups_named(open.vault(), agent_group, &choice.reads)
                     .map_err(ConsentApprovalError::NoSubgroup)?;
+                if let Some(hidden) = reads
+                    .iter()
+                    .find(|group| hidden_group(open.vault(), &settings, **group))
+                {
+                    let path = group_path(open.vault(), *hidden).unwrap_or_default();
+                    return Err(GroupPathError::HiddenFromAgents(path).into());
+                }
                 // Unnamed, it is named as the client calls itself.
                 let name = match choice.name.trim() {
                     "" => consent.client_name.replace('/', "-"),

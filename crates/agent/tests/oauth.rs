@@ -602,6 +602,63 @@ async fn pairing_approve_on_the_host_approves_the_code_the_page_shows() {
     assert_eq!(mcp, 200);
 }
 
+/// A subgroup Hidden from Agents is reached by no pairing: an Approver isn't offered it, and
+/// neither an Approver's answer nor `pairing approve --read` can give it to the client; both are
+/// refused as `pairing add` refuses it, and no pairing is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subgroup_hidden_from_agents_is_neither_offered_to_nor_given_by_a_consent() {
+    let served = Served::start().await;
+    let host = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        let (_, saved) = host
+            .edit(|workspace, vault| {
+                let agents = workspace
+                    .agent_settings(vault)
+                    .unwrap()
+                    .agent_group()
+                    .unwrap();
+                let open = workspace.readable_vault(vault).unwrap();
+                let shared = open.vault().group(agents).unwrap().groups()[0].id();
+                workspace
+                    .set_group_hidden_from_agents(vault, shared, true)
+                    .unwrap();
+            })
+            .unwrap();
+        saved.unwrap();
+    })
+    .await
+    .unwrap();
+    let mut laptop = served.approver_stream().await;
+    let client = served.register("Executor").await;
+    let (consent, _) = served.begin(&client).await;
+
+    let (_, offered) = laptop.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+    let answered = served
+        .answer_consent(
+            &id,
+            json!({
+                "approve": true,
+                "code": consent.code,
+                "name": "executor",
+                "reads": ["shared"],
+            }),
+        )
+        .await;
+    let approved = served.approve_on_host(&consent.code, "executor").await;
+
+    let refusal = "Agents/shared is Hidden from Agents: no pairing reaches it while it is";
+    assert_eq!(offered["consent"]["subgroups"], json!([]));
+    assert_eq!(answered.0, 422, "{}", answered.1);
+    assert!(answered.1.contains(refusal), "{}", answered.1);
+    assert!(
+        matches!(&approved, Err(AdminReply::Error { message, .. }) if message == refusal),
+        "{approved:?}"
+    );
+    let settings = served.host.agent_settings().unwrap();
+    assert!(settings.pairings().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_code_is_exchanged_once_and_only_with_its_pkce_verifier() {
     let served = Served::start().await;

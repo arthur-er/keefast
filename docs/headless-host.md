@@ -121,7 +121,9 @@ Approve that code either
   ```
 
   Without `--name`, the pairing is named as the client calls itself. Here `--read` names a
-  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. To
+  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. A
+  subgroup Hidden from Agents is refused here as `--read` refuses it there, and the Approver's
+  dialog doesn't offer it. To
   give an OAuth-paired Agent Groups elsewhere, or the whole Vault, change its scope afterwards in
   Vault settings → Agents.
 
