@@ -225,6 +225,29 @@ describe("the popup's Main Entry", () => {
       expect(container.querySelector("#add-site")?.getAttribute("aria-checked")).toBe("true"),
     );
   });
+
+  it("shows the Field icons in every field unless the user asks for them only on focus", async () => {
+    answering({
+      status: () => ({ status: "paired", unpairedVault: false }),
+      entries: () => ({ entries: [personal], fields }),
+    });
+
+    await openPopup();
+    const toggle = await vi.waitFor(() => {
+      const element = container.querySelector<HTMLButtonElement>("#icons-on-focus");
+      expect(element?.getAttribute("aria-checked")).toBe("false");
+      return element!;
+    });
+
+    await act(async () => toggle.click());
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(stored.get("local:fieldIconsOnFocus")).toBe(true);
+
+    await act(async () => toggle.click());
+
+    expect(stored.get("local:fieldIconsOnFocus")).toBe(false);
+  });
 });
 
 describe("the popup following keefast", () => {

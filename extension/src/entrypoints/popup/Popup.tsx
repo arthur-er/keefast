@@ -49,6 +49,7 @@ import {
   addSiteOnPick,
   autoSetMainOnPick,
   copyTotpOnFill,
+  fieldIconsOnFocus,
   hiddenSites,
 } from "@/settings";
 
@@ -824,6 +825,7 @@ function Generator({ tab, fields }: { tab: number; fields?: PageFields }) {
 /** The extension's settings, kept on this browser only. */
 function Settings() {
   const [fieldIcons, setFieldIcons] = useState(false);
+  const [onlyOnFocus, setOnlyOnFocus] = useState(false);
   const [addSite, setAddSite] = useState(true);
   const [autoSetMain, setAutoSetMain] = useState(true);
   const [copyTotp, setCopyTotp] = useState(false);
@@ -831,6 +833,7 @@ function Settings() {
   useEffect(() => {
     void (async () => {
       setFieldIcons(await browser.permissions.contains(ALL_SITES));
+      setOnlyOnFocus(await fieldIconsOnFocus.getValue());
       setAddSite(await addSiteOnPick.getValue());
       setAutoSetMain(await autoSetMainOnPick.getValue());
       setCopyTotp(await copyTotpOnFill.getValue());
@@ -862,6 +865,16 @@ function Settings() {
         onChange={(on) => void toggleFieldIcons(on)}
       />
       <HiddenSites />
+      <Setting
+        id="icons-on-focus"
+        label="Show the icon only in the field I'm in"
+        detail="Keeps keefast's icon off the site's own icons. Pages opened from now on follow it."
+        checked={onlyOnFocus}
+        onChange={(on) => {
+          setOnlyOnFocus(on);
+          void fieldIconsOnFocus.setValue(on);
+        }}
+      />
       <Setting
         id="add-site"
         label="Add the site to Entries I fill from search"

@@ -226,6 +226,16 @@ pub enum LoginTarget {
     Update { vault: VaultId, entry: EntryId },
 }
 
+/// What the user changed of a captured login before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginEdits {
+    /// The new Entry's title, instead of the site's host. A blank one is the site's host. An
+    /// Entry updated keeps its own.
+    pub title: Option<String>,
+    /// The username to save, instead of the one captured.
+    pub username: Option<String>,
+}
+
 /// What a `get-logins` request asks for: the Entries for a site.
 #[derive(Debug, Clone)]
 struct SiteQuery {
@@ -636,6 +646,13 @@ impl BrowserSession {
         };
         if workspace.login_vaults(&login).is_empty() {
             return Err(ProtocolError::AssociationFailed);
+        }
+        // A login keefast already has, as the extension now captures logins it was never given,
+        // is answered saved without asking the user (ADR 0007).
+        if let Some(vault) = workspace.vault_with_login(&login) {
+            return Ok(BrowserReply::Send(
+                self.login_saved_reply(workspace, &login, vault),
+            ));
         }
         Ok(BrowserReply::AskLogin(login))
     }
@@ -1253,6 +1270,17 @@ impl Workspace {
         id: LoginId,
         target: LoginTarget,
     ) -> Result<Option<Outgoing>, EditVaultError> {
+        self.save_login_edited(id, target, LoginEdits::default())
+    }
+
+    /// Saves the pending login `id` as [`Self::save_login`] does, with the title and username
+    /// the user gave it instead of those captured.
+    pub fn save_login_edited(
+        &mut self,
+        id: LoginId,
+        target: LoginTarget,
+        edits: LoginEdits,
+    ) -> Result<Option<Outgoing>, EditVaultError> {
         let Some((pending, connection, request)) = self.browser.logins.front() else {
             return Ok(None);
         };
@@ -1266,10 +1294,17 @@ impl Workspace {
         if !self.login_vaults(&request).contains(&vault) {
             return Err(EditVaultError::NotPaired);
         }
-        let login = &request.login;
+        let mut login = request.login.clone();
+        if let Some(username) = edits.username {
+            login.username = username;
+        }
+        let login = &login;
+        let title = edits.title.as_deref();
         match target {
             LoginTarget::NewEntry { group, .. } => {
-                self.edit(vault, |open, now| open.add_login(group, login, now))?;
+                self.edit(vault, |open, now| {
+                    open.add_login_titled(group, login, title, now)
+                })?;
             }
             LoginTarget::Update { entry, .. } => {
                 self.edit(vault, |open, now| open.update_login(entry, login, now))?;
@@ -1307,6 +1342,26 @@ impl Workspace {
     /// proved.
     fn login_vaults(&self, request: &LoginRequest) -> Vec<VaultId> {
         Self::vaults_paired_for_login(self.readable_vaults(), request)
+    }
+
+    /// The open, paired Vault that already has a captured login: an Entry offered to its site
+    /// with the same username and password. An Entry denied the site, by its Access decision
+    /// or its Vault's Default access policy, doesn't count: answering for it would tell the
+    /// extension a login it may not have.
+    fn vault_with_login(&self, request: &LoginRequest) -> Option<VaultId> {
+        let site = Site::parse(&request.login.url)?;
+        let hosts = [site.host()];
+        let password = request.login.password.expose_secret();
+        self.login_vaults(request).into_iter().find(|&vault| {
+            self.readable_vault(vault).is_some_and(|open| {
+                open.vault.entries_for_site(&site).iter().any(|found| {
+                    found.entry.username() == request.login.username
+                        && found.entry.password().expose_secret() == password
+                        && open.vault.access_decision(found.entry, &hosts)
+                            != Some(AccessDecision::Deny)
+                })
+            })
+        })
     }
 
     /// Which of `vaults` a captured login's Pairings are paired with.

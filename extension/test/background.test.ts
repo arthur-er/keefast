@@ -13,6 +13,11 @@ function createBrowserMock(keefast: FakeKeefast) {
     onPermissionsRemoved: [] as (() => void | Promise<void>)[],
     onTabRemoved: [] as ((tabId: number) => void)[],
     onTabActivated: [] as (() => void)[],
+    onTabUpdated: [] as ((
+      tabId: number,
+      change: { url?: string; status?: string },
+      tab?: { url?: string },
+    ) => void)[],
     onInstalled: [] as (() => void)[],
     onContextMenuClicked: [] as ((
       info: { menuItemId: string | number; frameUrl?: string },
@@ -22,10 +27,26 @@ function createBrowserMock(keefast: FakeKeefast) {
 
   let allSitesGranted = false;
   const registeredScripts = new Map<string, { id: string; allFrames?: boolean }>();
-  const openTabs = new Map<number, { id: number; url?: string; page?: InspectedPage }>();
+  const openTabs = new Map<
+    number,
+    {
+      id: number;
+      url?: string;
+      page?: InspectedPage;
+      /** The tab's frames' pages, by frame id. */
+      frames?: Map<number, InspectedPage>;
+      /** The frame the page's focus is on, and that frame's on a sign-in field. */
+      focusedFrame?: number;
+    }
+  >();
   const sentTabMessages: { tabId: number; message: unknown; options?: unknown }[] = [];
   const executedScripts: { target: { tabId: number; allFrames?: boolean; documentIds?: string[] }; files?: string[] }[] = [];
-  const filledTabs: { tabId: number; origin: string; credentials: Credentials }[] = [];
+  const filledTabs: {
+    tabId: number;
+    origin: string;
+    credentials: Credentials;
+    frameId?: number;
+  }[] = [];
   const filledParts: { tabId: number; origin: string; part: string; value: string }[] = [];
   let popupOpened = 0;
   const contextMenuItems: { id: string; title?: string }[] = [];
@@ -87,7 +108,12 @@ function createBrowserMock(keefast: FakeKeefast) {
       }),
       executeScript: vi.fn(
         async (injection: {
-          target: { tabId: number; allFrames?: boolean; documentIds?: string[] };
+          target: {
+            tabId: number;
+            allFrames?: boolean;
+            documentIds?: string[];
+            frameIds?: number[];
+          };
           files?: string[];
           func?: (...args: unknown[]) => unknown;
           args?: unknown[];
@@ -99,8 +125,22 @@ function createBrowserMock(keefast: FakeKeefast) {
           const tab = openTabs.get(injection.target.tabId);
           if (!tab?.page) return [{ result: undefined }];
           const source = injection.func?.toString() ?? "";
+          if (injection.target.allFrames && source.includes("activeElement")) {
+            // Where the user's focus is, frame by frame.
+            if (!allSitesGranted) throw new Error("Cannot access contents of the page's frames");
+            return [
+              { frameId: 0, result: { protocol: "https:", onFrame: tab.focusedFrame !== undefined, inField: false } },
+              ...[...(tab.frames ?? new Map()).keys()].map((frameId) => ({
+                frameId,
+                result: { protocol: "https:", onFrame: false, inField: frameId === tab.focusedFrame },
+              })),
+            ];
+          }
+          const frameId = injection.target.frameIds?.[0];
+          const page = frameId === undefined || frameId === 0 ? tab.page : tab.frames?.get(frameId);
+          if (!page) throw new Error(`no frame ${frameId}`);
           if (source.includes("inspect")) {
-            return [{ result: tab.page }];
+            return [{ result: page }];
           }
           if (source.includes("fillPart(")) {
             const [origin, part, value] = (injection.args ?? []) as [string, string, string];
@@ -109,7 +149,14 @@ function createBrowserMock(keefast: FakeKeefast) {
           }
           if (source.includes("fill(")) {
             const [origin, credentials] = (injection.args ?? []) as [string, Credentials];
-            filledTabs.push({ tabId: injection.target.tabId, origin, credentials });
+            // The page script fills only a document still at the origin asked for.
+            if (origin !== page.origin) return [{ result: false }];
+            filledTabs.push({
+              tabId: injection.target.tabId,
+              origin,
+              credentials,
+              ...(frameId ? { frameId } : {}),
+            });
             return [{ result: true }];
           }
           return [{ result: false }];
@@ -137,6 +184,10 @@ function createBrowserMock(keefast: FakeKeefast) {
       },
       onActivated: {
         addListener: (fn: () => void) => listeners.onTabActivated.push(fn),
+      },
+      onUpdated: {
+        addListener: (fn: (typeof listeners.onTabUpdated)[number]) =>
+          listeners.onTabUpdated.push(fn),
       },
     },
     commands: {
@@ -1100,5 +1151,257 @@ describe("keefast's status, live", () => {
     }
 
     await vi.waitFor(() => expect(badge()).toBe("!"));
+  });
+});
+
+describe("logins submitted with the Field icons on", () => {
+  const signIn: PageFields = {
+    login: true,
+    password: true,
+    totp: false,
+    newPassword: false,
+    payment: false,
+  };
+  const pageSender = (url: string, frameId = 0, tabUrl = url) => ({
+    id: "ext-id",
+    tab: { id: 1, url: tabUrl },
+    url,
+    frameId,
+  });
+  /** Tells the service worker, as a page's script would, and waits for keefast to be asked. */
+  const tell = (message: object, sender = pageSender("https://shop.test/login")) =>
+    mock.sendRuntimeMessage(message, sender);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const actions = () => keefast.received.map(({ action }) => action);
+
+  it("are offered to keefast to save, without asking it the site's Entries", async () => {
+    await pairExtension();
+    const before = actions().length;
+
+    await tell({
+      type: "submitted",
+      login: { username: "alice@example.com", password: "s3cret" },
+      submitUrl: "https://shop.test/session",
+    });
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({
+        url: "https://shop.test/login",
+        login: "alice@example.com",
+        password: "s3cret",
+      }),
+    ]);
+    expect(actions().slice(before)).not.toContain("get-logins");
+  });
+
+  it("are saved whole over a 2-step sign-in, its first step telling keefast nothing", async () => {
+    await pairExtension();
+    const before = actions().length;
+
+    await tell({ type: "username-step", username: "alice@example.com" });
+    await settled();
+    expect(actions()).toHaveLength(before);
+
+    await tell({ type: "submitted", login: { username: "", password: "s3cret" } });
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ login: "alice@example.com", password: "s3cret" }),
+    ]);
+  });
+
+  it("forget a first step's username once the tab goes to another site, or closes", async () => {
+    await pairExtension();
+    await tell({ type: "username-step", username: "alice@example.com" });
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { status: "loading", url: "https://elsewhere.test/" });
+    }
+    await tell({ type: "submitted", login: { username: "", password: "s3cret" } });
+
+    await tell({ type: "username-step", username: "bob@example.com" });
+    for (const listener of mock.listeners.onTabRemoved) listener(1);
+    await tell({ type: "submitted", login: { username: "", password: "hunter2" } });
+    await settled();
+
+    expect(keefast.saved.map(({ login }) => login)).toEqual(["", ""]);
+  });
+
+  it("are offered from a login frame for the frame's own site", async () => {
+    await pairExtension();
+
+    await tell(
+      { type: "submitted", login: { username: "alice", password: "s3cret" } },
+      pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+    );
+    await settled();
+
+    expect(keefast.saved).toEqual([
+      expect.objectContaining({ url: "https://login.idp.test/frame", login: "alice" }),
+    ]);
+  });
+
+  it("start the Field icons with the user's settings, on focus only when asked", async () => {
+    expect(await tell({ type: "fields-start" })).toEqual({ show: true, onlyOnFocus: false });
+
+    storageState.set("local:fieldIconsOnFocus", true);
+    expect(await tell({ type: "fields-start" })).toEqual({ show: true, onlyOnFocus: true });
+
+    storageState.set("local:hiddenSites", ["https://shop.test"]);
+    expect(await tell({ type: "fields-start" })).toMatchObject({ show: false });
+  });
+
+  it("refuses a frame's new password field icon, as frames get none", () => {
+    const answered = mock.listeners.onMessage.map((listener) =>
+      listener(
+        { type: "field-click", field: "new-password" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+        () => {},
+      ),
+    );
+
+    expect(answered).toEqual([false]);
+  });
+
+  describe("a login form in a frame", () => {
+    const idp = { uuid: "0099", name: "IdP", username: "alice@idp.test", password: "idp-s3cret" };
+    const shop = { uuid: "0011", name: "Shop", username: "alice@example.com", password: "s3cret" };
+
+    function openShopWithLoginFrame() {
+      mock.openTabs.set(1, {
+        id: 1,
+        url: "https://shop.test/",
+        page: page("https://shop.test/", { ...signIn, login: false, password: false }),
+        frames: new Map([[4, page("https://login.idp.test/frame", signIn)]]),
+      });
+    }
+
+    it("is filled there, from its icon, with the Entries keefast gives for the frame's site", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+
+      const answer = await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      expect(answer).toEqual({ kind: "filled" });
+      expect(mock.filledTabs).toEqual([
+        {
+          tabId: 1,
+          frameId: 4,
+          origin: "https://login.idp.test",
+          credentials: { username: "alice@idp.test", password: "idp-s3cret" },
+        },
+      ]);
+    });
+
+    it("never gets the page's Entries, and the palette names the frame's site", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      openShopWithLoginFrame();
+
+      const answer = await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      expect(answer).toEqual({ kind: "palette" });
+      expect(mock.filledTabs).toEqual([]);
+      const opened = mock.sentTabMessages.find(
+        ({ message }) => (message as { type?: string }).type === "open-palette",
+      )!;
+      // Over the page, never in the frame.
+      expect(opened.options).toEqual({ frameId: 0 });
+      const url = (opened.message as { url: string }).url;
+      const start = await mock.sendRuntimeMessage<{ ok: true; value: { site: string; entries: unknown[] } }>(
+        { type: "palette", token: new URL(url).hash.slice(1), request: { type: "open" } },
+        { id: "ext-id", tab: { id: 1 }, url },
+      );
+      expect(start.value).toMatchObject({ site: "login.idp.test", entries: [] });
+    });
+
+    it("is filled by the shortcut when the user is in it", async () => {
+      await pairExtension();
+      mock.setAllSitesGranted(true);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+      mock.openTabs.get(1)!.focusedFrame = 4;
+
+      for (const listener of mock.listeners.onCommand) await listener("fill", { id: 1 });
+
+      expect(mock.filledTabs).toEqual([
+        expect.objectContaining({ frameId: 4, origin: "https://login.idp.test" }),
+      ]);
+    });
+
+    it("is left for the page's form once the user clicks a Field icon in the page", async () => {
+      await pairExtension();
+      keefast.entries.set("shop.test", [shop]);
+      keefast.entries.set("login.idp.test", [idp]);
+      openShopWithLoginFrame();
+      mock.openTabs.get(1)!.page = page("https://shop.test/", signIn);
+      await tell(
+        { type: "field-click", field: "login" },
+        pageSender("https://login.idp.test/frame", 4, "https://shop.test/"),
+      );
+
+      await tell({ type: "field-click", field: "login" }, pageSender("https://shop.test/", 0));
+
+      expect(mock.filledTabs.at(-1)).toEqual({
+        tabId: 1,
+        origin: "https://shop.test",
+        credentials: { username: "alice@example.com", password: "s3cret" },
+      });
+    });
+  });
+});
+
+describe("a tab going to another page", () => {
+  it("closes its Command palette, which no longer answers, but not for an address a script changes", async () => {
+    await pairExtension();
+    keefast.entries.set("shop.test", [
+      { uuid: "0011", name: "A", username: "a", password: "1" },
+      { uuid: "0022", name: "B", username: "b", password: "2" },
+    ]);
+    mock.openTabs.set(1, {
+      id: 1,
+      url: "https://shop.test/login",
+      page: page("https://shop.test/login", {
+        login: true,
+        password: true,
+        totp: false,
+        newPassword: false,
+        payment: false,
+      }),
+    });
+    for (const listener of mock.listeners.onCommand) await listener("fill", { id: 1 });
+    const opened = mock.sentTabMessages.find(
+      ({ message }) => (message as { type?: string }).type === "open-palette",
+    )!;
+    const url = (opened.message as { url: string }).url;
+    const fromPalette = () =>
+      mock.listeners.onMessage.map((listener) =>
+        listener(
+          { type: "palette", token: new URL(url).hash.slice(1), request: { type: "open" } },
+          { id: "ext-id", tab: { id: 1 }, url },
+          () => {},
+        ),
+      );
+    expect(fromPalette()).toEqual([true]);
+
+    // A single-page site changing its address keeps the palette.
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { url: "https://shop.test/login#password" }, { url: "https://shop.test/login#password" });
+    }
+    expect(fromPalette()).toEqual([true]);
+
+    for (const listener of mock.listeners.onTabUpdated) {
+      listener(1, { status: "loading", url: "https://shop.test/account" });
+    }
+
+    expect(fromPalette()).toEqual([false]);
   });
 });

@@ -1,9 +1,11 @@
-// Injected into the page only when the user asks to fill it: from the popup, the shortcut, the
-// command palette or keefast's icon in a field. From then on, until the page goes, it tells the
-// extension the logins submitted there, and frames the command palette when asked.
+// Injected into the page, or the frame with the login form, only when the user asks to fill it:
+// from the popup, the shortcut, the command palette or keefast's icon in a field. From then on,
+// until the page goes, it tells the extension the logins submitted there, as the Field icons
+// script does in every page (ADR 0007), and frames the command palette when asked. The login
+// form it fills is the one the user is in, or was last in.
 import { browser } from "wxt/browser";
 import { defineUnlistedScript } from "wxt/utils/define-unlisted-script";
-import { type SubmittedLogin, submitsLogin, submittedLogin } from "../capture";
+import { watchSubmissionsOnce } from "../capture";
 import {
   type Credentials,
   fillLogin,
@@ -22,7 +24,9 @@ import {
   fillPasswordOnly,
   fillTotpTargeted,
   fillUsernameOnly,
+  focusTarget,
   watchContextTarget,
+  watchFocusTarget,
 } from "../target-fill";
 
 export interface PageApi {
@@ -45,19 +49,6 @@ declare global {
   var keefast: PageApi | undefined;
 }
 
-/** Tells the extension the login submitted with `scope`, if there is one. */
-function tell(scope: HTMLFormElement | Document): void {
-  const login: SubmittedLogin | undefined = submittedLogin(scope);
-  if (!login) return;
-  const message: PageMessage = {
-    type: "submitted",
-    login,
-    submitUrl: scope instanceof HTMLFormElement ? scope.action : undefined,
-  };
-  // The extension may be gone, reloaded or updated, meanwhile.
-  browser.runtime.sendMessage(message).catch(() => {});
-}
-
 /**
  * Whether the user just did this: the page's own scripts can submit forms and send events
  * too, to get a password of their choosing offered as an Entry's.
@@ -66,44 +57,10 @@ function byUser(event: Event): boolean {
   return event.isTrusted && navigator.userActivation.isActive;
 }
 
-/**
- * Watches for logins the user submits: by a form, or, for pages that sign in by script, by a
- * button that says it submits, or Enter in a password field. Telling the same login twice
- * is fine: the extension offers it once.
- */
-function watchSubmissions(): void {
-  const scopeOf = (element: Element) => element.closest("form") ?? document;
-  window.addEventListener(
-    "submit",
-    (event) => {
-      if (byUser(event) && event.target instanceof HTMLFormElement) tell(event.target);
-    },
-    true,
-  );
-  window.addEventListener(
-    "click",
-    (event) => {
-      if (byUser(event) && event.target instanceof Element && submitsLogin(event.target)) {
-        tell(scopeOf(event.target));
-      }
-    },
-    true,
-  );
-  window.addEventListener(
-    "keydown",
-    (event) => {
-      const input = event.target;
-      if (
-        byUser(event) &&
-        event.key === "Enter" &&
-        input instanceof HTMLInputElement &&
-        input.type === "password"
-      ) {
-        tell(scopeOf(input));
-      }
-    },
-    true,
-  );
+/** Tells the extension what the user submitted. */
+function send(submission: PageMessage): void {
+  // The extension may be gone, reloaded or updated, meanwhile.
+  browser.runtime.sendMessage(submission).catch(() => {});
 }
 
 /** The right-clicked or focused input captured for a pending context menu fill. */
@@ -112,15 +69,16 @@ let pendingTarget: HTMLInputElement | undefined;
 const pageApi: PageApi = {
   inspect() {
     if (location.protocol !== "https:" && location.protocol !== "http:") return undefined;
+    const near = focusTarget(document);
     return {
       url: location.href,
       origin: location.origin,
-      submitUrl: findLoginFields(document)?.submitUrl,
-      fields: pageFields(document),
+      submitUrl: findLoginFields(document, near)?.submitUrl,
+      fields: pageFields(document, near),
     };
   },
   fill(origin, credentials) {
-    const login = fillLogin(document, origin, credentials);
+    const login = fillLogin(document, origin, credentials, focusTarget(document));
     const totp = credentials.totp !== undefined && fillTotp(document, origin, credentials.totp);
     return login || totp;
   },
@@ -151,8 +109,10 @@ const pageApi: PageApi = {
 
 export default defineUnlistedScript(() => {
   // Injected again on every fill: the page keeps one watcher.
-  if (!globalThis.keefast) watchSubmissions();
+  watchSubmissionsOnce(window, send, byUser);
   watchContextTarget(document);
-  hostPalette();
+  watchFocusTarget(document);
+  // The palette opens over the page, never in a frame.
+  if (window === window.top) hostPalette();
   globalThis.keefast = pageApi;
 });

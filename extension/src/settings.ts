@@ -25,6 +25,14 @@ export const autoSetMainOnPick = storage.defineItem<boolean>("local:autoSetMainO
 });
 
 /**
+ * Whether a Field icon shows only while the user is in its field, rather than in every field
+ * keefast fills: for pages where it would cover the site's own icons.
+ */
+export const fieldIconsOnFocus = storage.defineItem<boolean>("local:fieldIconsOnFocus", {
+  fallback: false,
+});
+
+/**
  * Whether keefast copies an Entry's TOTP code right after filling its login on a page with no
  * 2FA field yet, for the site's next step. Off until the user turns it on: it replaces what the
  * user had on the clipboard, unasked. keefast copies it itself, clears it after its wait and keeps

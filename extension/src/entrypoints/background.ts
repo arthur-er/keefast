@@ -1,10 +1,11 @@
 // The service worker: it holds the connection to keefast, answers the popup, the command
 // palette, keefast's icons in sign-in and payment fields and the shortcut, and offers keefast the
-// logins submitted in pages. Pages get keefast's icons only once the user turns them on (ADR 0007);
-// otherwise nothing runs in pages until the user asks to fill one. keefast's status shows on the
-// toolbar button, kept live by keefast's news of Vaults locking and unlocking. Besides the fill
-// shortcut, keyboard commands the user binds open the palette, fill a TOTP code, a new password or
-// a Card.
+// logins submitted in pages. Pages get keefast's icons, and have the logins submitted there
+// watched, only once the user turns them on (ADR 0007); otherwise nothing runs in pages until
+// the user asks to fill one. A login form in a frame is filled in that frame, with the Entries
+// keefast gives for the frame's own site. keefast's status shows on the toolbar button, kept
+// live by keefast's news of Vaults locking and unlocking. Besides the fill shortcut, keyboard
+// commands the user binds open the palette, fill a TOTP code, a new password or a Card.
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
@@ -18,6 +19,7 @@ import { showCopied as showCopiedOn, showStatus } from "../badge";
 import { handleKeyboardCommand, isKeyboardCommand } from "../commands";
 import {
   CONTEXT_MENU_ITEMS,
+  MENU_IDS,
   type OpenPaletteOptions,
   handleContextMenuClick,
 } from "../context-menu";
@@ -52,6 +54,7 @@ import {
   FIELDS_SCRIPT,
   addSiteOnPick,
   autoSetMainOnPick,
+  fieldIconsOnFocus,
   copyTotpOnFill,
   hiddenSites,
   pairings,
@@ -105,15 +108,80 @@ const siteDefaultsStore: SiteDefaultsStore = {
   autoSetOnPick: () => autoSetMainOnPick.getValue(),
 };
 
-/** Runs `func` in the tab's top frame, with the page script injected first. */
+/**
+ * The frame of each tab whose login form the user is filling, when it isn't the page's: a
+ * sign-in or 2FA form in a frame, as some sites sign in through. Its site is the frame's own,
+ * so keefast gives the Entries for that site, and they are filled only there.
+ */
+const loginFrames = new Map<number, number>();
+
+/** Fills the page in `tab` from now on, or its frame `frameId`. */
+function fillInFrame(tab: number, frameId: number | undefined): void {
+  if (frameId === undefined || frameId === 0) loginFrames.delete(tab);
+  else loginFrames.set(tab, frameId);
+}
+
+/**
+ * Runs `func` in the tab's top frame, or the frame whose login form the user is filling, with
+ * the page script injected first.
+ */
 async function inPage<Args extends unknown[], T>(
   tab: number,
   func: (...args: Args) => T,
   args: Args,
 ) {
-  await browser.scripting.executeScript({ target: { tabId: tab }, files: [PAGE_SCRIPT] });
-  const [result] = await browser.scripting.executeScript({ target: { tabId: tab }, func, args });
+  const frameId = loginFrames.get(tab);
+  const target = frameId === undefined ? { tabId: tab } : { tabId: tab, frameIds: [frameId] };
+  await browser.scripting.executeScript({ target, files: [PAGE_SCRIPT] });
+  const [result] = await browser.scripting.executeScript({ target, func, args });
   return result?.result as Awaited<T> | undefined;
+}
+
+/**
+ * The frame of the tab the user is in a sign-in or 2FA field of, when it isn't the page: the
+ * page's focus is on the frame, and the frame's on such a field, not a payment provider's. None
+ * when the extension may not read the tab's frames, as without the Field icons on.
+ */
+async function focusedLoginFrame(tab: number): Promise<number | undefined> {
+  try {
+    const results = await browser.scripting.executeScript({
+      target: { tabId: tab, allFrames: true },
+      func: () => {
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        const name = active?.localName;
+        const input = name === "input" ? (active as HTMLInputElement) : undefined;
+        const marks = `${input?.getAttribute("autocomplete") ?? ""}`.toLowerCase();
+        const signIn =
+          input !== undefined &&
+          !marks.includes("cc-") &&
+          (input.type === "password" ||
+            input.type === "email" ||
+            /username|current-password|one-time-code/.test(marks) ||
+            (["text", "tel", "number"].includes(input.type) &&
+              /user|login|e-?mail|identifier|account|otp|totp|2fa|mfa|code/i.test(
+                `${input.name} ${input.id}`,
+              )));
+        return {
+          protocol: location.protocol,
+          onFrame: name === "iframe" || name === "frame",
+          inField: signIn,
+        };
+      },
+    });
+    const top = results.find(({ frameId }) => frameId === 0);
+    if (!top?.result?.onFrame) return undefined;
+    const inFields = results.filter(
+      ({ frameId, result }) =>
+        frameId !== 0 &&
+        result?.inField &&
+        (result.protocol === "https:" || result.protocol === "http:"),
+    );
+    // A frame in a frame has its own frame focused too: the one in a field is the one.
+    return inFields.length === 1 ? inFields[0]!.frameId : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Runs a fill in the tab's page, and says whether it filled anything. */
@@ -247,7 +315,10 @@ const liveStatus = new LiveStatus(client, {
 interface OpenPalette {
   token: string;
   mode: PaletteMode;
+  /** The site it fills: the page's, or the login frame's. */
   origin: string;
+  /** The frame whose login form it fills, when it isn't the page's. */
+  loginFrame?: number;
   /** For a Card, the frame the user clicked keefast's icon in, when it isn't the page. */
   frame?: ChosenFrame;
   /** When opened from a partial-fill context menu item. */
@@ -279,6 +350,13 @@ async function openPalette(
 ): Promise<boolean> {
   const page = await tabs.inspect(tab);
   if (!page) return false;
+  const loginFrame = loginFrames.get(tab);
+  if (loginFrame !== undefined) {
+    // The palette opens over the page, whose script frames it.
+    await browser.scripting
+      .executeScript({ target: { tabId: tab }, files: [PAGE_SCRIPT] })
+      .catch(() => {});
+  }
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const frame = options?.frame;
@@ -287,6 +365,7 @@ async function openPalette(
     token,
     mode,
     origin: page.origin,
+    loginFrame,
     frame: other,
     fillPart: options?.fillPart,
     copyField: options?.copyField,
@@ -309,6 +388,8 @@ async function answer(request: Request): Promise<Answers[Request["type"]]> {
       await client.pair();
       return null;
     case "entries":
+      // The popup fills the login form the user was in, in a frame too.
+      fillInFrame(request.tab, await focusedLoginFrame(request.tab));
       return (
         (await companion.entries(request.tab, request.refresh ? { refresh: true } : undefined)) ??
         null
@@ -511,11 +592,14 @@ async function answerPalette(
 async function fieldClick(
   tab: number,
   field: FieldKind,
-  frame: ChosenFrame,
+  frame: ChosenFrame & { frameId: number },
   choose = false,
 ): Promise<FieldClickAnswer> {
   const status = await client.status().catch(() => "failed" as const);
   if (status !== "paired") return { kind: "unavailable", status };
+  // A sign-in or 2FA field in a frame is filled there, with the frame's site's Entries. A Card
+  // fills the page and the frame clicked in (ADR 0010).
+  fillInFrame(tab, field === "login" || field === "totp" ? frame.frameId : undefined);
   if (field === "payment") {
     const opened = await openPalette(tab, "payment", { frame });
     return opened ? { kind: "palette" } : { kind: "unavailable", status: "failed" };
@@ -536,26 +620,34 @@ async function answerPage(
   tab: number,
   url: URL,
   top: string | undefined,
-  frameId = 0,
+  frameId: number,
 ): Promise<PageAnswers[PageMessage["type"]]> {
   switch (message.type) {
     case "submitted": {
-      // The browser says which site the login was submitted on, not the page.
+      // The browser says which site the login was submitted on, not the page: in a frame, the
+      // frame's. Only the user's submitting tells keefast: nothing asks it the site's Entries.
       const page = { url: url.href, origin: url.origin, submitUrl: message.submitUrl };
       // When keefast is locked or not running, the login can't be saved: there's no one to ask.
       companion.submitted(tab, page, message.login).catch(() => {});
       return null;
     }
+    case "username-step":
+      // Kept here, in memory, for the password step: keefast is told nothing.
+      companion.usernameStep(tab, url.origin, message.username);
+      return null;
     case "fields-start": {
       // Hidden on the site, keefast is hidden in its frames too.
       const hidden = await hiddenSites.getValue();
-      return !hidden.includes(url.origin) && (top === undefined || !hidden.includes(top));
+      return {
+        show: !hidden.includes(url.origin) && (top === undefined || !hidden.includes(top)),
+        onlyOnFocus: await fieldIconsOnFocus.getValue(),
+      };
     }
     case "field-click": {
       const answer = await fieldClick(
         tab,
         message.field,
-        { url: url.href, origin: url.origin },
+        { url: url.href, origin: url.origin, frameId },
         message.choose === true,
       );
       if (answer.kind === "unavailable" && answer.status === "locked") {
@@ -595,6 +687,10 @@ function isPageMessage(message: unknown): message is PageMessage {
         (submitUrl === undefined || typeof submitUrl === "string")
       );
     }
+    case "username-step": {
+      const { username } = message as { username?: unknown };
+      return typeof username === "string" && username !== "" && username.length <= 512;
+    }
     case "field-click": {
       const { field, choose } = message as { field?: unknown; choose?: unknown };
       return (
@@ -611,14 +707,12 @@ function isPageMessage(message: unknown): message is PageMessage {
   }
 }
 
-/** Whether a page's frame may say this: only what keefast's icons in payment fields say. */
+/**
+ * Whether a page's frame may say this: what keefast's icons in sign-in, 2FA and payment fields
+ * say, and what the user submits there, which is offered for the frame's own site.
+ */
 function fromFrame(message: PageMessage): boolean {
-  return (
-    message.type === "fields-start" ||
-    message.type === "connect" ||
-    message.type === "open-app" ||
-    (message.type === "field-click" && message.field === "payment")
-  );
+  return message.type !== "field-click" || message.field !== "new-password";
 }
 
 function isPaletteMessage(message: unknown): message is PaletteMessage {
@@ -657,16 +751,19 @@ function onMessage(
     // A palette answers only for the one keefast opened in its tab.
     const palette = palettes.get(tab);
     if (!isPaletteMessage(message) || palette?.token !== message.token) return false;
+    // It fills the login form it was opened for, in its frame too.
+    if (palette.mode !== "payment") fillInFrame(tab, palette.loginFrame);
     respondWith(answerPalette(tab, palette, message.request), respond);
     return true;
   }
   if (!sender.url || !isPageMessage(message)) return false;
-  // In frames, only keefast's icons in payment fields run.
-  if (sender.frameId !== 0 && !fromFrame(message)) return false;
+  const frameId = sender.frameId ?? 0;
+  // In frames, keefast's icons show in no new password field.
+  if (frameId !== 0 && !fromFrame(message)) return false;
   const url = new URL(sender.url);
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
   const top = sender.tab?.url ? new URL(sender.tab.url).origin : undefined;
-  answerPage(message, tab, url, top, sender.frameId ?? 0).then(respond, () => respond(null));
+  answerPage(message, tab, url, top, frameId).then(respond, () => respond(null));
   return true;
 }
 
@@ -735,8 +832,27 @@ export default defineBackground(() => {
     });
   });
 
-  browser.tabs.onRemoved.addListener((tab) => palettes.delete(tab));
-  browser.tabs.onRemoved.addListener((tab) => waitingForUnlock.delete(tab));
+  browser.tabs.onRemoved.addListener((tab) => {
+    palettes.delete(tab);
+    loginFrames.delete(tab);
+    waitingForUnlock.delete(tab);
+    companion.navigated(tab);
+  });
+  browser.tabs.onUpdated.addListener((tab, change, info) => {
+    // A page loading, not a script changing its address as single-page sites do between steps.
+    if (change.status !== "loading") return;
+    // The page went: its palette and its frames with it, and the first steps of sign-ins on
+    // any other site.
+    palettes.delete(tab);
+    loginFrames.delete(tab);
+    let origin: string | undefined;
+    try {
+      origin = new URL(change.url ?? info?.url ?? "").origin;
+    } catch {
+      origin = undefined;
+    }
+    companion.navigated(tab, origin);
+  });
 
   // The toolbar button shows keefast's status from the start, and again after the browser
   // stopped and restarted the service worker, which forgets it. Asking connects to keefast, whose
@@ -746,6 +862,8 @@ export default defineBackground(() => {
 
   browser.contextMenus.onClicked.addListener((info, tab) => {
     if (tab?.id === undefined || typeof info.menuItemId !== "string") return;
+    // A sign-in form in a frame is filled there; a Card fills the page and the frame.
+    fillInFrame(tab.id, info.menuItemId === MENU_IDS.fillCard ? undefined : info.frameId);
     void handleContextMenuClick(info.menuItemId, tab.id, info.frameUrl, {
       companion,
       status: () => client.status().catch(() => "failed" as const),
@@ -768,8 +886,15 @@ export default defineBackground(() => {
 
   browser.commands.onCommand.addListener(async (command, tab) => {
     if (command !== "fill" || tab?.id === undefined) return;
+    // The login form the user is in, in a frame too.
+    fillInFrame(tab.id, await focusedLoginFrame(tab.id));
     // A payment form gets the palette to pick a Card: a Card is never filled unpicked.
-    const page = await tabs.inspect(tab.id);
+    let page = await tabs.inspect(tab.id);
+    if (page && loginFrames.has(tab.id) && isPaymentShortcut(page.fields)) {
+      // No sign-in in the frame after all: the page's form is.
+      fillInFrame(tab.id, undefined);
+      page = await tabs.inspect(tab.id);
+    }
     const payment = page !== undefined && isPaymentShortcut(page.fields);
     const outcome = payment
       ? "choose"

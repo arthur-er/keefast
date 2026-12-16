@@ -26,11 +26,13 @@ function openPalette(url: string): void {
   const frame = document.createElement("iframe");
   frame.src = url;
   frame.title = "keefast";
-  // The palette draws its own backdrop. A frame is see-through only with the same colour
-  // scheme as the page around it, so both are left at their normal one.
+  // The palette draws its own backdrop. A frame is see-through only when its document's colour
+  // scheme is the one the page gives the frame; `normal` would follow the page's own
+  // `<meta name="color-scheme">`, so a dark page put a light palette on an opaque white
+  // backdrop. Both follow the system's setting instead, as the palette's colours do.
   frame.style.cssText =
     "border: 0; width: 100%; height: 100%; display: block; background: transparent; " +
-    "color-scheme: normal;";
+    "color-scheme: light dark;";
   frame.addEventListener("load", () => frame.focus());
   shadow.append(frame);
   document.documentElement.append(host);

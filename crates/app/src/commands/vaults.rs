@@ -16,7 +16,7 @@ use tauri::AppHandle;
 use super::{Core, blocking, home, pick_file, pick_new_file};
 use crate::background;
 use crate::core::Failures;
-use crate::dto::{Location, VaultId, absolute};
+use crate::dto::{Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
 /// The cipher a Vault file is encrypted with.
@@ -161,7 +161,10 @@ impl KeyInput {
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NewVaultInput {
-    /// Where the new Vault file goes; `~` is the home directory.
+    /// Whether the new Vault file goes on this machine or in the connected Dropbox.
+    pub provider: Provider,
+    /// Where the new Vault file goes: a path on this machine, where `~` is the home directory,
+    /// or a path in Dropbox.
     pub path: String,
     /// The name of the Vault's top Group; the Vault file's name when empty.
     pub name: String,
@@ -299,6 +302,7 @@ pub async fn unlock_vault(
 #[specta::specta]
 pub async fn create_vault(core: Core<'_>, input: NewVaultInput) -> ApiResult<VaultId> {
     let NewVaultInput {
+        provider,
         path,
         name,
         key,
@@ -312,13 +316,23 @@ pub async fn create_vault(core: Core<'_>, input: NewVaultInput) -> ApiResult<Vau
         secrets: key.into_secrets(),
         encryption: encryption.to_core()?,
     };
-    let location = VaultLocation::Local(absolute(&path));
+    let location = new_vault_location(provider, &path);
     let pending = core.read(|workspace| workspace.begin_create(location, new))?;
     let created = blocking(move || pending.create()).await??;
     Ok(core
         .update(|workspace| workspace.add_unlocked(created))
         .expect("a Vault just created is always added")
         .into())
+}
+
+/// Where a new Vault file goes: a local path made absolute, or a path in Dropbox, which starts
+/// at the top of the account whether the user typed the first `/` or not.
+fn new_vault_location(provider: Provider, path: &str) -> VaultLocation {
+    let path = path.trim();
+    match provider {
+        Provider::Local => VaultLocation::Local(absolute(path)),
+        Provider::Dropbox => VaultLocation::Dropbox(format!("/{}", path.trim_start_matches('/'))),
+    }
 }
 
 /// Forgets a recent Vault file.
@@ -346,6 +360,18 @@ pub async fn lock_all(core: Core<'_>) -> ApiResult<()> {
 pub async fn lock_vault(core: Core<'_>, vault: VaultId) -> ApiResult<()> {
     let vault = core.read(|workspace| vault.resolve_open(workspace))?;
     core.lock_with(|workspace, clipboard| workspace.lock_vault(vault, clipboard));
+    Ok(())
+}
+
+/// Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+/// rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+/// saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+/// (`pendingLock`, with `closing`).
+#[tauri::command]
+#[specta::specta]
+pub async fn close_vault(core: Core<'_>, vault: VaultId) -> ApiResult<()> {
+    let vault = core.read(|workspace| vault.resolve(workspace))?;
+    core.lock_with(|workspace, clipboard| workspace.close_vault(vault, clipboard));
     Ok(())
 }
 
@@ -421,5 +447,22 @@ mod tests {
             ..settings
         };
         assert_eq!(no_rounds.to_core().unwrap_err().kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn a_new_vault_goes_on_this_machine_or_at_the_top_of_dropbox() {
+        assert_eq!(
+            new_vault_location(Provider::Dropbox, " Vaults/Work.kdbx "),
+            VaultLocation::Dropbox("/Vaults/Work.kdbx".into())
+        );
+        assert_eq!(
+            new_vault_location(Provider::Dropbox, "/Vaults/Work.kdbx"),
+            VaultLocation::Dropbox("/Vaults/Work.kdbx".into())
+        );
+        // A local path is made absolute as the platform does it: Windows puts a drive before it.
+        assert_eq!(
+            new_vault_location(Provider::Local, " /tmp/Work.kdbx "),
+            VaultLocation::Local(absolute("/tmp/Work.kdbx"))
+        );
     }
 }

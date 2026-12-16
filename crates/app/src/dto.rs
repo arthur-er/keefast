@@ -132,6 +132,8 @@ pub struct LocationView {
     pub name: String,
     /// Where it is, in full, saying which Storage provider holds it when it isn't local.
     pub description: String,
+    /// The Key file that last unlocked it, to offer again, when keefast remembers one.
+    pub key_file: Option<String>,
 }
 
 impl From<&VaultLocation> for Location {
@@ -161,6 +163,7 @@ impl From<&VaultLocation> for LocationView {
             path,
             name: location.display_name(),
             description,
+            key_file: None,
         }
     }
 }

@@ -84,6 +84,13 @@ export const commands = {
 	/**  Locks one Vault, like `lock_all`. */
 	lockVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("lock_vault", { vault })),
 	/**
+	 *  Closes a Vault, unlocked or locked, without quitting keefast: it locks, then is forgotten
+	 *  rather than kept locked, its Vault file still among the recent ones. Unsaved changes are
+	 *  saved first with autosave on, and otherwise wait for the user's answer, as for a lock
+	 *  (`pendingLock`, with `closing`).
+	 */
+	closeVault: (vault: VaultId) => typedError<null, ApiError>(__TAURI_INVOKE("close_vault", { vault })),
+	/**
 	 *  Answers whether to save a Vault's unsaved changes before it locks. If saving fails, the user
 	 *  is asked again.
 	 */
@@ -110,6 +117,12 @@ export const commands = {
 	deletesGroupForGood: (vault: VaultId, group: GroupId) => typedError<boolean, ApiError>(__TAURI_INVOKE("deletes_group_for_good", { vault, group })),
 	/**  Makes the Group the Vault's Browser group, where captured logins are saved. */
 	setBrowserGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_browser_group", { vault, group })),
+	/**
+	 *  Deletes everything in the Vault's Recycle Bin for good, keeping the Recycle Bin. Each
+	 *  deletion is recorded, as deleting for good records it, so a Merge with another copy of the
+	 *  Vault file doesn't bring it back. Ask first: it can't be undone.
+	 */
+	emptyRecycleBin: (vault: VaultId) => typedError<EmptiedRecycleBin, ApiError>(__TAURI_INVOKE("empty_recycle_bin", { vault })),
 	/**
 	 *  The Entry list. Plugins derive subtitles for Entries without a username after the Workspace
 	 *  is let go of, so a slow `derive` never holds it.
@@ -151,6 +164,39 @@ export const commands = {
 	 *  disabled or the Entry is in it already. Ask first when `deletesForGood` says so.
 	 */
 	deleteEntry: (vault: VaultId, entry: EntryId) => typedError<null, ApiError>(__TAURI_INVOKE("delete_entry", { vault, entry })),
+	/**
+	 *  Moves an Entry out of the Recycle Bin, back to the Group it was deleted from when the Vault
+	 *  file says which and that Group is still outside the Recycle Bin, or else to the Vault's top
+	 *  Group, and returns where it went. Undoes a delete, too.
+	 */
+	restoreEntry: (vault: VaultId, entry: EntryId) => typedError<GroupId, ApiError>(__TAURI_INVOKE("restore_entry", { vault, entry })),
+	/**
+	 *  Makes a copy of an Entry beside it, titled "… - Copy", and returns it. The copy has the
+	 *  Entry's fields, attachments, tags, colour and TOTP, but not its history or the Access
+	 *  decisions remembered on it. An Entry in the Recycle Bin is not copied.
+	 */
+	duplicateEntry: (vault: VaultId, entry: EntryId) => typedError<EntryId, ApiError>(__TAURI_INVOKE("duplicate_entry", { vault, entry })),
+	/**
+	 *  Moves several Entries into a Group of `vault`. Entries of other Vaults stay where they are,
+	 *  and are skipped.
+	 */
+	moveEntries: (vault: VaultId, entries: EntryKey[], to: GroupId) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("move_entries", { vault, entries, to })),
+	/**
+	 *  Deletes several Entries: each to the Recycle Bin, or for good when it is in the Recycle Bin
+	 *  already or its Vault has none. Ask first when `entriesDeletedForGood` is more than 0.
+	 */
+	deleteEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("delete_entries", { entries })),
+	/**  How many of the Entries deleting would delete for good, rather than move to the Recycle Bin. */
+	entriesDeletedForGood: (entries: EntryKey[]) => typedError<number, ApiError>(__TAURI_INVOKE("entries_deleted_for_good", { entries })),
+	/**
+	 *  Moves several Entries out of the Recycle Bin, each back to the Group it was deleted from when
+	 *  the Vault file says which and that Group is still outside the Recycle Bin, or else to its
+	 *  Vault's top Group. This is how a delete is undone. Entries outside the Recycle Bin are
+	 *  skipped.
+	 */
+	restoreEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("restore_entries", { entries })),
+	/**  Tags or colours several Entries, keeping the version each replaces in its history. */
+	editEntries: (entries: EntryKey[], edit: EntriesEdit) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("edit_entries", { entries, edit })),
 	/**
 	 *  Forgets the Access decision remembered on the Entry for `host`, or for every host when none
 	 *  is given.
@@ -301,8 +347,18 @@ export const commands = {
 	 *  checks again whether the desktop has a Tray, which it may have gained since keefast started.
 	 */
 	setCloseToTray: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_close_to_tray", { enabled })),
+	/**
+	 *  Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+	 *  off, every Key file remembered so far is forgotten.
+	 */
+	setRememberKeyFiles: (enabled: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_remember_key_files", { enabled })),
 	/**  Remembers how wide the panes are. Changes nothing else, so the UI isn't told. */
 	setPaneWidths: (widths: PaneWidthsView) => typedError<null, ApiError>(__TAURI_INVOKE("set_pane_widths", { widths })),
+	/**
+	 *  Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
+	 *  Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
+	 */
+	setGroupCollapsed: (group: GroupId, collapsed: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_collapsed", { group, collapsed })),
 	/**
 	 *  Gives keefast's shortcut `name` these keys ("Ctrl J"), or its default keys back with `None`.
 	 *  Keys another of keefast's shortcuts, a running Plugin's command or text fields have are
@@ -361,6 +417,12 @@ export const commands = {
 	newFilledFields: string[],
 	icon: string | null,
 } | null, ApiError>(__TAURI_INVOKE("choose_plugin_package")),
+	/**
+	 *  Says what installing the Plugin package at `path`, dropped on the window, would do, as
+	 *  `choose_plugin_package` does for one chosen. Installs nothing: installing still takes the
+	 *  user's agreement to what it asks for (ADR 0009). Only a `.kfplugin` file is read.
+	 */
+	inspectPluginPackage: (path: string) => typedError<PluginOffer, ApiError>(__TAURI_INVOKE("inspect_plugin_package", { path })),
 	/**
 	 *  Installs the package `choose_plugin_package` showed, or updates the installed Plugin to it,
 	 *  if it is still the package with `digest`.
@@ -492,10 +554,10 @@ export const commands = {
 	 */
 	answerAccess: (id: RequestId, allow: boolean, remember: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_access", { id, allow, remember })),
 	/**
-	 *  Saves the captured login where the user chose. A place it can't go is refused, and the login
-	 *  stays pending.
+	 *  Saves the captured login where the user chose, with the title and username they gave it. A
+	 *  place it can't go is refused, and the login stays pending.
 	 */
-	saveLogin: (id: RequestId, target: LoginTarget) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target })),
+	saveLogin: (id: RequestId, target: LoginTarget, edits: LoginEdits) => typedError<null, ApiError>(__TAURI_INVOKE("save_login", { id, target, edits })),
 	/**  Turns the captured login down: nothing is saved. */
 	cancelLogin: (id: RequestId) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_login", { id })),
 	/**
@@ -512,6 +574,7 @@ export const commands = {
 export const events = {
 	browserRequest: makeEvent<BrowserRequest>("browser-request"),
 	clipboardCleared: makeEvent<ClipboardCleared>("clipboard-cleared"),
+	filesDropped: makeEvent<FilesDropped>("files-dropped"),
 	launched: makeEvent<Launched>("launched"),
 	mergeNotice: makeEvent<MergeNotice>("merge-notice"),
 	saveFailed: makeEvent<SaveFailed>("save-failed"),
@@ -679,6 +742,8 @@ export type AppSettings = {
 	downloadFavicons: boolean,
 	generator: GeneratorOptions,
 	paneWidths: PaneWidthsView,
+	/**  The Groups the user collapsed in the sidebar, on this machine. */
+	collapsedGroups: GroupId[],
 	/**
 	 *  The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
 	 *  their defaults. Only those the user changed.
@@ -690,6 +755,8 @@ export type AppSettings = {
 	trayAvailable: boolean,
 	/**  Whether keefast checks for updates on its own; `None` until the user is asked. */
 	checkForUpdates: boolean | null,
+	/**  Whether the Key file that last unlocked each recent Vault file is offered again. */
+	rememberKeyFiles: boolean,
 	/**  Why the app config couldn't be read or saved, if it couldn't. */
 	configError: string | null,
 };
@@ -860,11 +927,36 @@ export type DropboxStatus = {
 	connecting: boolean,
 };
 
+/**  What emptying the Recycle Bin deleted for good. */
+export type EmptiedRecycleBin = {
+	/**  Entries, those in Groups inside the Recycle Bin included. */
+	entries: number,
+	groups: number,
+};
+
 /**  The cipher and key derivation a Vault file is encrypted with. */
 export type EncryptionSettings = {
 	cipher: CipherChoice,
 	kdf: KdfChoice,
 };
+
+/**  What a change to several Entries did. */
+export type EntriesChanged = {
+	/**  The Entries it was made to, in the order given. */
+	done: EntryKey[],
+	/**
+	 *  Those it couldn't be made to: gone since they were selected, in a Vault that locked, in
+	 *  another Vault than the Group they were to move to, or already there.
+	 */
+	skipped: EntryKey[],
+};
+
+/**  A change to make to several Entries. */
+export type EntriesEdit = 
+/**  Adds tags, split on commas and semicolons as KeePass does, to those that haven't them. */
+{ kind: "addTags"; text: string } | 
+/**  Marks them with a colour, or with `null` takes it off. */
+{ kind: "setColor"; color: Color | null };
 
 /**  What the Entry editor's Agents section shows for an Entry. */
 export type EntryAgentAccess = {
@@ -1116,6 +1208,17 @@ export type FacetView = {
 };
 
 /**
+ *  Files were dropped on the window that keefast doesn't act on by itself: a Key file, to fill
+ *  the Key file field of the unlock form showing, and a Plugin package, to offer to install with
+ *  the usual confirmation (ADR 0009). Nothing unlocks or installs on a drop. A dropped Vault file
+ *  is offered to unlock as a launch's is, with `Launched`.
+ */
+export type FilesDropped = {
+	keyFile: string | null,
+	pluginPackage: string | null,
+};
+
+/**
  *  A password the generator made, with how strong its recipe makes every password: the same
  *  whichever comes out, so regenerating doesn't move the meter.
  */
@@ -1232,6 +1335,8 @@ export type LocationView = {
 	name: string,
 	/**  Where it is, in full, saying which Storage provider holds it when it isn't local. */
 	description: string,
+	/**  The Key file that last unlocked it, to offer again, when keefast remembers one. */
+	keyFile: string | null,
 };
 
 /**  The user's answer when a Vault to lock has unsaved changes. */
@@ -1242,6 +1347,14 @@ export type LockAnswer =
 "discard" | 
 /**  Don't lock the Vault (only when the user asked for the lock). */
 "cancel";
+
+/**  What the user changed of a captured login before saving it. */
+export type LoginEdits = {
+	/**  The new Entry's title, instead of the site's host; an Entry updated keeps its own. */
+	title: string | null,
+	/**  The username to save, instead of the one captured. */
+	username: string | null,
+};
 
 export type LoginOption = {
 	/**  `None` for a heading. */
@@ -1276,7 +1389,12 @@ export type MergeNotice = {
 
 /**  What a new Vault is made with. */
 export type NewVaultInput = {
-	/**  Where the new Vault file goes; `~` is the home directory. */
+	/**  Whether the new Vault file goes on this machine or in the connected Dropbox. */
+	provider: Provider,
+	/**
+	 *  Where the new Vault file goes: a path on this machine, where `~` is the home directory,
+	 *  or a path in Dropbox.
+	 */
 	path: string,
 	/**  The name of the Vault's top Group; the Vault file's name when empty. */
 	name: string,
@@ -1473,6 +1591,8 @@ export type PendingLock = {
 	 *  asked for it, since whoever is at the keyboard may not be the user.
 	 */
 	canCancel: boolean,
+	/**  Whether the Vault closes rather than locks once the user has answered. */
+	closing: boolean,
 };
 
 export type PendingLogin = {

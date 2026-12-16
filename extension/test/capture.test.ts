@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { submitsLogin, submittedLogin } from "../src/capture";
+import {
+  type Submission,
+  failsValidation,
+  submitsLogin,
+  submittedLogin,
+  submittedUsername,
+  watchSubmissions,
+} from "../src/capture";
 
 /** Lays out the page and types `values` into its fields, by id. */
 function page(html: string, values: Record<string, string> = {}): Document {
@@ -310,5 +317,232 @@ describe("a click that submits a login", () => {
   it("is false of what isn't a button", () => {
     expect(clicked(`<input id="clicked" type="text">`)).toBe(false);
     expect(clicked(`<p id="clicked">Sign in</p>`)).toBe(false);
+  });
+
+  it("is true of scripted buttons that sign in, in other languages", () => {
+    for (const label of [
+      "Anmelden",
+      "Weiter",
+      "Se connecter",
+      "Suivant",
+      "Iniciar sesión",
+      "Siguiente",
+      "Entrar",
+      "Próximo",
+      "Accedi",
+      "Inloggen",
+      "Zaloguj się",
+      "Войти",
+      "ログイン",
+      "次へ",
+      "登录",
+      "下一步",
+      "로그인",
+    ]) {
+      expect(clicked(`<button id="clicked" type="button">${label}</button>`), label).toBe(true);
+    }
+  });
+
+  it("is false of buttons showing the password or going back, in other languages", () => {
+    for (const label of [
+      "Passwort anzeigen",
+      "Afficher le mot de passe",
+      "Mostrar contraseña",
+      "Zurück",
+      "Retour",
+      "Показать пароль",
+      "パスワードを表示",
+      "显示密码",
+    ]) {
+      expect(clicked(`<button id="clicked" type="button">${label}</button>`), label).toBe(false);
+    }
+  });
+});
+
+describe("a password the user showed before submitting", () => {
+  it("counts, as a text field marked as a password", () => {
+    page(
+      `<form id="form">
+        <input id="user" type="email"><input id="pass" type="text" autocomplete="current-password">
+      </form>`,
+      { user: "alice@example.com", pass: "s3cret" },
+    );
+
+    expect(submittedLogin(form())).toEqual({ username: "alice@example.com", password: "s3cret" });
+  });
+
+  it("counts, as a text field named as a password", () => {
+    page(
+      `<form id="form"><input id="user" type="text" name="login"><input id="pass" type="text" name="user_password"></form>`,
+      { user: "alice", pass: "s3cret" },
+    );
+
+    expect(submittedLogin(form())).toEqual({ username: "alice", password: "s3cret" });
+  });
+
+  it("counts, when it was a password field as the user typed it", () => {
+    page(
+      `<form id="form"><input id="user" type="text"><input id="pass" type="password"></form>`,
+      { user: "alice", pass: "s3cret" },
+    );
+    const seen = new WeakSet([document.getElementById("pass") as HTMLInputElement]);
+    // The page's show-password button.
+    document.getElementById("pass")!.setAttribute("type", "text");
+
+    expect(submittedLogin(form())).toBeUndefined();
+    expect(submittedLogin(form(), seen)).toEqual({ username: "alice", password: "s3cret" });
+  });
+});
+
+describe("a sign-in's first step", () => {
+  it("submits the username alone", () => {
+    page(`<form id="form"><input id="email" type="email" name="identifier"></form>`, {
+      email: "alice@example.com",
+    });
+
+    expect(submittedLogin(form())).toBeUndefined();
+    expect(submittedUsername(form())).toBe("alice@example.com");
+  });
+
+  it("submits the field marked as the username over others", () => {
+    page(
+      `<form id="form"><input id="org" type="text" name="org"><input id="user" type="text" autocomplete="username"></form>`,
+      { org: "acme", user: "alice" },
+    );
+
+    expect(submittedUsername(form())).toBe("alice");
+  });
+
+  it("is no username when a password was typed with it, or nothing like a username was", () => {
+    page(
+      `<form id="form"><input id="user" type="email"><input id="pass" type="password"></form>`,
+      { user: "alice@example.com", pass: "s3cret" },
+    );
+    expect(submittedUsername(form())).toBeUndefined();
+
+    page(`<form id="form"><input id="q" type="text" name="q"></form>`, { q: "shoes" });
+    expect(submittedUsername(form())).toBeUndefined();
+  });
+});
+
+describe("a form the browser won't submit", () => {
+  it("fails its validation with a required field empty or an invalid email", () => {
+    page(
+      `<form id="form"><input id="user" type="email" required><input id="pass" type="password" required>
+      <button id="go">Sign in</button></form>`,
+      { user: "not-an-email", pass: "s3cret" },
+    );
+
+    expect(failsValidation(form(), document.getElementById("go")!)).toBe(true);
+  });
+
+  it("passes when the form doesn't validate, or a button the page scripts submits it", () => {
+    page(
+      `<form id="form" novalidate><input id="user" type="email" required></form>`,
+      { user: "not-an-email" },
+    );
+    expect(failsValidation(form())).toBe(false);
+
+    page(
+      `<form id="form"><input id="user" type="email" required><button id="go" type="button">Sign in</button></form>`,
+      { user: "not-an-email" },
+    );
+    expect(failsValidation(form(), document.getElementById("go")!)).toBe(false);
+  });
+});
+
+describe("watching what the user submits", () => {
+  let told: Submission[];
+  let stop: () => void;
+  const watch = (byUser = true) => {
+    told = [];
+    stop = watchSubmissions(window, (submission) => told.push(submission), () => byUser);
+  };
+  const type = (id: string, value: string) => {
+    const input = document.getElementById(id) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  };
+  const click = (target: Element) =>
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+
+  it("tells the login the user submits by a form's submit button", () => {
+    page(`<form id="form" action="/session"><input id="user" type="text"><input id="pass" type="password"><button id="go">Sign in</button></form>`);
+    watch();
+    type("user", "alice");
+    type("pass", "s3cret");
+
+    form().addEventListener("submit", (event) => event.preventDefault());
+    click(document.getElementById("go")!);
+    stop();
+
+    expect(told[0]).toEqual({
+      type: "submitted",
+      login: { username: "alice", password: "s3cret" },
+      submitUrl: `${location.origin}/session`,
+    });
+  });
+
+  it("tells a first step's username alone, by Enter", () => {
+    page(`<form id="form"><input id="email" type="email" name="identifier"></form>`);
+    watch();
+    type("email", "alice@example.com");
+
+    document
+      .getElementById("email")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
+    stop();
+
+    expect(told).toEqual([{ type: "username-step", username: "alice@example.com" }]);
+  });
+
+  it("tells a password the user typed then showed before submitting", () => {
+    page(`<form id="form"><input id="user" type="text"><input id="pass" type="password" name="secret"><button id="go" type="button">Sign in</button></form>`);
+    watch();
+    type("user", "alice");
+    type("pass", "s3cret");
+    document.getElementById("pass")!.setAttribute("type", "text");
+
+    click(document.getElementById("go")!);
+    stop();
+
+    expect(told).toEqual([
+      { type: "submitted", login: { username: "alice", password: "s3cret" }, submitUrl: expect.any(String) },
+    ]);
+  });
+
+  it("tells a login submitted from a web component's shadow root", () => {
+    page(`<sign-in-form></sign-in-form>`);
+    const root = document.querySelector("sign-in-form")!.attachShadow({ mode: "open" });
+    root.innerHTML = `<input id="user" type="text"><input id="pass" type="password"><button id="go" type="button">Log in</button>`;
+    watch();
+    (root.getElementById("user") as HTMLInputElement).value = "alice";
+    (root.getElementById("pass") as HTMLInputElement).value = "s3cret";
+
+    click(root.getElementById("go")!);
+    stop();
+
+    expect(told).toEqual([
+      { type: "submitted", login: { username: "alice", password: "s3cret" }, submitUrl: undefined },
+    ]);
+  });
+
+  it("tells nothing when the browser refuses the form, or the page's scripts submit it", () => {
+    page(`<form id="form"><input id="user" type="email" required><input id="pass" type="password"><button id="go">Sign in</button></form>`);
+    watch();
+    type("user", "alice");
+    type("pass", "s3cret");
+    click(document.getElementById("go")!);
+    stop();
+    expect(told).toEqual([]);
+
+    page(`<form id="form"><input id="user" type="text"><input id="pass" type="password"><button id="go">Sign in</button></form>`);
+    watch(false);
+    type("user", "alice");
+    type("pass", "s3cret");
+    form().addEventListener("submit", (event) => event.preventDefault());
+    click(document.getElementById("go")!);
+    stop();
+    expect(told).toEqual([]);
   });
 });

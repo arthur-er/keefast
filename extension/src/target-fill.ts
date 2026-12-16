@@ -3,12 +3,14 @@
 // element was targeted. Runs in the page's isolated world, injected only on demand (ADR 0007).
 import {
   TEXT_TYPES,
+  deepActiveElement,
   fillNewPassword,
   fillTotp,
   fillable,
   findLoginFields,
   findNewPasswordFields,
   findTotpFields,
+  isInput,
   setValue,
 } from "./forms";
 
@@ -26,6 +28,37 @@ declare global {
   // In the extension's isolated world: shared between fields.js and page.js so a right-click
   // before page.js runs is still remembered when Field icons are enabled.
   var keefastContextTarget: { element?: HTMLInputElement; watching: boolean } | undefined;
+  // Likewise, the input the user was last in, so the login form filled is theirs.
+  var keefastFocusTarget: { element?: HTMLInputElement; watching: boolean } | undefined;
+}
+
+/**
+ * Watches which input the user goes into, inside web components' open shadow roots too, so
+ * the login form filled is the one they were in, though they have clicked elsewhere since.
+ */
+export function watchFocusTarget(document: Document): void {
+  const state = (globalThis.keefastFocusTarget ??= { watching: false });
+  if (state.watching) return;
+  state.watching = true;
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      if (!event.isTrusted) return;
+      const target = event.composedPath()[0];
+      if (isInput(target)) state.element = target;
+    },
+    true,
+  );
+}
+
+/** The input the user is in, or else the one they were last in, while it is on the page. */
+export function focusTarget(
+  document: Document,
+  remembered: HTMLInputElement | undefined = globalThis.keefastFocusTarget?.element,
+): HTMLInputElement | undefined {
+  const active = deepActiveElement(document);
+  if (isInput(active)) return active;
+  return remembered?.isConnected ? remembered : undefined;
 }
 
 /**
@@ -80,7 +113,7 @@ export function fillUsernameOnly(
   if (document.location.origin !== origin) return false;
   const field = usableTarget(target, USERNAME_TARGET_TYPES)
     ? target
-    : findLoginFields(document)?.username;
+    : findLoginFields(document, target)?.username;
   if (!field) return false;
   setValue(field, username);
   return true;
@@ -96,7 +129,7 @@ export function fillPasswordOnly(
   if (document.location.origin !== origin) return false;
   const field = usableTarget(target, PASSWORD_TARGET_TYPES)
     ? target
-    : findLoginFields(document)?.password;
+    : findLoginFields(document, target)?.password;
   if (!field) return false;
   setValue(field, password);
   return true;

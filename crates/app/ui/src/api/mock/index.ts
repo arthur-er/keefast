@@ -8,6 +8,7 @@
 //   __keefastMock.simulate("pairing" | "access" | "access-form" | "login" | "lockUnsaved" | "quitUnsaved" | "merge" | "saveFailed"
 //     | "unlocked-none" | "closed" | "dropbox-disconnected" | "sync-offline" | "sync-error"
 //     | "browserError" | "browserNone" | "browserServed" | "configError" | "noTray" | "launched"
+//     | "keyFileRemembered" | "closeUnsaved" | "drop-vault" | "drop-keyFile" | "drop-plugin"
 //     | "updates-asked" | "update-available" | "update-manual" | "update-failed"
 //     | "plugin-new" | "plugin-update" | "plugin-clash" | "plugin-key-changed" | "plugin-malformed"
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
@@ -45,6 +46,7 @@ import type {
   Location,
   LocationView,
   LoginOption,
+  LoginEdits,
   LoginTarget,
   MasterKeyParts,
   Scope,
@@ -82,6 +84,7 @@ class MockError extends Error {
   constructor(
     readonly kind: ErrorKind,
     message: string,
+    readonly detail: string | null = null,
   ) {
     super(message);
   }
@@ -113,7 +116,7 @@ function command<Args extends unknown[], T>(
       return { status: "ok", data: await run(...args) };
     } catch (error) {
       if (error instanceof MockError) {
-        return { status: "error", error: { kind: error.kind, message: error.message, detail: null } };
+        return { status: "error", error: { kind: error.kind, message: error.message, detail: error.detail } };
       }
       if (error instanceof PluginRefusal) {
         return { status: "error", error: { kind: "invalid", message: error.message, detail: error.detail } };
@@ -164,12 +167,13 @@ function estimateStrength(password: string): StrengthView {
   return strengthOf(bits);
 }
 
-function locationView(location: Location): LocationView {
+function locationView(location: Location, keyFile: string | null = null): LocationView {
   const name = location.path.split("/").pop()!.replace(/\.[^.]+$/, "");
   return {
     ...location,
     name,
     description: location.provider === "dropbox" ? `Dropbox: ${location.path}` : location.path,
+    keyFile,
   };
 }
 
@@ -264,7 +268,9 @@ interface MockState {
   view: View;
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
-  pendingLock: { vault: number; canCancel: boolean } | null;
+  pendingLock: { vault: number; canCancel: boolean; closing: boolean } | null;
+  /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
+  keyFiles: Map<string, string>;
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
    * quit, so once nothing is unsaved the mock just stops waiting. */
   quitAsked: boolean;
@@ -322,11 +328,14 @@ function initialState(): MockState {
       downloadFavicons: true,
       generator: structuredClone(DEFAULT_GENERATOR),
       paneWidths: { sidebar: 232, entryList: 360 },
+      collapsedGroups: [],
       shortcuts: {},
       closeToTray: false,
       checkForUpdates: null,
+      rememberKeyFiles: true,
     },
     pendingLock: null,
+    keyFiles: new Map(),
     quitAsked: false,
     pendingPairing: null,
     pendingAccess: null,
@@ -396,6 +405,11 @@ export type MockScene =
   | "configError"
   | "noTray"
   | "launched"
+  | "keyFileRemembered"
+  | "closeUnsaved"
+  | "drop-vault"
+  | "drop-keyFile"
+  | "drop-plugin"
   | "agentHosts"
   | "agentPrompt"
   | "agentPrompt-shell"
@@ -476,6 +490,59 @@ export function createMockBackend(): Backend & {
     return out;
   }
 
+  /** Moves an Entry, remembering where it was as KDBX 4.1's `PreviousParentGroup` does. */
+  function moveTo(e: MockEntry, to: string) {
+    e.previousGroup = e.group;
+    e.group = to;
+  }
+
+  /** Deletes an Entry: to the Recycle Bin, or for good when it is in it or there is none. */
+  function removeEntry(v: MockVault, e: MockEntry) {
+    if (v.recycleBin && v.recycleBinEnabled && !inBin(v, e.group)) moveTo(e, v.recycleBin);
+    else v.entries = v.entries.filter((x) => x !== e);
+    if (state.view.entry?.entry === e.id) state.view = { ...state.view, entry: null };
+  }
+
+  /** Moves an Entry out of the Recycle Bin, to the Group it was deleted from when that is still
+   * outside it, or the Vault's top Group, as the real backend does; returns where. */
+  function restoreEntryIn(v: MockVault, e: MockEntry): string {
+    if (!inBin(v, e.group)) throw new MockError("invalid", "The Entry is no longer in the Recycle Bin.");
+    const top = v.groups.find((g) => g.parent === null)!.id;
+    const back =
+      e.group === v.recycleBin && e.previousGroup && v.groups.some((g) => g.id === e.previousGroup) && !inBin(v, e.previousGroup)
+        ? e.previousGroup
+        : top;
+    moveTo(e, back);
+    return back;
+  }
+
+  /** Runs `change` on each Entry, as one edit of each Vault it changed; those it can't find, or
+   * that `change` turns down, are skipped. */
+  function eachEntry(
+    keys: { vault: number; entry: string }[],
+    change: (v: MockVault, e: MockEntry) => boolean,
+  ): { done: { vault: number; entry: string }[]; skipped: { vault: number; entry: string }[] } {
+    const done: { vault: number; entry: string }[] = [];
+    const skipped: { vault: number; entry: string }[] = [];
+    const touched = new Set<MockVault>();
+    for (const key of keys) {
+      const v = state.vaults.find((x) => x.id === key.vault && !x.locked);
+      const e = v?.entries.find((x) => x.id === key.entry);
+      let ok = false;
+      try {
+        ok = !!v && !!e && change(v, e);
+      } catch {
+        ok = false;
+      }
+      if (ok && v) {
+        done.push(key);
+        touched.add(v);
+      } else skipped.push(key);
+    }
+    touched.forEach((v) => edited(v));
+    return { done, skipped };
+  }
+
   /** An edit: marks the Vault unsaved, then saves it shortly with autosave on, as the app does. */
   function edited(v: MockVault) {
     v.unsaved = true;
@@ -495,8 +562,10 @@ export function createMockBackend(): Backend & {
         state.syncedAt.set(v.id, Date.now() / 1000);
       }
       if (state.pendingLock?.vault === v.id) {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       }
       if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving))) state.quitAsked = false;
       changed();
@@ -773,7 +842,7 @@ export function createMockBackend(): Backend & {
         return {
           id: v.id,
           name: v.name,
-          location: locationView(v.location),
+          location: locationView(v.location, state.keyFiles.get(v.location.path) ?? null),
           state: v.locked ? "locked" : locking ? "locking" : "unlocked",
           unsavedChanges: !v.locked && v.unsaved,
           saving: !v.locked && v.saving,
@@ -797,12 +866,13 @@ export function createMockBackend(): Backend & {
             ? "unsaved"
             : "saved",
       vaultToUnlock: locked.find((v) => v.id === shown)?.id ?? locked[0]?.id ?? null,
-      recentVaults: state.recents.map(locationView),
+      recentVaults: state.recents.map((recent) => locationView(recent, state.keyFiles.get(recent.path) ?? null)),
       tags: [...tags].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
       pendingLock: state.pendingLock && {
         vault: state.pendingLock.vault,
         vaultName: vault(state.pendingLock.vault, false).name,
         canCancel: state.pendingLock.canCancel,
+        closing: state.pendingLock.closing,
       },
       pendingQuit: (() => {
         const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved && !v.saving);
@@ -885,12 +955,24 @@ export function createMockBackend(): Backend & {
     if (!name.trim()) throw new MockError("invalid", "Give this browser a name.");
   }
 
-  function lockVaults(ids: number[], canCancel: boolean) {
+  /** Closes a Vault: forgotten until opened again, its Vault file first among the recent ones. */
+  function close(v: MockVault) {
+    state.vaults = state.vaults.filter((other) => other.id !== v.id);
+    state.recents = [v.location, ...state.recents.filter((r) => r.path !== v.location.path)];
+    const scope = state.view.scope;
+    if ((scope.kind === "vault" || scope.kind === "group") && scope.vault === v.id) {
+      state.view = { scope: { kind: "allVaults" }, entry: null };
+    }
+  }
+
+  function lockVaults(ids: number[], canCancel: boolean, closing = false) {
     for (const id of ids) {
       const v = vault(id);
-      if (v.unsaved) {
+      if (v.unsaved && !v.locked) {
         if (state.settings.autosave) save(v);
-        state.pendingLock ??= { vault: v.id, canCancel };
+        state.pendingLock ??= { vault: v.id, canCancel, closing };
+      } else if (closing) {
+        close(v);
       } else {
         v.locked = true;
       }
@@ -952,6 +1034,13 @@ export function createMockBackend(): Backend & {
     ),
     listPlugins: command(() => plugins.list()),
     choosePluginPackage: command(() => plugins.choose()),
+    // A dropped package is offered as a chosen one is: whichever the Plugin scene says.
+    inspectPluginPackage: command((path: string) => {
+      if (!path.toLowerCase().endsWith(".kfplugin")) throw new MockError("invalid", "Only a keefast Plugin package (.kfplugin) installs a Plugin.");
+      const offer = plugins.choose();
+      if (!offer) throw new MockError("cancelled", "Cancelled.");
+      return offer;
+    }),
     installPlugin: command((path: string, digest: string) => plugins.install(path, digest)),
     setPluginEnabled: command((id: string, enabled: boolean) => plugins.setEnabled(id, enabled)),
     removePlugin: command((id: string) => plugins.remove(id)),
@@ -966,6 +1055,14 @@ export function createMockBackend(): Backend & {
       await new Promise((resolve) => setTimeout(resolve, 600));
       if (key.password === "wrong") throw new MockError("wrongKey", "Wrong master password or Key file.");
       if (!key.password && !key.keyFile) throw new MockError("wrongKey", "Wrong master password or Key file.");
+      if (key.keyFile?.includes("missing")) {
+        throw new MockError("notFound", "The Key file could not be found.", key.keyFile);
+      }
+      // The Key file that unlocked it is offered next time; none forgets one remembered.
+      if (state.settings.rememberKeyFiles) {
+        if (key.keyFile) state.keyFiles.set(location.path, key.keyFile);
+        else state.keyFiles.delete(location.path);
+      }
       const existing = state.vaults.find((v) => v.location.path === location.path);
       if (existing) {
         existing.locked = false;
@@ -1007,16 +1104,17 @@ export function createMockBackend(): Backend & {
         throw new MockError("alreadyOpen", "A Vault from this Vault file is open. Choose another file, or lock and reopen that Vault.");
       }
       // The Vault files the mock knows exist, locked or recent.
-      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === "local" && l.path === input.path)) {
+      const location: Location = { provider: input.provider, path: input.provider === "dropbox" ? `/${input.path.replace(/^\/+/, "")}` : input.path };
+      if ([...state.vaults.map((v) => v.location), ...state.recents].some((l) => l.provider === location.provider && l.path === location.path)) {
         throw new MockError("conflict", "A file is already there. keefast never replaces a file with a new Vault.");
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
       const id = Math.max(-1, ...state.vaults.map((v) => v.id)) + 1;
-      const name = input.name.trim() || locationView({ provider: "local", path: input.path }).name;
+      const name = input.name.trim() || locationView(location).name;
       state.vaults.push({
-        id, name, location: { provider: "local", path: input.path }, locked: false,
+        id, name, location, locked: false,
         groups: [{ id: "root", name, parent: null }], entries: [], recycleBin: null, recycleBinEnabled: true, browserGroup: null,
-        unsaved: false, saving: false, saveFailed: false, sync: null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
+        unsaved: false, saving: false, saveFailed: false, sync: location.provider === "dropbox" ? "synced" : null, masterKey: keyParts(input.key), pairings: [], policy: "ask", customIcons: [],
       });
       state.view = { scope: { kind: "vault", vault: id }, entry: null };
       changed();
@@ -1024,6 +1122,7 @@ export function createMockBackend(): Backend & {
     }),
     forgetRecent: command((location: Location) => {
       state.recents = state.recents.filter((r) => r.path !== location.path);
+      state.keyFiles.delete(location.path);
       changed();
       return null;
     }),
@@ -1035,15 +1134,21 @@ export function createMockBackend(): Backend & {
       lockVaults([vault(id).id], true);
       return null;
     }),
+    closeVault: command((id) => {
+      lockVaults([vault(id, false).id], true, true);
+      return null;
+    }),
     answerLock: command((id, answer) => {
       const v = vault(id);
       if (state.pendingLock?.vault !== id) return null;
       if (answer === "cancel") {
         if (state.pendingLock.canCancel) state.pendingLock = null;
       } else if (answer === "discard") {
+        const closing = state.pendingLock.closing;
         state.pendingLock = null;
         v.unsaved = false;
-        v.locked = true;
+        if (closing) close(v);
+        else v.locked = true;
       } else {
         save(v);
       }
@@ -1110,6 +1215,21 @@ export function createMockBackend(): Backend & {
     deletesGroupForGood: command((id, groupId) => {
       const v = vault(id);
       return !v.recycleBin || !v.recycleBinEnabled || inBin(v, groupId);
+    }),
+    emptyRecycleBin: command((id) => {
+      const v = vault(id);
+      if (!v.recycleBin) return { entries: 0, groups: 0 };
+      const inside = descendants(v, v.recycleBin);
+      inside.delete(v.recycleBin);
+      const entries = v.entries.filter((e) => e.group === v.recycleBin || inside.has(e.group)).length;
+      if (entries === 0 && inside.size === 0) return { entries: 0, groups: 0 };
+      v.entries = v.entries.filter((e) => e.group !== v.recycleBin && !inside.has(e.group));
+      v.groups = v.groups.filter((g) => !inside.has(g.id));
+      if (state.view.entry && state.view.entry.vault === id && !v.entries.some((e) => e.id === state.view.entry!.entry)) {
+        state.view = { ...state.view, entry: null };
+      }
+      edited(v);
+      return { entries, groups: inside.size };
     }),
     setBrowserGroup: command((id, groupId) => {
       const v = vault(id);
@@ -1193,7 +1313,7 @@ export function createMockBackend(): Backend & {
       const made: MockEntry = {
         id: `n${state.nextId++}`, title: "", brand: "", username: "", password: "", url: "", notes: "", tags: [],
         color: null, icon: { kind: "standard", number: 0 }, totp: null, attachments: [], fields: [], expires: null,
-        created: now(), modified: now(), group: groupId, history: [], access: [],
+        created: now(), modified: now(), group: groupId, previousGroup: null, history: [], access: [],
         ...fieldsFrom(input, null),
       };
       v.entries.push(made);
@@ -1223,18 +1343,83 @@ export function createMockBackend(): Backend & {
     moveEntry: command((id, entryId, to) => {
       const [v, e] = entryOf(id, entryId);
       group(v, to);
-      e.group = to;
+      moveTo(e, to);
       edited(v);
       return null;
     }),
     deleteEntry: command((id, entryId) => {
       const [v, e] = entryOf(id, entryId);
-      if (v.recycleBin && v.recycleBinEnabled && !inBin(v, e.group)) e.group = v.recycleBin;
-      else v.entries = v.entries.filter((x) => x !== e);
-      if (state.view.entry?.entry === entryId) state.view = { ...state.view, entry: null };
+      removeEntry(v, e);
       edited(v);
       return null;
     }),
+    restoreEntry: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      const to = restoreEntryIn(v, e);
+      edited(v);
+      return to;
+    }),
+    duplicateEntry: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      if (inBin(v, e.group)) throw new MockError("invalid", "Restore the Entry from the Recycle Bin first.");
+      const copy: MockEntry = {
+        ...structuredClone(e),
+        id: `e${state.nextId++}`,
+        title: `${e.title} - Copy`,
+        created: now(),
+        modified: now(),
+        previousGroup: null,
+        history: [],
+        // Access decisions stay with the original: a site asks again for the copy.
+        access: [],
+      };
+      v.entries.splice(v.entries.indexOf(e) + 1, 0, copy);
+      edited(v);
+      return copy.id;
+    }),
+    moveEntries: command((id, keys, to) => {
+      const v = vault(id);
+      group(v, to);
+      return eachEntry(keys, (ev, e) => {
+        if (ev !== v || e.group === to) return false;
+        moveTo(e, to);
+        return true;
+      });
+    }),
+    deleteEntries: command((keys) =>
+      eachEntry(keys, (v, e) => {
+        removeEntry(v, e);
+        return true;
+      }),
+    ),
+    entriesDeletedForGood: command((keys) =>
+      keys.filter(({ vault: id, entry }) => {
+        const v = state.vaults.find((x) => x.id === id && !x.locked);
+        const e = v?.entries.find((x) => x.id === entry);
+        return !!v && !!e && (!v.recycleBin || !v.recycleBinEnabled || inBin(v, e.group));
+      }).length,
+    ),
+    restoreEntries: command((keys) =>
+      eachEntry(keys, (v, e) => {
+        restoreEntryIn(v, e);
+        return true;
+      }),
+    ),
+    editEntries: command((keys, edit) =>
+      eachEntry(keys, (_, e) => {
+        if (edit.kind === "addTags") {
+          const added = [...new Set(edit.text.split(/[,;:]/).map((tag) => tag.trim()))].filter((tag) => tag && !e.tags.includes(tag));
+          if (added.length === 0) return true;
+          keepHistory(e);
+          e.tags = [...e.tags, ...added];
+        } else {
+          if (e.color === edit.color) return true;
+          keepHistory(e);
+          e.color = edit.color;
+        }
+        return true;
+      }),
+    ),
     setTagColor: command((id, tag, color) => {
       const v = vault(id);
       const colors = { ...v.tagColors };
@@ -1442,6 +1627,12 @@ export function createMockBackend(): Backend & {
       changed();
       return null;
     }),
+    setRememberKeyFiles: command((enabled) => {
+      state.settings.rememberKeyFiles = enabled;
+      if (!enabled) state.keyFiles.clear();
+      changed();
+      return null;
+    }),
     setCloseToTray: command((enabled) => {
       state.settings.closeToTray = enabled;
       changed();
@@ -1518,6 +1709,13 @@ export function createMockBackend(): Backend & {
       }
       state.settings.shortcuts = changedKeys;
       changed();
+      return null;
+    }),
+    setGroupCollapsed: command((groupId, collapsed) => {
+      const groups = new Set(state.settings.collapsedGroups);
+      if (collapsed) groups.add(groupId);
+      else groups.delete(groupId);
+      state.settings.collapsedGroups = [...groups];
       return null;
     }),
     setPaneWidths: command((widths) => {
@@ -1839,15 +2037,19 @@ export function createMockBackend(): Backend & {
       changed();
       return null;
     }),
-    saveLogin: command((id, target: LoginTarget) => {
+    saveLogin: command((id, target: LoginTarget, edits: LoginEdits) => {
       const pending = state.pendingLogin;
       if (!pending || pending.id !== id) throw notFound();
       const v = vault(target.vault);
+      // As the backend: the username the user gave it, and a new Entry's title, or the site's.
+      const username = edits.username ?? pending.username;
+      const title = edits.title?.trim() || pending.site;
       if (target.kind === "update") {
         const e = v.entries.find((x) => x.id === target.entry);
         if (!e) throw notFound();
         keepHistory(e);
-        Object.assign(e, { username: pending.username, password: pending.password });
+        // A login without a username keeps the Entry's.
+        Object.assign(e, { username: username || e.username, password: pending.password });
       } else {
         let groupId = target.group;
         if (groupId === null) {
@@ -1859,9 +2061,9 @@ export function createMockBackend(): Backend & {
         }
         if (inBin(v, groupId)) throw new MockError("invalid", "Entries from the browser can't be saved in the Recycle Bin.");
         v.entries.push({
-          id: `n${state.nextId++}`, title: pending.site, brand: "", username: pending.username, password: pending.password,
+          id: `n${state.nextId++}`, title, brand: "", username, password: pending.password,
           url: `https://${pending.site}`, notes: "", tags: [], color: null, icon: { kind: "standard", number: 1 }, totp: null,
-          attachments: [], fields: [], expires: null, created: now(), modified: now(), group: groupId, history: [], access: [],
+          attachments: [], fields: [], expires: null, created: now(), modified: now(), group: groupId, previousGroup: null, history: [], access: [],
         });
       }
       state.pendingLogin = null;
@@ -1907,7 +2109,7 @@ export function createMockBackend(): Backend & {
   }
 
   const events = Object.fromEntries(
-    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "updateState"] as const).map((name) => [
+    (["workspaceChanged", "mergeNotice", "browserRequest", "clipboardCleared", "saveFailed", "launched", "filesDropped", "updateState"] as const).map((name) => [
       name,
       {
         listen: async (callback: (event: { payload: never }) => void) => {
@@ -2116,7 +2318,34 @@ export function createMockBackend(): Backend & {
       case "lockUnsaved":
         if (!first) return;
         first.unsaved = true;
-        state.pendingLock = { vault: first.id, canCancel: true };
+        state.pendingLock = { vault: first.id, canCancel: true, closing: false };
+        break;
+      case "closeUnsaved":
+        // Close Vault on a Vault with unsaved changes asks as Lock does.
+        if (!first) return;
+        first.unsaved = true;
+        state.pendingLock = { vault: first.id, canCancel: true, closing: true };
+        break;
+      case "keyFileRemembered": {
+        // Personal unlocked with a Key file, then locked: its card offers the Key file again.
+        const personal = state.vaults[0];
+        if (!personal) return;
+        state.keyFiles.set(personal.location.path, "/media/usb/Personal.keyx");
+        for (const recent of state.recents) state.keyFiles.set(recent.path, "/media/usb/Old.keyx");
+        personal.locked = true;
+        state.view = { scope: { kind: "vault", vault: personal.id }, entry: null };
+        break;
+      }
+      case "drop-vault":
+        // A Vault file and its Key file dropped on the window: offered as a launch's is.
+        state.launch = { vaultFile: { provider: "local", path: "/home/me/Downloads/Dropped.kdbx" }, keyFile: "/home/me/Downloads/Dropped.keyx", number: state.launch.number + 1 };
+        emit("launched", {});
+        break;
+      case "drop-keyFile":
+        emit("filesDropped", { keyFile: "/media/usb/Dropped.keyx", pluginPackage: null });
+        break;
+      case "drop-plugin":
+        emit("filesDropped", { keyFile: null, pluginPackage: "/home/me/Downloads/iban.kfplugin" });
         break;
       case "quitUnsaved":
         if (!first) return;
@@ -2227,7 +2456,7 @@ export function createMockBackend(): Backend & {
     for (const scene of scenes?.split(",").filter(Boolean) ?? []) {
       // A scene that only sends an event waits for the UI to listen; the others set the state
       // the UI first reads.
-      if (scene === "merge" || scene === "saveFailed" || scene === "launched") setTimeout(() => simulate(scene), 1000);
+      if (["merge", "saveFailed", "launched", "drop-vault", "drop-keyFile", "drop-plugin"].includes(scene)) setTimeout(() => simulate(scene as MockScene), 1000);
       else simulate(scene as MockScene);
     }
   }
