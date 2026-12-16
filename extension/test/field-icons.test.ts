@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FieldIcons, type FieldHandlers, fieldsToMark } from "../src/field-icons";
+import {
+  FieldIcons,
+  type FieldHandlers,
+  fieldsToMark,
+  iconHidden,
+  iconPlace,
+} from "../src/field-icons";
 import type { FieldClickAnswer } from "../src/messages";
 
 function page(html: string): void {
@@ -45,7 +51,7 @@ describe("fieldsToMark", () => {
     expect(fieldsToMark(document)).toEqual([{ input: byId("code"), kind: "totp", icon: "logo" }]);
   });
 
-  it("marks new password fields to generate a password", () => {
+  it("marks new password fields to generate a password, and no login on a sign-up", () => {
     page(`
       <form>
         <input id="user" type="email" autocomplete="username">
@@ -57,7 +63,7 @@ describe("fieldsToMark", () => {
 
     expect(marked).toContainEqual({ input: byId("new"), kind: "new-password", icon: "key" });
     expect(marked).toContainEqual({ input: byId("again"), kind: "new-password", icon: "key" });
-    expect(marked).toContainEqual({ input: byId("user"), kind: "login", icon: "logo" });
+    expect(marked.map(({ input }) => input)).not.toContain(byId("user"));
   });
 
   it("leaves hidden fields alone", () => {
@@ -85,11 +91,41 @@ describe("fieldsToMark", () => {
     expect(marked.some(({ input }) => input.id === "month")).toBe(false);
   });
 
-  it("marks only payment fields in a page's frames", () => {
-    page(`${signIn}<input id="number" autocomplete="cc-number">`);
+  it("marks sign-in, 2FA and payment fields in a page's frames, but no new password field", () => {
+    page(`${signIn}
+      <input id="code" type="text" autocomplete="one-time-code">
+      <form><input id="new" type="password" autocomplete="new-password"></form>
+      <input id="number" autocomplete="cc-number">`);
 
-    expect(fieldsToMark(document, { paymentOnly: true })).toEqual([
+    expect(fieldsToMark(document, { inFrame: true })).toEqual([
+      { input: byId("user"), kind: "login", icon: "logo" },
+      { input: byId("pass"), kind: "login", icon: "key" },
+      { input: byId("code"), kind: "totp", icon: "logo" },
       { input: byId("number"), kind: "payment", icon: "logo" },
+    ]);
+  });
+
+  it("marks every login form on the page, not only the first", () => {
+    page(`
+      <form><input id="h-user" type="text"><input id="h-pass" type="password"></form>
+      <form><input id="m-user" type="email"><input id="m-pass" type="password"></form>`);
+
+    expect(fieldsToMark(document).map(({ input }) => input.id)).toEqual([
+      "h-user",
+      "h-pass",
+      "m-user",
+      "m-pass",
+    ]);
+  });
+
+  it("marks a login form in a web component's open shadow root", () => {
+    page(`<sign-in-form></sign-in-form>`);
+    const root = document.querySelector("sign-in-form")!.attachShadow({ mode: "open" });
+    root.innerHTML = `<input id="user" type="email"><input id="pass" type="password">`;
+
+    expect(fieldsToMark(document)).toEqual([
+      { input: root.getElementById("user"), kind: "login", icon: "logo" },
+      { input: root.getElementById("pass"), kind: "login", icon: "key" },
     ]);
   });
 });
@@ -384,5 +420,116 @@ describe("FieldIcons", () => {
     icons.stop();
 
     expect(document.querySelector("keefast-fields")).toBeNull();
+  });
+});
+
+/** Lays `element` out at `rect`, as jsdom doesn't. */
+function layOut(element: Element, { left, top, width, height }: { left: number; top: number; width: number; height: number }) {
+  const rect = DOMRect.fromRect({ x: left, y: top, width, height });
+  element.getBoundingClientRect = () => rect;
+  element.getClientRects = () => [rect] as unknown as DOMRectList;
+  return rect;
+}
+
+describe("where a field's icon goes", () => {
+  const field = { left: 100, top: 50, width: 200, height: 40 };
+
+  it("is by the field's end, in the middle", () => {
+    page(`<div><input id="pass" type="password"></div>`);
+    const box = layOut(byId("pass"), field);
+
+    expect(iconPlace(byId("pass"), box)).toEqual({ left: 300 - 20 - 8, top: 60 });
+  });
+
+  it("is before the site's own show-password button laid over the field's end", () => {
+    page(`<div><input id="pass" type="password"><button id="eye" type="button">👁</button></div>`);
+    const box = layOut(byId("pass"), field);
+    layOut(document.getElementById("eye")!, { left: 262, top: 58, width: 28, height: 24 });
+
+    expect(iconPlace(byId("pass"), box).left).toBe(262 - 20 - 8);
+  });
+
+  it("ignores the site's elements away from the field's end", () => {
+    page(`<div><input id="pass" type="password"><span id="hint">Hint</span></div>`);
+    const box = layOut(byId("pass"), field);
+    layOut(document.getElementById("hint")!, { left: 100, top: 95, width: 40, height: 16 });
+
+    expect(iconPlace(byId("pass"), box).left).toBe(272);
+  });
+
+  it("is before the padding a site keeps for an icon drawn as the field's background", () => {
+    page(`<div><input id="pass" type="password" style="padding-right: 36px; background-image: url(eye.svg)"></div>`);
+    const box = layOut(byId("pass"), field);
+
+    expect(iconPlace(byId("pass"), box).left).toBe(300 - 36 - 20 - 8);
+  });
+
+  it("is at the field's start in a right-to-left field", () => {
+    page(`<div><input id="pass" type="password" style="direction: rtl"></div>`);
+    const box = layOut(byId("pass"), field);
+
+    expect(iconPlace(byId("pass"), box).left).toBe(100 + 8);
+  });
+
+  it("is hidden where the field is scrolled out of a box that cuts off what overflows it", () => {
+    page(`<div id="box" style="overflow: auto"><input id="pass" type="password"></div>`);
+    layOut(byId("pass"), field);
+    layOut(document.getElementById("box")!, { left: 0, top: 0, width: 400, height: 40 });
+
+    expect(iconHidden(byId("pass"), 272, 60)).toBe(true);
+    expect(iconHidden(byId("pass"), 272, 10)).toBe(false);
+  });
+
+  it("is hidden under a sticky header laid over the field, not under the field's own label", () => {
+    page(`<header id="header"></header><div><label id="label">Password</label><input id="pass" type="password"></div>`);
+    const at = vi.fn<(x: number, y: number) => Element | null>();
+    document.elementFromPoint = at;
+
+    at.mockReturnValue(document.getElementById("header"));
+    expect(iconHidden(byId("pass"), 272, 60)).toBe(true);
+
+    at.mockReturnValue(document.getElementById("label"));
+    expect(iconHidden(byId("pass"), 272, 60)).toBe(false);
+    at.mockReturnValue(byId("pass"));
+    expect(iconHidden(byId("pass"), 272, 60)).toBe(false);
+    expect(at).toHaveBeenCalledWith(282, 70);
+    delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+  });
+});
+
+describe("Field icons only on focus", () => {
+  const handlers: FieldHandlers = {
+    click: async () => ({ kind: "filled" }),
+    connect: async () => ({ ok: true }),
+    openApp: async () => ({ ok: true }),
+  };
+  const shown = () =>
+    Array.from(
+      document
+        .querySelector("keefast-fields")!
+        .shadowRoot!.querySelectorAll<HTMLButtonElement>("button.icon"),
+    ).map((button) => button.style.display !== "none");
+
+  it("are shown in every field keefast fills by default", () => {
+    page(signIn);
+    const icons = new FieldIcons(document, handlers, { shadowMode: "open" });
+    icons.start();
+
+    expect(shown()).toEqual([true, true]);
+    icons.stop();
+  });
+
+  it("show only in the field the user is in, with the setting on", async () => {
+    page(signIn);
+    const icons = new FieldIcons(document, handlers, { shadowMode: "open", onlyOnFocus: true });
+    icons.start();
+    expect(shown()).toEqual([false, false]);
+
+    byId("pass").focus();
+
+    await vi.waitFor(() => expect(shown()).toEqual([false, true]));
+    byId("pass").blur();
+    await vi.waitFor(() => expect(shown()).toEqual([false, false]));
+    icons.stop();
   });
 });

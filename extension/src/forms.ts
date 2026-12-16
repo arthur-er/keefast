@@ -1,6 +1,9 @@
 // Finding a page's login form, 2FA field and new password fields, and filling them. This runs
-// in the page, injected only when the user asks to fill (the popup or the shortcut): nothing is
-// read or filled on page load. Payment forms are found and filled in ./payment.ts.
+// in the page, injected only when the user asks to fill (the popup or the shortcut), or with the
+// Field icons on (ADR 0007): nothing is filled on page load. Fields in open shadow roots count,
+// as web components put sign-in forms there; closed ones can't be reached. The login form filled
+// is the one the user is in, when they are in one. Payment forms are found and filled in
+// ./payment.ts.
 import { findPaymentFields, isPaymentMarked } from "./payment";
 
 /** What fills a login form: an Entry's username and password, and its TOTP code. */
@@ -71,8 +74,8 @@ export function isPaymentShortcut({ password, totp, payment }: PageFields): bool
 }
 
 /** What the page has for the extension to fill. */
-export function pageFields(document: Document): PageFields {
-  const login = findLoginFields(document);
+export function pageFields(document: Document, near?: Element | null): PageFields {
+  const login = findLoginFields(document, near);
   return {
     login: login !== undefined,
     password: login?.password !== undefined,
@@ -82,34 +85,95 @@ export function pageFields(document: Document): PageFields {
   };
 }
 
-/** The page's login fields, or none if it has no login form the user could see. */
-export function findLoginFields(document: Document): LoginFields | undefined {
-  const inputs = Array.from(document.querySelectorAll("input")).filter(fillable);
-  const passwords = inputs.filter((input) => input.type === "password" && !isTotpField(input));
-  const password =
-    passwords.find((input) => hasAutocomplete(input, "current-password")) ??
-    passwords.find((input) => !hasAutocomplete(input, "new-password")) ??
-    passwords[0];
+/** How a username field alone, as a sign-in's first step has, shows it is one: best first. */
+function usernameRank(input: HTMLInputElement): number | undefined {
+  if (hasAutocomplete(input, "username")) return 0;
+  if (input.type === "email") return 1;
+  if (USERNAME_HINT.test(`${input.name} ${input.id}`)) return 2;
+  return undefined;
+}
+
+/**
+ * The page's login forms the user could see: each form with a password, its username before
+ * it; or else, with no password anywhere, the field most like a sign-in's first step. A form
+ * whose passwords are all new passwords is a sign-up's, not a login.
+ */
+export function findLoginForms(document: Document): LoginFields[] {
+  const inputs = deepInputs(document).filter(fillable);
+  const allPasswords = inputs.filter((input) => input.type === "password" && !isTotpField(input));
+  const passwords = allPasswords.filter((input) => !hasAutocomplete(input, "new-password"));
   const textInputs = inputs.filter(
     (input) => TEXT_TYPES.has(input.type) && !isTotpField(input) && !isPaymentMarked(input),
   );
 
-  if (password) {
-    // The username is in the password's form (or, outside forms, among the fields outside
-    // forms), before the password.
-    const before = textInputs.filter(
-      (input) => input.form === password.form && precedes(input, password),
+  if (passwords.length > 0) {
+    const forms = [...new Set(passwords.map((input) => input.form))];
+    const found = forms.map((form) => {
+      const inForm = passwords.filter((input) => input.form === form);
+      const password =
+        inForm.find((input) => hasAutocomplete(input, "current-password")) ?? inForm[0]!;
+      // The username is in the password's form (or, outside forms, among the fields outside
+      // forms), before the password.
+      const before = textInputs.filter(
+        (input) => input.form === form && precedes(input, password),
+      );
+      const username =
+        before.find((input) => hasAutocomplete(input, "username")) ?? before[before.length - 1];
+      return withSubmitUrl({ username, password });
+    });
+    // A form marked as signing in comes first.
+    const marked = found.findIndex(({ password }) =>
+      hasAutocomplete(password!, "current-password"),
     );
-    const username =
-      before.find((input) => hasAutocomplete(input, "username")) ?? before[before.length - 1];
-    return withSubmitUrl({ username, password });
+    if (marked > 0) found.unshift(...found.splice(marked, 1));
+    return found;
   }
 
-  const username =
-    textInputs.find((input) => hasAutocomplete(input, "username")) ??
-    textInputs.find((input) => input.type === "email") ??
-    textInputs.find((input) => USERNAME_HINT.test(`${input.name} ${input.id}`));
-  return username ? withSubmitUrl({ username }) : undefined;
+  // A sign-in's first step, in a form without a password: not a sign-up's email field.
+  const forms = new Set(allPasswords.map((input) => input.form));
+  let best: { input: HTMLInputElement; rank: number } | undefined;
+  for (const input of textInputs) {
+    if (forms.has(input.form)) continue;
+    const rank = usernameRank(input);
+    if (rank !== undefined && (!best || rank < best.rank)) best = { input, rank };
+  }
+  return best ? [withSubmitUrl({ username: best.input })] : [];
+}
+
+/**
+ * The page's login fields, or none if it has no login form the user could see. With `near`, the
+ * field the user is in or last clicked, its login form, or the first step it is the username of,
+ * rather than the first form on the page.
+ */
+export function findLoginFields(
+  document: Document,
+  near?: Element | null,
+): LoginFields | undefined {
+  const forms = findLoginForms(document);
+  const input = isInput(near) && fillable(near) ? near : undefined;
+  if (input) {
+    const mine = forms.find(
+      ({ username, password }) =>
+        username === input ||
+        password === input ||
+        (password !== undefined && password.form === input.form),
+    );
+    if (mine) return mine;
+    // A sign-in's first step the user is in, though the page has another login form.
+    const passwordInForm = deepInputs(document).some(
+      (other) => other.type === "password" && other.form === input.form && fillable(other),
+    );
+    if (
+      TEXT_TYPES.has(input.type) &&
+      !passwordInForm &&
+      !isTotpField(input) &&
+      !isPaymentMarked(input) &&
+      usernameRank(input) !== undefined
+    ) {
+      return withSubmitUrl({ username: input });
+    }
+  }
+  return forms[0];
 }
 
 /**
@@ -121,11 +185,12 @@ export function fillLogin(
   document: Document,
   origin: string,
   { username, password }: Credentials,
+  near?: Element | null,
 ): boolean {
   if (document.location.origin !== origin) {
     return false;
   }
-  const fields = findLoginFields(document);
+  const fields = findLoginFields(document, near);
   if (!fields) {
     return false;
   }
@@ -146,7 +211,7 @@ export function fillLogin(
  * when the page has none the user could see.
  */
 export function findTotpFields(document: Document): HTMLInputElement[] {
-  const inputs = Array.from(document.querySelectorAll("input")).filter(
+  const inputs = deepInputs(document).filter(
     (input) => (TOTP_TYPES.has(input.type) || input.type === "password") && fillable(input),
   );
   const field = inputs.find(isTotpField);
@@ -176,7 +241,7 @@ export function fillTotp(document: Document, origin: string, code: string): bool
  * password field is a new password only when it is labelled one.
  */
 export function findNewPasswordFields(document: Document): HTMLInputElement[] {
-  const passwords = Array.from(document.querySelectorAll("input")).filter(
+  const passwords = deepInputs(document).filter(
     (input) => input.type === "password" && !isTotpField(input) && fillable(input),
   );
   const marked = passwords.filter((input) => hasAutocomplete(input, "new-password"));
@@ -254,7 +319,8 @@ const HEADING_OR_LABEL = /^H[1-6]$|^LABEL$|^LEGEND$/;
  */
 function asksForCode(run: HTMLInputElement[]): boolean {
   const first = run[0]!;
-  const scope = first.form ?? first.ownerDocument.body;
+  const root = first.getRootNode();
+  const scope = first.form ?? (isShadowRoot(root) ? root : first.ownerDocument.body);
   const scopeText = scope.textContent ?? "";
   const near = nearCodeText(run);
   return CODE_CONTEXT.test(`${scopeText} ${near}`) && !NOT_TOTP_HINT.test(near);
@@ -292,10 +358,11 @@ function ariaText(element: Element): string {
   const parts: string[] = [];
   const label = element.getAttribute("aria-label");
   if (label) parts.push(label);
-  const doc = element.ownerDocument;
+  // Ids name elements in the field's own tree, which may be a shadow root.
+  const root = element.getRootNode() as Document | ShadowRoot;
   for (const attr of ["aria-labelledby", "aria-describedby"]) {
     for (const id of (element.getAttribute(attr) ?? "").split(/\s+/).filter(Boolean)) {
-      const ref = doc.getElementById(id)?.textContent;
+      const ref = root.getElementById?.(id)?.textContent;
       if (ref) parts.push(ref);
     }
   }
@@ -370,8 +437,107 @@ export function hasAutocomplete(input: HTMLInputElement, token: string): boolean
     .includes(token);
 }
 
+/**
+ * Whether `a` comes before `b` on the page, as the user sees it: a shadow root's contents are
+ * where its host is.
+ */
 export function precedes(a: Node, b: Node): boolean {
+  if (a.getRootNode() !== b.getRootNode()) {
+    // The nodes, then the hosts of the shadow roots they are in, outwards.
+    const outwards = (node: Node) => {
+      const chain = [node];
+      for (let root = node.getRootNode(); isShadowRoot(root); root = root.host.getRootNode()) {
+        chain.push(root.host);
+      }
+      return chain;
+    };
+    const ours = outwards(a);
+    const theirs = outwards(b);
+    for (const x of ours) {
+      for (const y of theirs) {
+        if (x.getRootNode() !== y.getRootNode()) continue;
+        // One is the host of the other's shadow root: the host comes first.
+        if (x === y) return x === a;
+        return (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      }
+    }
+    return false;
+  }
   return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+/** How many open shadow roots a page is searched in, at most: a huge page must not stall it. */
+export const MAX_SHADOW_ROOTS = 200;
+/** How deeply nested shadow roots are searched. */
+const MAX_SHADOW_DEPTH = 8;
+
+export function isShadowRoot(node: Node | null | undefined): node is ShadowRoot {
+  return node?.nodeType === Node.DOCUMENT_FRAGMENT_NODE && "host" in node;
+}
+
+/**
+ * The open shadow roots in a document, nested ones too, at most {@link MAX_SHADOW_ROOTS} of them
+ * and {@link MAX_SHADOW_DEPTH} deep.
+ */
+export function openShadowRoots(document: Document): ShadowRoot[] {
+  const roots: ShadowRoot[] = [];
+  const visit = (scope: Document | ShadowRoot, depth: number) => {
+    if (depth > MAX_SHADOW_DEPTH) return;
+    for (const element of Array.from(scope.querySelectorAll("*"))) {
+      if (roots.length >= MAX_SHADOW_ROOTS) return;
+      const root = element.shadowRoot;
+      if (root) {
+        roots.push(root);
+        visit(root, depth + 1);
+      }
+    }
+  };
+  visit(document, 1);
+  return roots;
+}
+
+/**
+ * The elements matching `selector` in a document and in its open shadow roots, in the order the
+ * user sees them.
+ */
+export function deepQueryAll<E extends Element = Element>(
+  document: Document,
+  selector: string,
+): E[] {
+  const found = Array.from(document.querySelectorAll<E>(selector));
+  const roots = openShadowRoots(document);
+  if (roots.length === 0) return found;
+  for (const root of roots) found.push(...Array.from(root.querySelectorAll<E>(selector)));
+  return found.sort((a, b) => (a === b ? 0 : precedes(a, b) ? -1 : 1));
+}
+
+/** Every input in a document and its open shadow roots, in the order the user sees them. */
+export function deepInputs(document: Document): HTMLInputElement[] {
+  return deepQueryAll<HTMLInputElement>(document, "input");
+}
+
+/** The element that has focus, inside open shadow roots too. */
+export function deepActiveElement(document: Document): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+/** Whether `node` is an input, from whichever window. */
+export function isInput(node: unknown): node is HTMLInputElement {
+  return (
+    typeof node === "object" &&
+    node !== null &&
+    (node as Node).nodeType === Node.ELEMENT_NODE &&
+    (node as Element).localName === "input"
+  );
+}
+
+/** The element `element` is in: its parent, or the host of the shadow root it tops. */
+export function composedParent(element: Element): Element | null {
+  if (element.parentElement) return element.parentElement;
+  const root = element.parentNode;
+  return isShadowRoot(root) ? root.host : null;
 }
 
 /** Whether the user could see and type into the field: a page may hide fields to harvest. */
@@ -385,7 +551,7 @@ export function shown(input: HTMLInputElement | HTMLSelectElement): boolean {
     return false;
   }
   const view = input.ownerDocument.defaultView;
-  for (let element: Element | null = input; element; element = element.parentElement) {
+  for (let element: Element | null = input; element; element = composedParent(element)) {
     const style = view?.getComputedStyle(element);
     if (style?.display === "none" || style?.opacity === "0") {
       return false;
@@ -419,6 +585,7 @@ export function setValue(input: HTMLInputElement, value: string): void {
   } else {
     input.value = value;
   }
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  // As typing's does, it leaves a shadow root for the web component's listeners outside it.
+  input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }

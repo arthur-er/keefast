@@ -3,6 +3,8 @@
 
 use keefast_core::AccessDecision;
 use keefast_workspace::AccessAnswer;
+use serde::Deserialize;
+use specta::Type;
 
 use super::Core;
 use super::workspace::{LoginTarget, RequestId};
@@ -74,11 +76,26 @@ pub async fn answer_access(
     Ok(())
 }
 
-/// Saves the captured login where the user chose. A place it can't go is refused, and the login
-/// stays pending.
+/// What the user changed of a captured login before saving it.
+#[derive(Debug, Clone, Default, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginEdits {
+    /// The new Entry's title, instead of the site's host; an Entry updated keeps its own.
+    pub title: Option<String>,
+    /// The username to save, instead of the one captured.
+    pub username: Option<String>,
+}
+
+/// Saves the captured login where the user chose, with the title and username they gave it. A
+/// place it can't go is refused, and the login stays pending.
 #[tauri::command]
 #[specta::specta]
-pub async fn save_login(core: Core<'_>, id: RequestId, target: LoginTarget) -> ApiResult<()> {
+pub async fn save_login(
+    core: Core<'_>,
+    id: RequestId,
+    target: LoginTarget,
+    edits: LoginEdits,
+) -> ApiResult<()> {
     let reply = core.update(|workspace| {
         let Some(pending) = workspace
             .pending_login()
@@ -87,7 +104,11 @@ pub async fn save_login(core: Core<'_>, id: RequestId, target: LoginTarget) -> A
             return Err(ApiError::not_found());
         };
         let target = target.to_workspace(workspace)?;
-        Ok(workspace.save_login(pending.id, target)?)
+        let edits = keefast_workspace::LoginEdits {
+            title: edits.title,
+            username: edits.username,
+        };
+        Ok(workspace.save_login_edited(pending.id, target, edits)?)
     })?;
     browser::send(&core, reply);
     core.autosave();

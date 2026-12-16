@@ -1,7 +1,8 @@
-/* The palette is framed over the page, which shows through around it. */
+/* The palette is framed over the page, which shows through around it: its colour scheme is the
+   one its frame has (palette-host.ts), the system's, or the frame gets an opaque backdrop. */
 html,
 body {
-  color-scheme: normal;
+  color-scheme: light dark;
   background: transparent;
 }
 body {

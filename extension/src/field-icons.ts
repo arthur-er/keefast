@@ -4,8 +4,18 @@
 // palette, which a payment field's always opens, to pick a Card; when keefast isn't ready, a tooltip says why, and
 // offers to connect the browser when it isn't paired, to try again, and to open keefast when it
 // is locked, carrying on by itself once keefast unlocks. The icons show nothing secret, and are
-// drawn in a closed shadow root over the page, which they leave as it is (ADR 0007).
-import { findLoginFields, findNewPasswordFields, findTotpFields, shown } from "./forms";
+// drawn in a closed shadow root over the page, which they leave as it is (ADR 0007). An icon
+// keeps clear of the site's own icons at the field's end, sits at its start in a right-to-left
+// field, and hides where the field is scrolled out of its box or under a sticky header; with
+// the user's setting, it shows only while the user is in its field.
+import {
+  composedParent,
+  deepActiveElement,
+  findLoginForms,
+  findNewPasswordFields,
+  findTotpFields,
+  shown,
+} from "./forms";
 import { findPaymentFields } from "./payment";
 import type { FieldClickAnswer, FieldKind } from "./messages";
 import type { FailureReason, Status } from "./keefast";
@@ -20,18 +30,23 @@ export interface MarkedField {
 /** The smallest a field can be, in pixels each way, to have room for the icon. */
 const MIN_FIELD = { width: 60, height: 16 };
 const ICON_SIZE = 20;
-/** How far the icon sits from the field's right edge. */
+/** How far the icon sits from the field's end, or from the site's own icons there. */
 const ICON_INSET = 8;
+/** How far from a field's end the site's own icons, such as a show-password button, may be. */
+const SITE_ICONS_REACH = 56;
+/** How many of the elements around a field are looked at for the site's own icons. */
+const MAX_SITE_ICON_CANDIDATES = 24;
 /** How long the page may keep changing before the fields are looked for again. */
 const RESCAN_DELAY_MS = 250;
 
 /**
- * The fields to show keefast's icon in: a login's username and password, a 2FA code field
- * (the first, when split over digit fields), new password fields, which the icon offers a
- * generated password for, and a payment form's text fields. With `paymentOnly`, as in a page's
- * frames, only payment fields.
+ * The fields to show keefast's icon in: each login form's username and password, a 2FA code
+ * field (the first, when split over digit fields), new password fields, which the icon offers a
+ * generated password for, and a payment form's text fields. With `inFrame`, as in a page's
+ * frames, not new password fields: a frame signs in or takes a Card, and the generator is
+ * the page's.
  */
-export function fieldsToMark(document: Document, { paymentOnly = false } = {}): MarkedField[] {
+export function fieldsToMark(document: Document, { inFrame = false } = {}): MarkedField[] {
   const marked = new Map<HTMLInputElement, MarkedField>();
   const view = document.defaultView;
   const payment = findPaymentFields(document).flatMap(({ element }) =>
@@ -42,22 +57,106 @@ export function fieldsToMark(document: Document, { paymentOnly = false } = {}): 
     // Over any other kind a field was taken for, such as a cardholder's name for a username.
     for (const input of payment) marked.set(input, { input, kind: "payment", icon: "logo" });
   };
-  if (paymentOnly) {
-    markPayment();
-    return [...marked.values()].filter(({ input }) => roomy(input));
+  // Every login form: the user may sign in with any, and the one clicked in is filled.
+  for (const login of findLoginForms(document)) {
+    if (login.username)
+      marked.set(login.username, { input: login.username, kind: "login", icon: "logo" });
+    if (login.password)
+      marked.set(login.password, { input: login.password, kind: "login", icon: "key" });
   }
-  const login = findLoginFields(document);
-  if (login?.username)
-    marked.set(login.username, { input: login.username, kind: "login", icon: "logo" });
-  if (login?.password)
-    marked.set(login.password, { input: login.password, kind: "login", icon: "key" });
   const [totp] = findTotpFields(document);
   if (totp) marked.set(totp, { input: totp, kind: "totp", icon: "logo" });
-  for (const input of findNewPasswordFields(document)) {
-    marked.set(input, { input, kind: "new-password", icon: "key" });
+  if (!inFrame) {
+    for (const input of findNewPasswordFields(document)) {
+      marked.set(input, { input, kind: "new-password", icon: "key" });
+    }
   }
   markPayment();
   return [...marked.values()].filter(({ input }) => roomy(input));
+}
+
+/**
+ * Where the icon goes in a field whose box is `box`: by its end, before the site's own icons
+ * there, such as a show-password button laid over the field, or before the padding the site
+ * keeps for an icon drawn as the field's background; at its start in a right-to-left field.
+ */
+export function iconPlace(input: HTMLInputElement, box: DOMRect): { left: number; top: number } {
+  const style = input.ownerDocument.defaultView?.getComputedStyle(input);
+  const rtl = style?.direction === "rtl";
+  const top = box.top + (box.height - ICON_SIZE) / 2;
+  let end = rtl ? box.left : box.right;
+  const icons = siteIconsAtEnd(input, box, rtl);
+  if (icons.length > 0) {
+    end = rtl
+      ? Math.max(...icons.map((icon) => icon.right))
+      : Math.min(...icons.map((icon) => icon.left));
+  } else if (style && style.backgroundImage !== "" && style.backgroundImage !== "none") {
+    const padding = parseFloat(rtl ? style.paddingLeft : style.paddingRight) || 0;
+    if (padding >= ICON_SIZE) end = rtl ? box.left + padding : box.right - padding;
+  }
+  return { left: rtl ? end + ICON_INSET : end - ICON_SIZE - ICON_INSET, top };
+}
+
+/**
+ * The boxes of the site's own icons laid over a field's end: elements beside it, or around it in
+ * its parent, that the user could see, across the middle of the field and within
+ * {@link SITE_ICONS_REACH} of its end.
+ */
+function siteIconsAtEnd(input: HTMLInputElement, box: DOMRect, rtl: boolean): DOMRect[] {
+  const parent = composedParent(input);
+  if (!parent) return [];
+  const middle = box.top + box.height / 2;
+  const view = input.ownerDocument.defaultView;
+  const candidates = Array.from(
+    parent.querySelectorAll("button, [role=button], svg, img, i, span, a, div"),
+  )
+    .filter((element) => element !== input && !element.contains(input))
+    .slice(0, MAX_SITE_ICON_CANDIDATES);
+  const found: DOMRect[] = [];
+  for (const element of candidates) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    if (rect.width > SITE_ICONS_REACH || rect.top > middle || rect.bottom < middle) continue;
+    const near = rtl
+      ? rect.left < box.left + SITE_ICONS_REACH && rect.right > box.left
+      : rect.right > box.right - SITE_ICONS_REACH && rect.left < box.right;
+    if (!near) continue;
+    const style = view?.getComputedStyle(element);
+    if (style?.visibility === "hidden" || style?.display === "none") continue;
+    found.push(rect);
+  }
+  return found;
+}
+
+/**
+ * Whether the icon at `left`, `top` would show where its field doesn't: outside a box the field
+ * is scrolled in that cuts off what overflows it, or under something the page laid over the
+ * field, such as a sticky header.
+ */
+export function iconHidden(input: HTMLInputElement, left: number, top: number): boolean {
+  const x = left + ICON_SIZE / 2;
+  const y = top + ICON_SIZE / 2;
+  const view = input.ownerDocument.defaultView;
+  for (let element = composedParent(input); element; element = composedParent(element)) {
+    if (element === input.ownerDocument.documentElement || element === input.ownerDocument.body) {
+      break;
+    }
+    const style = view?.getComputedStyle(element);
+    const clips = [style?.overflowX, style?.overflowY, style?.overflow].some(
+      (overflow) => overflow && overflow !== "visible",
+    );
+    if (!clips) continue;
+    const clip = element.getBoundingClientRect();
+    if (clip.width === 0 && clip.height === 0) continue;
+    if (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom) return true;
+  }
+  // What the user would click there, in the field's own tree.
+  const root = input.getRootNode() as Document | ShadowRoot;
+  const hit = typeof root.elementFromPoint === "function" ? root.elementFromPoint(x, y) : null;
+  if (!hit || hit === input || hit.localName === "keefast-fields") return false;
+  // The field's own box, label or the site's icons beside it are its own; anything else is over it.
+  const parent = composedParent(input);
+  return !(hit.contains(input) || (parent?.contains(hit) ?? false));
 }
 
 /** Whether a field has room for the icon. Unless the page isn't laid out (as in tests). */
@@ -194,8 +293,10 @@ export class FieldIcons {
       shadowMode?: ShadowRootMode;
       /** Whether the user did this: the page's own scripts can click too. */
       byUser?: (event: Event) => boolean;
-      /** Marks only payment fields, as in a page's frames. */
-      paymentOnly?: boolean;
+      /** Marks no new password field, as in a page's frames. */
+      inFrame?: boolean;
+      /** Shows a field's icon only while the user is in the field. */
+      onlyOnFocus?: boolean;
     } = {},
   ) {}
 
@@ -229,6 +330,7 @@ export class FieldIcons {
     view?.addEventListener("scroll", this.reposition, { capture: true, passive: true });
     view?.addEventListener("resize", this.reposition, { passive: true });
     this.document.addEventListener("focusin", this.onFocusIn, true);
+    this.document.addEventListener("focusout", this.reposition, true);
     this.document.addEventListener("pointerdown", this.onPointerDown, true);
     this.document.addEventListener("keydown", this.onKeyDown, true);
   }
@@ -243,6 +345,7 @@ export class FieldIcons {
     view?.removeEventListener("scroll", this.reposition, { capture: true });
     view?.removeEventListener("resize", this.reposition);
     this.document.removeEventListener("focusin", this.onFocusIn, true);
+    this.document.removeEventListener("focusout", this.reposition, true);
     this.document.removeEventListener("pointerdown", this.onPointerDown, true);
     this.document.removeEventListener("keydown", this.onKeyDown, true);
     this.host?.remove();
@@ -256,7 +359,7 @@ export class FieldIcons {
   scan(): void {
     const shadow = this.shadow;
     if (!shadow) return;
-    const fields = fieldsToMark(this.document, { paymentOnly: this.options.paymentOnly });
+    const fields = fieldsToMark(this.document, { inFrame: this.options.inFrame });
     const current = new Set(fields.map(({ input }) => input));
     for (const [input, { button }] of this.icons) {
       if (!current.has(input)) {
@@ -420,23 +523,32 @@ export class FieldIcons {
     this.tooltip = undefined;
   }
 
-  /** Moves each icon to its field's right edge, and hides it while its field is hidden. */
+  /**
+   * Moves each icon to its field's end, and hides it while its field is hidden, scrolled out of
+   * sight or covered, or, with `onlyOnFocus`, while the user is in another field.
+   */
   private place(): void {
     const view = this.document.defaultView;
+    const active = deepActiveElement(this.document);
     for (const [input, { button }] of this.icons) {
       const box = input.getBoundingClientRect();
       // A page that isn't laid out (as in tests) has no boxes to be in view.
+      const laidOut = input.getClientRects().length > 0;
       const inView =
-        input.getClientRects().length === 0 ||
+        !laidOut ||
         (box.bottom > 0 &&
           box.right > 0 &&
           box.top < (view?.innerHeight ?? Infinity) &&
           box.left < (view?.innerWidth ?? Infinity));
-      const visible = input.isConnected && shown(input) && inView;
+      const wanted =
+        !this.options.onlyOnFocus || active === input || this.tooltip?.anchor === button;
+      let visible = wanted && input.isConnected && shown(input) && inView;
+      const { left, top } = iconPlace(input, box);
+      if (visible && laidOut && iconHidden(input, left, top)) visible = false;
       button.style.display = visible ? "" : "none";
       if (!visible) continue;
-      button.style.left = `${box.right - ICON_SIZE - ICON_INSET}px`;
-      button.style.top = `${box.top + (box.height - ICON_SIZE) / 2}px`;
+      button.style.left = `${left}px`;
+      button.style.top = `${top}px`;
     }
     this.placeTooltip();
   }
@@ -466,7 +578,10 @@ export class FieldIcons {
   }
 
   private onFocusIn = (event: Event): void => {
-    if (event.target instanceof HTMLInputElement && !this.icons.has(event.target)) this.scan();
+    // The field itself, in a web component's open shadow root too.
+    const target = event.composedPath()[0];
+    if (target instanceof HTMLInputElement && !this.icons.has(target)) this.scan();
+    else if (this.options.onlyOnFocus) this.reposition();
   };
 
   private onPointerDown = (event: Event): void => {
