@@ -178,7 +178,7 @@ function closePalette(tab: number): Promise<void> {
 async function answer(request: Request): Promise<Answers[Request["type"]]> {
   switch (request.type) {
     case "status":
-      return client.status();
+      return client.pairingStatus();
     case "pair":
       await client.pair();
       return null;

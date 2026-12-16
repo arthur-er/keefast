@@ -2,7 +2,7 @@
 // tell and ask it; and what it tells pages.
 import type { SubmittedLogin } from "./capture";
 import type { EntrySummary, PageEntries } from "./companion";
-import type { FailureReason, FoundEntry, Status } from "./keefast";
+import type { FailureReason, FoundEntry, PairingStatus, Status } from "./keefast";
 
 /** What the popup asks. */
 export type Request =
@@ -18,7 +18,7 @@ export type Request =
 export type Answer<T> = { ok: true; value: T } | { ok: false; reason: FailureReason };
 
 export interface Answers {
-  status: Status;
+  status: PairingStatus;
   pair: null;
   /** None when the extension can't fill the page. */
   entries: PageEntries | null;
