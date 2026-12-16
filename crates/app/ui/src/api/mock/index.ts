@@ -2310,7 +2310,7 @@ export function createMockBackend(): Backend & {
     for (const scene of scenes?.split(",").filter(Boolean) ?? []) {
       // A scene that only sends an event waits for the UI to listen; the others set the state
       // the UI first reads.
-      if (scene === "merge" || scene === "saveFailed" || scene === "launched") setTimeout(() => simulate(scene), 1000);
+      if (["merge", "saveFailed", "launched", "drop-vault", "drop-keyFile", "drop-plugin"].includes(scene)) setTimeout(() => simulate(scene as MockScene), 1000);
       else simulate(scene as MockScene);
     }
   }

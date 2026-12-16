@@ -59,7 +59,8 @@ export function OpenVault({
   onSettings?: () => void;
 }) {
   const showSettings = onSettings ?? (() => onModeChange("settings"));
-  const launch = useLaunch().data;
+  const launchQuery = useLaunch();
+  const launch = launchQuery.data;
   const locked: Choice[] = snapshot.vaults.filter((vault) => vault.state === "locked").map((vault) => ({ ...vault.location, locked: true }));
   const recents: Choice[] = snapshot.recentVaults.map((recent) => ({ ...recent, locked: false }));
   const [chosen, setChosen] = useState<LocationView | null>(null);
@@ -71,6 +72,9 @@ export function OpenVault({
   // most recent Vault file. A later launch that named a Vault file (ADR 0013) moves to it.
   const launchShown = useRef<number | null>(null);
   useEffect(() => {
+    // Shown for a launch or a dropped Vault file, the launch may still be on its way: choosing
+    // before it arrives would keep the first Vault file over the one named.
+    if (launchQuery.isPending) return;
     const laterLaunch = launch !== undefined && launchShown.current !== null && launch.number !== launchShown.current;
     if (launch) launchShown.current = launch.number;
     if (chosen && !laterLaunch) return;

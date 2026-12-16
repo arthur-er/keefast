@@ -74,6 +74,15 @@ describe("Open a Vault", () => {
     expect(await screen.findByText("Remembered")).toBeTruthy();
     expect(screen.getByText(/Personal\.keyx|Old\.keyx/)).toBeTruthy();
   });
+
+  it("offers a Vault file dropped on the window, with its Key file, to unlock", async () => {
+    (backend as unknown as { simulate(scene: string): void }).simulate("drop-vault");
+
+    await openVault();
+
+    expect(await screen.findByRole("heading", { name: "Dropped" })).toBeTruthy();
+    expect(screen.getByText("/home/me/Downloads/Dropped.keyx")).toBeTruthy();
+  });
 });
 
 describe("the rail of Vault files", () => {
