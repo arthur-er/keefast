@@ -7,6 +7,7 @@ use keefast_core::{
 use keefast_workspace::{
     ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError, EditVaultError,
     EntryEditError, ImportIconError, NewKeyError, OpenVaultError, SaveVaultError, StorageError,
+    TotpQrError,
 };
 use serde::Serialize;
 use specta::Type;
@@ -462,6 +463,12 @@ pub fn describe_totp(error: TotpError) -> &'static str {
         TotpError::InvalidDigits => "A code has 1 to 10 digits.",
         TotpError::InvalidPeriod => "The period is 1 to 86400 seconds.",
         TotpError::NotTotp => "This isn't an otpauth://totp/ URI.",
+    }
+}
+
+impl From<TotpQrError> for ApiError {
+    fn from(error: TotpQrError) -> Self {
+        Self::invalid(error.to_string())
     }
 }
 

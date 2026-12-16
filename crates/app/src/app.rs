@@ -17,8 +17,10 @@ use tauri_specta::{Builder, Event, collect_commands, collect_events};
 use crate::agent_hosts::{self, AgentHosts};
 use crate::args::Args;
 use crate::autostart::{self, HiddenLaunch};
+use crate::commands::attachments::StagedAttachments;
 use crate::commands::{self, dropbox::Connecting, settings::apply_window_theme};
 use crate::core::{AppCore, Launch};
+use crate::drops::{self, Drops, FilesDragged, FilesDropped};
 use crate::events::{
     AppEvent, BrowserRequest, ClipboardCleared, Launched, MergeNotice, Notifier, SaveFailed,
     WorkspaceChanged,
@@ -54,6 +56,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vaults::save_all,
             commands::vaults::save_vault,
             commands::vaults::sync_now,
+            commands::vaults::check_vault_file,
             commands::groups::list_groups,
             commands::groups::create_group,
             commands::groups::rename_group,
@@ -72,6 +75,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::entries::move_entry,
             commands::entries::delete_entry,
             commands::entries::forget_access,
+            commands::entries::set_hidden_from_browser,
             commands::entries::open_entry_url,
             commands::entries::set_tag_color,
             commands::facets::list_facets,
@@ -81,15 +85,28 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::reveal_version_password,
             commands::history::reveal_version_custom_field,
             commands::history::restore_entry_version,
+            commands::history::copy_version_field,
+            commands::history::preview_version_attachment,
+            commands::history::save_version_attachment,
+            commands::history::delete_entry_versions,
             commands::totp::get_totp_code,
             commands::totp::reveal_totp_setup,
             commands::totp::preview_totp,
             commands::totp::set_totp,
             commands::totp::remove_totp,
+            commands::totp::show_totp_qr,
+            commands::totp::copy_totp_secret,
+            commands::totp::read_totp_qr_picture,
+            commands::totp::read_dropped_totp_qr,
+            commands::totp::pick_totp_qr_picture,
             commands::attachments::add_attachments,
             commands::attachments::remove_attachment,
             commands::attachments::preview_attachment,
             commands::attachments::save_attachment,
+            commands::attachments::stage_attachments,
+            commands::attachments::stage_dropped_files,
+            commands::attachments::attach_staged,
+            commands::attachments::discard_staged,
             commands::icons::list_custom_icons,
             commands::icons::import_custom_icon,
             commands::clipboard::copy_field,
@@ -98,6 +115,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generator::generator_limits,
             commands::generator::set_generator_settings,
             commands::generator::generate_password,
+            commands::generator::remember_generated,
+            commands::generator::recent_passwords,
+            commands::generator::forget_recent_passwords,
             commands::generator::estimate_strength,
             commands::settings::get_settings,
             commands::settings::set_theme,
@@ -129,6 +149,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vault_settings::show_vault_file_in_folder,
             commands::vault_settings::set_default_access_policy,
             commands::vault_settings::revoke_pairing,
+            commands::vault_settings::rename_pairing,
             commands::agents::get_agent_settings,
             commands::agents::set_agent_group,
             commands::agents::create_agent_pairing,
@@ -170,6 +191,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             SaveFailed,
             Launched,
             UpdateState,
+            FilesDragged,
+            FilesDropped,
         ])
 }
 
@@ -341,8 +364,13 @@ pub fn run(args: Args) {
     let app = app.plugin(autostart::plugin());
     let app = app
         .manage(Connecting::default())
+        .manage(Drops::default())
+        .manage(StagedAttachments::default())
         .invoke_handler(builder.invoke_handler())
-        .on_window_event(tray::on_window_event)
+        .on_window_event(|window, event| {
+            tray::on_window_event(window, event);
+            drops::on_window_event(window, event);
+        })
         .register_uri_scheme_protocol(icon_protocol::SCHEME, |ctx, request| {
             match ctx.app_handle().try_state::<Arc<AppCore>>() {
                 Some(core) => icon_protocol::respond(&core, request.uri().path()),

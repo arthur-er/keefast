@@ -97,7 +97,7 @@ pub async fn copy_text(core: Core<'_>, text: String, sensitive: bool) -> ApiResu
 }
 
 /// Copies with `copy`, then has the clipboard timer clear it once its wait is over.
-fn copy(
+pub(crate) fn copy(
     core: &Arc<AppCore>,
     copy: impl FnOnce(&mut Workspace, &mut dyn Clipboard) -> ApiResult<()>,
 ) -> ApiResult<Copied> {
