@@ -73,8 +73,11 @@ export function Confirm({ overlay, onClose, onOpenChange }: { overlay: ConfirmOv
 
 function AttachmentPreview({ overlay, onOpenChange }: { overlay: AttachmentOverlay; onOpenChange: (open: boolean) => void }) {
   const preview = useQuery({
-    queryKey: ["attachmentPreview", overlay.vault, overlay.entry, overlay.index],
-    queryFn: () => api.previewAttachment(overlay.vault, overlay.entry, overlay.index),
+    queryKey: ["attachmentPreview", overlay.vault, overlay.entry, overlay.version ?? "current", overlay.index],
+    queryFn: () =>
+      overlay.version === undefined
+        ? api.previewAttachment(overlay.vault, overlay.entry, overlay.index)
+        : api.previewVersionAttachment(overlay.vault, overlay.entry, overlay.version, overlay.index),
     staleTime: 0,
     gcTime: 0,
   });

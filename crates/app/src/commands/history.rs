@@ -1,13 +1,21 @@
-//! An Entry's earlier versions, and making one current again.
+//! An Entry's earlier versions: comparing them, copying an old password or field (from this side,
+//! as a saved one is copied), previewing and saving an old attachment, deleting versions for
+//! good, and making one current again.
 
-use keefast_core::Entry;
+use std::sync::Arc;
+
+use keefast_core::{Entry, EntryIcon};
 use secrecy::ExposeSecret;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::AppHandle;
 
 use super::Core;
+use super::attachments::{AttachmentContent, content_of, save_as};
+use super::clipboard::{Copied, copy};
 use super::entries::{CustomFieldView, custom_field_views, find};
-use crate::dto::{Color, EntryId, VaultId, seconds, title_of};
+use crate::core::AppCore;
+use crate::dto::{Color, EntryId, IconView, VaultId, icon_view, seconds, title_of};
 use crate::error::{ApiError, ApiResult};
 
 /// Whether a version has TOTP set up.
@@ -41,6 +49,9 @@ pub struct EntryVersion {
     pub custom_fields: Vec<CustomFieldView>,
     pub tags: Vec<String>,
     pub color: Option<Color>,
+    pub icon: IconView,
+    /// When it expired, in seconds since 1970, UTC; `None` if it never did.
+    pub expires: Option<f64>,
     pub totp: TotpState,
     pub attachments: Vec<String>,
     /// The custom fields, by name, it has like the version before it, protected in either, whose
@@ -51,7 +62,12 @@ pub struct EntryVersion {
     pub protected_changed_from_current: Vec<String>,
 }
 
-fn version(index: usize, history: &[Entry], current: &Entry) -> EntryVersion {
+fn version(
+    index: usize,
+    history: &[Entry],
+    current: &Entry,
+    icon: impl Fn(EntryIcon) -> IconView,
+) -> EntryVersion {
     let version = &history[index];
     let previous = index.checked_sub(1).map(|before| &history[before]);
     EntryVersion {
@@ -67,6 +83,8 @@ fn version(index: usize, history: &[Entry], current: &Entry) -> EntryVersion {
         custom_fields: custom_field_views(version),
         tags: version.tags().to_vec(),
         color: version.color().map(Into::into),
+        icon: icon(version.icon()),
+        expires: version.expires().map(seconds),
         totp: match version.totp() {
             None => TotpState::None,
             Some(Ok(_)) => TotpState::Set,
@@ -113,12 +131,21 @@ pub async fn get_entry_history(
     entry: EntryId,
 ) -> ApiResult<Vec<EntryVersion>> {
     core.read(|workspace| {
-        let (_, found) = find(workspace, vault, &entry)?;
+        let (open, found) = find(workspace, vault, &entry)?;
         let history = found.history();
+        let icon = |icon| icon_view(open.id(), icon, open.vault());
         Ok((0..history.len())
-            .map(|index| version(index, history, found))
+            .map(|index| version(index, history, found, icon))
             .collect())
     })
+}
+
+/// A version of the Entry, by its index in the history.
+fn old_version<'a>(found: &'a Entry, version: u32) -> ApiResult<&'a Entry> {
+    found
+        .history()
+        .get(version as usize)
+        .ok_or_else(|| ApiError::invalid("That version is no longer in the Entry's history."))
 }
 
 /// The password of a version of the Entry, for the user to see.
@@ -161,6 +188,126 @@ pub async fn reveal_version_custom_field(
     })
 }
 
+/// A field of a version of the Entry, to copy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum VersionField {
+    Username,
+    Password,
+    Url,
+    Notes,
+    /// A custom field, by its index in that version.
+    CustomField {
+        index: u32,
+    },
+}
+
+/// Copies a field of an earlier version of the Entry, without restoring it, as a saved field is
+/// copied: kept out of clipboard history when it is secret, and cleared after the wait.
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_version_field(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    version: u32,
+    field: VersionField,
+) -> ApiResult<Copied> {
+    copy_old_field(&core, vault, &entry, version, field)
+}
+
+fn copy_old_field(
+    core: &Arc<AppCore>,
+    vault: VaultId,
+    entry: &EntryId,
+    version: u32,
+    field: VersionField,
+) -> ApiResult<Copied> {
+    copy(core, |workspace, clipboard| {
+        let (_, found) = find(workspace, vault, entry)?;
+        let old = old_version(found, version)?;
+        let (text, sensitive) = match field {
+            VersionField::Username => (old.username().to_owned(), false),
+            VersionField::Password => (old.password().expose_secret().to_owned(), true),
+            VersionField::Url => (old.url().to_owned(), false),
+            VersionField::Notes => (old.notes().to_owned(), false),
+            VersionField::CustomField { index } => {
+                let field = old
+                    .custom_fields()
+                    .get(index as usize)
+                    .ok_or_else(ApiError::not_found)?;
+                (field.value.expose_secret().to_owned(), field.protected)
+            }
+        };
+        let text = zeroize::Zeroizing::new(text);
+        Ok(workspace.copy_text(clipboard, &text, sensitive)?)
+    })
+}
+
+/// An attachment of an earlier version of the Entry, to preview: the start of a text, or an
+/// image.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_version_attachment(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    version: u32,
+    index: u32,
+) -> ApiResult<AttachmentContent> {
+    core.read(|workspace| {
+        let (_, found) = find(workspace, vault, &entry)?;
+        let attachment = old_version(found, version)?
+            .attachments()
+            .get(index as usize)
+            .ok_or_else(ApiError::not_found)?;
+        Ok(content_of(attachment))
+    })
+}
+
+/// Asks the user where to save an attachment of an earlier version of the Entry, and saves it
+/// there. Returns where, unless the user cancelled.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_version_attachment(
+    app: AppHandle,
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    version: u32,
+    index: u32,
+) -> ApiResult<Option<String>> {
+    let attachment = core.read(|workspace| {
+        let (_, found) = find(workspace, vault, &entry)?;
+        old_version(found, version)?
+            .attachments()
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(ApiError::not_found)
+    })?;
+    save_as(&app, attachment).await
+}
+
+/// Deletes versions from the Entry's history for good, by their indexes, oldest first. The
+/// Entry itself stays as it is; attachments only they had go from the Vault file.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_entry_versions(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    versions: Vec<u32>,
+) -> ApiResult<()> {
+    let (vault, entry) = core
+        .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, entry.resolve()?)))?;
+    let versions: Vec<usize> = versions.into_iter().map(|v| v as usize).collect();
+    core.edit(|workspace| workspace.delete_entry_versions(vault, entry, &versions))
+}
+
 /// Makes an earlier version of the Entry current again. The version it replaces goes to the
 /// history.
 #[tauri::command]
@@ -179,9 +326,12 @@ pub async fn restore_entry_version(
 #[cfg(test)]
 mod tests {
     use keefast_core::{CompositeKey, CustomField, EntryFields, Timestamp, Vault};
+    use keefast_workspace::{UnlockSecrets, VaultLocation};
     use secrecy::SecretString;
 
-    use super::version;
+    use super::*;
+    use crate::core::tests::{Copying, copying};
+    use crate::error::ErrorKind;
 
     const KEEPASSXC_KDBX4: &[u8] = include_bytes!("../../../../fixtures/keepassxc-kdbx4.kdbx");
 
@@ -221,7 +371,7 @@ mod tests {
         let entry = vault.entry(id).unwrap();
         let history = entry.history();
         let versions: Vec<_> = (0..history.len())
-            .map(|index| version(index, history, entry))
+            .map(|index| version(index, history, entry, |_| IconView::Standard { number: 0 }))
             .collect();
         assert_eq!(versions.len(), 3);
 
@@ -238,5 +388,151 @@ mod tests {
         assert!(versions[2].password_is_current);
         // The note isn't protected: its values show what changed.
         assert!(versions[2].protected_changed_from_previous.is_empty());
+    }
+
+    /// A Vault with an Entry edited twice, so it has two earlier versions, from the fixture copied
+    /// to a temporary directory.
+    fn edited_entry(core: &AppCore, dir: &tempfile::TempDir) -> (VaultId, EntryId) {
+        let path = dir.path().join("vault.kdbx");
+        std::fs::write(&path, KEEPASSXC_KDBX4).unwrap();
+        core.update(|workspace| {
+            let vault = workspace
+                .open_vault(
+                    &VaultLocation::Local(path),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap();
+            let root = workspace.vault(vault).unwrap().vault().root().id();
+            let entry = workspace
+                .create_entry(vault, root, &fields("pw-1", "1111", "a"))
+                .unwrap();
+            for (password, pin) in [("pw-2", "2222"), ("pw-3", "3333")] {
+                workspace
+                    .update_entry(vault, entry, &fields(password, pin, "a"))
+                    .unwrap();
+            }
+            (VaultId::from(vault), EntryId::from(entry))
+        })
+    }
+
+    fn history_passwords(core: &AppCore, vault: VaultId, entry: &EntryId) -> Vec<String> {
+        core.read(|workspace| {
+            let (_, found) = find(workspace, vault, entry).unwrap();
+            found
+                .history()
+                .iter()
+                .map(|old| old.password().expose_secret().to_owned())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn an_old_password_is_copied_as_a_secret_without_restoring_the_version() {
+        let Copying {
+            core, clipboard, ..
+        } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+
+        let copied = copy_old_field(&core, vault, &entry, 0, VersionField::Password).unwrap();
+
+        assert_eq!(copied.clears_in_seconds, Some(30));
+        assert_eq!(clipboard.text().as_deref(), Some("pw-1"));
+        assert_eq!(clipboard.last_sensitive(), Some(true));
+        // The Entry is as it was.
+        let current = core.read(|workspace| {
+            let (_, found) = find(workspace, vault, &entry).unwrap();
+            found.password().expose_secret().to_owned()
+        });
+        assert_eq!(current, "pw-3");
+    }
+
+    #[test]
+    fn an_old_fields_copy_is_a_secret_only_when_the_field_was_protected() {
+        let Copying {
+            core, clipboard, ..
+        } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+
+        copy_old_field(
+            &core,
+            vault,
+            &entry,
+            1,
+            VersionField::CustomField { index: 0 },
+        )
+        .unwrap();
+        assert_eq!(clipboard.text().as_deref(), Some("2222"));
+        assert_eq!(clipboard.last_sensitive(), Some(true));
+
+        copy_old_field(
+            &core,
+            vault,
+            &entry,
+            1,
+            VersionField::CustomField { index: 1 },
+        )
+        .unwrap();
+        assert_eq!(clipboard.text().as_deref(), Some("a"));
+        assert_eq!(clipboard.last_sensitive(), Some(false));
+    }
+
+    #[test]
+    fn a_version_gone_from_the_history_is_not_copied() {
+        let Copying { core, .. } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+
+        let error = copy_old_field(&core, vault, &entry, 9, VersionField::Password).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn deleting_versions_prunes_the_history_and_keeps_the_entry() {
+        let Copying { core, .. } = copying();
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, entry) = edited_entry(&core, &dir);
+        assert_eq!(history_passwords(&core, vault, &entry), ["pw-1", "pw-2"]);
+
+        let (v, e) = core.read(|workspace| {
+            (
+                vault.resolve_open(workspace).unwrap(),
+                entry.resolve().unwrap(),
+            )
+        });
+        core.edit(|workspace| workspace.delete_entry_versions(v, e, &[0]))
+            .unwrap();
+
+        assert_eq!(history_passwords(&core, vault, &entry), ["pw-2"]);
+        let unsaved = core.read(|workspace| workspace.vault(v).unwrap().has_unsaved_changes());
+        assert!(unsaved);
+    }
+
+    #[test]
+    fn a_versions_expiry_and_icon_are_in_its_comparison() {
+        let mut vault = Vault::open(KEEPASSXC_KDBX4, &CompositeKey::password("fixture-password"))
+            .expect("Vault file opens");
+        let at = |minute: i64| Timestamp::from_unix_seconds(1_900_000_000 + minute * 60);
+        let root = vault.root().id();
+        let expiring = EntryFields {
+            expires: Some(at(100)),
+            icon: EntryIcon::Standard(12),
+            ..fields("pw", "1", "a")
+        };
+        let id = vault.create_entry(root, &expiring, at(0)).unwrap();
+        vault
+            .update_entry(id, &fields("pw", "1", "a"), at(1))
+            .unwrap();
+        let entry = vault.entry(id).unwrap();
+
+        let old = version(0, entry.history(), entry, |icon| match icon {
+            EntryIcon::Standard(number) => IconView::Standard { number },
+            EntryIcon::Custom(_) => IconView::Standard { number: 0 },
+        });
+
+        assert_eq!(old.expires, Some(at(100).unix_seconds() as f64));
+        assert!(matches!(old.icon, IconView::Standard { number: 12 }));
     }
 }

@@ -247,3 +247,38 @@ fn a_merge_keeps_the_history_within_its_max_size() {
     assert_eq!(password(&vault, id), "theirs-4");
     assert_eq!(passwords(&vault, id).len(), 6);
 }
+
+#[test]
+fn deleting_versions_drops_them_from_the_history_and_leaves_the_entry_as_it_is() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let root = vault.root().id();
+    let entry = vault.create_entry(root, &fields("one"), at(0)).unwrap();
+    for (minute, password) in [(1, "two"), (2, "three"), (3, "four")] {
+        vault
+            .update_entry(entry, &fields(password), at(minute))
+            .unwrap();
+    }
+    assert_eq!(passwords(&vault, entry), ["one", "two", "three"]);
+    let modified = vault.entry(entry).unwrap().last_modified();
+
+    vault.delete_entry_versions(entry, &[0, 2]).unwrap();
+
+    assert_eq!(passwords(&vault, entry), ["two"]);
+    assert_eq!(password(&vault, entry), "four");
+    assert_eq!(vault.entry(entry).unwrap().last_modified(), modified);
+    let saved = reopen(&vault);
+    assert_eq!(passwords(&saved, entry), ["two"]);
+}
+
+#[test]
+fn deleting_a_version_the_history_doesnt_have_deletes_nothing() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let root = vault.root().id();
+    let entry = vault.create_entry(root, &fields("one"), at(0)).unwrap();
+    vault.update_entry(entry, &fields("two"), at(1)).unwrap();
+
+    let refused = vault.delete_entry_versions(entry, &[0, 5]);
+
+    assert_eq!(refused, Err(EditError::VersionNotFound));
+    assert_eq!(passwords(&vault, entry), ["one"]);
+}

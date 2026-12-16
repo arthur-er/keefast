@@ -1,19 +1,21 @@
 // Entry history B: the selected Entry's versions (the current one first, then its history, newest
 // first) beside the picked one compared field by field with the version before it or the current
-// one. Its secrets show only when asked; a version can be made current again. It fills the main
+// one. Its secrets show only when asked, and copy without showing; a version can be made current
+// again, after the user confirms, or deleted for good with the ones older than it. It fills the main
 // area right of the sidebar while the shell's detail mode is `history` (DESIGN.md §7).
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronRight, CircleDot, Eye, EyeOff, GitCommitVertical, GitCompare, History,
-  RotateCcw, Sparkles, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronRight, CircleDot, Copy, Ellipsis, Eye, EyeOff, FileText, GitCommitVertical,
+  GitCompare, History, RotateCcw, Sparkles, Trash2, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { EntryDetail, EntryVersion } from "@/bindings";
 import { useEntry, useEntryHistory } from "@/api/queries";
-import { Button, Segmented, Switch, toast } from "@/kit";
+import { Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Segmented, Switch, toast } from "@/kit";
 import { cn } from "@/lib/utils";
+import { copied, copyField, copyValue } from "@/screens/vault-browser/actions";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
@@ -22,8 +24,8 @@ import { MergeNotice } from "@/shell/Toolbar";
 import { sameScope, useView } from "@/shell/view";
 
 import {
-  allVersions, baseOf, bucket, changedCount, compare, longTime, relativeTime, type Row, type SecretRef, shortTime,
-  summarize, type Value, type Version,
+  allVersions, baseOf, bucket, changedCount, compare, copySource, longTime, olderVersions, relativeTime, type Row, type SecretRef,
+  shortTime, summarize, type Value, type Version,
 } from "./model";
 import { takeRequestedVersion } from "./open";
 
@@ -168,21 +170,64 @@ function Versions({ entry, history }: { entry: EntryDetail; history: EntryVersio
     // `secrets` is what this effect fills; refetching on it would loop.
   }, [revealed, rows, entry]);
 
-  const restore = async () => {
-    if (!version.saved) return;
-    try {
-      await api.restoreEntryVersion(entry.vault, entry.id, version.saved.index);
-      actions.showEntry();
-      toast("Version restored. The one it replaced is kept in the Entry's history.", { icon: History });
-    } catch (error) {
-      toast(errorMessage(error), { icon: "error" });
-    }
+  // Restoring replaces the Entry's fields: the user confirms it first, Cancel first.
+  const restore = () => {
+    const saved = version.saved;
+    if (!saved) return;
+    actions.confirm({
+      title: "Restore this version?",
+      description: `${entry.title} becomes its version of ${longTime(version.modified)}. The version it replaces is kept in the Entry's history.`,
+      confirmLabel: "Restore",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.restoreEntryVersion(entry.vault, entry.id, saved.index);
+          actions.showEntry();
+          toast("Version restored. The one it replaced is kept in the Entry's history.", { icon: History });
+        } catch (error) {
+          toast(errorMessage(error), { icon: "error" });
+        }
+      },
+    });
+  };
+
+  // Deleting a version is for good, once the Vault is saved: confirmed, Cancel first.
+  const older = olderVersions(versions, selected);
+  const deleteVersions = (which: "this" | "older") => {
+    const indexes = which === "this" ? (version.saved ? [version.saved.index] : []) : older;
+    if (indexes.length === 0) return;
+    const many = `${indexes.length} older version${indexes.length === 1 ? "" : "s"}`;
+    actions.confirm({
+      title: which === "this" ? "Delete this version?" : `Delete ${many}?`,
+      description:
+        (which === "this"
+          ? `The version of ${longTime(version.modified)} leaves ${entry.title}'s history.`
+          : `Every version of ${entry.title} older than this one leaves its history.`) +
+        " Once the Vault is saved, it can't be restored. The Entry stays as it is.",
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          // Deleting the version picked picks the one after it, older, else newer.
+          if (which === "this") {
+            const next = versions[selected + 1] ?? versions[selected - 1] ?? versions[0]!;
+            setPicked({ key: next.key, modified: next.modified });
+          }
+          await api.deleteEntryVersions(entry.vault, entry.id, indexes);
+          toast(which === "this" ? "Version deleted." : `${many[0]!.toUpperCase()}${many.slice(1)} deleted.`, { icon: Trash2 });
+        } catch (error) {
+          toast(errorMessage(error), { icon: "error" });
+        }
+      },
+    });
   };
 
   const hasSecrets = secretRefs(rows).length > 0;
   useAppCommand({ id: "olderVersion", title: "Select older version", section: "History", icon: ArrowDown, shortcut: ["ArrowDown"], enabled: selected < versions.length - 1, run: () => pick(selected + 1) }, keysActive);
   useAppCommand({ id: "newerVersion", title: "Select newer version", section: "History", icon: ArrowUp, shortcut: ["ArrowUp"], enabled: selected > 0, run: () => pick(selected - 1) }, keysActive);
-  useAppCommand({ id: "restoreVersion", title: "Restore this version", section: "History", icon: RotateCcw, enabled: version.saved !== null, run: () => void restore() }, keysActive);
+  useAppCommand({ id: "restoreVersion", title: "Restore this version", section: "History", icon: RotateCcw, enabled: version.saved !== null, run: restore }, keysActive);
+  useAppCommand({ id: "deleteVersion", title: "Delete this version", section: "History", icon: Trash2, enabled: version.saved !== null, run: () => deleteVersions("this") }, keysActive);
+  useAppCommand({ id: "deleteOlderVersions", title: "Delete older versions", section: "History", icon: Trash2, enabled: older.length > 0, run: () => deleteVersions("older") }, keysActive);
   useAppCommand(
     { id: "compareVersion", title: against === "previous" ? "Compare with current version" : "Compare with previous version", section: "History", icon: GitCompare, run: () => setAgainst(against === "previous" ? "current" : "previous") },
     keysActive,
@@ -211,6 +256,7 @@ function Versions({ entry, history }: { entry: EntryDetail; history: EntryVersio
     );
   }
 
+  const shown = rows.filter((row) => !onlyChanges || row.change);
   const changed = changedCount(rows);
   const fields = `${changed} field${changed === 1 ? "" : "s"}`;
   const note =
@@ -270,10 +316,29 @@ function Versions({ entry, history }: { entry: EntryDetail; history: EntryVersio
           </div>
           <span className="spacer" />
           {version.saved && (
-            <Button variant="primary" size="sm" onClick={() => void restore()}>
+            <Button variant="primary" size="sm" onClick={restore}>
               <RotateCcw />
               Restore this version
             </Button>
+          )}
+          {(version.saved || older.length > 0) && (
+            <Menu>
+              <MenuTrigger asChild>
+                <IconButton size="sm" label="More for this version">
+                  <Ellipsis />
+                </IconButton>
+              </MenuTrigger>
+              <MenuContent align="end">
+                {version.saved && (
+                  <MenuItem icon={<Trash2 />} danger onSelect={() => deleteVersions("this")}>
+                    Delete this version…
+                  </MenuItem>
+                )}
+                <MenuItem icon={<Trash2 />} danger disabled={older.length === 0} onSelect={() => deleteVersions("older")}>
+                  Delete older versions…
+                </MenuItem>
+              </MenuContent>
+            </Menu>
           )}
         </div>
         <div className="eh-bar">
@@ -300,21 +365,81 @@ function Versions({ entry, history }: { entry: EntryDetail; history: EntryVersio
         </div>
         <div className="eh-body">
           <div className="eh-table">
-            {rows
-              .filter((row) => !onlyChanges || row.change)
-              .map((row) => (
-                <div key={row.key} className={cn("eh-row", row.change && "is-changed")}>
-                  <span className="k" title={row.label}>
-                    {row.label}
-                  </span>
-                  <span className="v">
-                    <RowValue row={row} secrets={revealed ? secrets : null} />
-                  </span>
-                </div>
-              ))}
+            {shown.map((row) => (
+              <div key={row.key} className={cn("eh-row", row.change && "is-changed")}>
+                <span className="k" title={row.label}>
+                  {row.label}
+                </span>
+                <span className="v">
+                  <RowValue row={row} secrets={revealed ? secrets : null} />
+                </span>
+                <CopyRow entry={entry} version={version} row={row} />
+              </div>
+            ))}
+            {shown.length === 0 && (
+              <div className="eh-none">
+                {against === "previous" ? "No field changed in this version." : "This version is the same as the current one."} Turn off Only
+                changes to see every field.
+              </div>
+            )}
           </div>
+          {version.saved && version.attachments.length > 0 && <OldAttachments entry={entry} version={version} saved={version.saved} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Copies the row's value in the version shown, as the Entry detail copies its fields: secrets are
+ * kept out of clipboard history and cleared after the wait, and never shown. */
+function CopyRow({ entry, version, row }: { entry: EntryDetail; version: Version; row: Row }) {
+  const source = copySource(version, row);
+  if (!source) return <span />;
+  const copy = () =>
+    "current" in source
+      ? copyField(entry.vault, entry.id, source.current, row.label)
+      : "shown" in source
+        ? copyValue(source.shown, row.label, false)
+        : copied(api.copyVersionField(entry.vault, entry.id, source.version, source.saved), row.label);
+  return (
+    <IconButton size="sm" className="eh-copy" label={`Copy ${row.label}`} onClick={() => void copy()}>
+      <Copy />
+    </IconButton>
+  );
+}
+
+/** An earlier version's attachments, to preview or save as they were then. */
+function OldAttachments({ entry, version, saved }: { entry: EntryDetail; version: Version; saved: EntryVersion }) {
+  const { actions } = useShell();
+  const save = async (index: number) => {
+    try {
+      const path = await api.saveVersionAttachment(entry.vault, entry.id, saved.index, index);
+      if (path) toast(`Saved to ${path}`);
+    } catch (error) {
+      toast(errorMessage(error), { icon: "error" });
+    }
+  };
+  return (
+    <div className="eh-files">
+      <div className="eh-files-head">Attachments of this version</div>
+      {version.attachments.map((name, index) => (
+        <div key={`${index}:${name}`} className="vb-file">
+          <span className="vb-file-ico">
+            <FileText />
+          </span>
+          <span className="name min-w-0 flex-1 truncate">{name}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => actions.openOverlay({ kind: "attachment", vault: entry.vault, entry: entry.id, index, name, version: saved.index })}
+          >
+            Preview
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => void save(index)}>
+            Save…
+          </Button>
+        </div>
+      ))}
     </div>
   );
 }

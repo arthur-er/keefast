@@ -53,6 +53,8 @@ export interface AttachmentOverlay {
   entry: string;
   index: number;
   name: string;
+  /** For an attachment of an earlier version of the Entry: that version's index in its history. */
+  version?: number;
 }
 
 /** Confirms A's delete dialog, for an Entry or Group that deleting would delete for good
