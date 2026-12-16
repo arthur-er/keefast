@@ -8,7 +8,7 @@
 // Card and fill the one the user picks (ADR 0010), whose values likewise stay here until filled.
 // A site with several Entries may have a Main Entry, remembered here by UUID alone, which the
 // icons and the shortcut fill without asking; never a Card. For the context menu, keefast
-// copies an Entry's field to the clipboard itself, so the value never comes here.
+// copies an Entry's field to the clipboard itself, so copying brings no value here.
 import nacl from "tweetnacl";
 import type { SubmittedLogin } from "./capture";
 import { encodeBase64 } from "./crypto";

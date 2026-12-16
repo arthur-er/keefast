@@ -1,7 +1,9 @@
 //! `keefast-copy-field`, keefast's own protocol extension (ADR 0003, ADR 0007): the Companion
 //! extension's context menu asking keefast to copy an Entry's username, password or TOTP code
-//! to the system clipboard. keefast copies it itself, so the value never goes to the extension
-//! or the page, and it is cleared after the configured wait like any copy in keefast (ADR 0004).
+//! to the system clipboard. keefast copies it itself, so the copy sends the value to neither the
+//! extension nor the page, and it is cleared after the configured wait like any copy in keefast
+//! (ADR 0004). `get-logins` gives the extension the same Entries' passwords to fill them: this
+//! keeps the clipboard keefast's, it doesn't keep a secret from the extension.
 //!
 //! The request names the site, as `get-logins` does, and keefast copies only from an Entry that
 //! site may have: one offered to it and allowed, by a remembered Access decision or the Vault's
