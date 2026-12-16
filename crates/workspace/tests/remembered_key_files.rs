@@ -106,8 +106,11 @@ fn only_where_the_key_file_is_reaches_the_config_file_never_what_it_holds() {
     store.save(&config).unwrap();
 
     let text = std::fs::read_to_string(store.path()).unwrap();
-    assert!(
-        text.contains(&format!("key_file = \"{}\"", keyed().display())),
+    // Read as TOML, not matched as text: a Windows path is written between other quotes.
+    let file = toml::from_str::<toml::Value>(&text).unwrap();
+    assert_eq!(
+        file["recent_vaults"][0]["key_file"].as_str(),
+        keyed().to_str(),
         "{text}"
     );
     let contents = std::fs::read_to_string(keyed()).unwrap();
