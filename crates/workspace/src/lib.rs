@@ -21,6 +21,7 @@ mod quitting;
 mod secret_store;
 mod storage;
 mod unlock_secrets;
+mod window_geometry;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -75,6 +76,7 @@ pub use storage::{
     LocalStorage, Revision, StorageError, StorageProvider, StoredFile, VaultLocation, Watch,
 };
 pub use unlock_secrets::{NewKeyError, UnlockSecrets, write_new_key_file};
+pub use window_geometry::{MonitorArea, WindowGeometry, WindowPlacement, place_window};
 
 /// A Vault the Workspace has open, unlocked or locked. Vaults are numbered in the order they
 /// were opened, and keep their number while locked.
@@ -1032,6 +1034,19 @@ impl Workspace {
             .recent_vaults
             .retain(|recent| recent != location);
         self.save_config();
+    }
+
+    /// Where the window was and how big, as the user last left it.
+    pub fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.config.window
+    }
+
+    /// Remembers where the window is and how big, in the app config, if it moved.
+    pub fn set_window_geometry(&mut self, geometry: WindowGeometry) {
+        if self.config.window != Some(geometry) {
+            self.config.window = Some(geometry);
+            self.save_config();
+        }
     }
 
     fn remember_recent(&mut self, location: &VaultLocation) {

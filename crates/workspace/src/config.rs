@@ -14,6 +14,7 @@ use keefast_core::{CharacterRecipe, PassphraseRecipe};
 use crate::atomic_file;
 use crate::generator::{GeneratorMode, GeneratorSettings};
 use crate::storage::VaultLocation;
+use crate::window_geometry::WindowGeometry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -48,6 +49,9 @@ pub struct AppConfig {
     /// Whether keefast checks for updates on its own: `None` until the user is asked, as keefast
     /// makes no network requests they haven't agreed to (ADR 0014).
     pub check_for_updates: Option<bool>,
+    /// Where the window was and how big, as the user last left it; `None` until then, when it
+    /// opens at its default size in the middle of the screen.
+    pub window: Option<WindowGeometry>,
 }
 
 /// How wide the Vault browser's sidebar and Entry list are, in logical pixels, as the user
@@ -125,6 +129,7 @@ impl Default for AppConfig {
             shortcuts: BTreeMap::new(),
             close_to_tray: false,
             check_for_updates: None,
+            window: None,
         }
     }
 }
@@ -222,6 +227,10 @@ struct ConfigFile {
     /// Left out until the user is asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     check_for_updates: Option<bool>,
+    /// `[window]`, left out until the window has been placed by the user. Read leniently: a
+    /// table this version doesn't understand opens the window at its default place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<toml::Value>,
 }
 
 impl Default for ConfigFile {
@@ -240,9 +249,31 @@ enum StoredLocation {
     Dropbox { path: String },
 }
 
+/// The window's place: `[window]` with `x`, `y`, `width`, `height` and `maximized`.
+#[derive(Serialize, Deserialize)]
+struct WindowFile {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
 impl From<ConfigFile> for AppConfig {
     fn from(file: ConfigFile) -> Self {
         Self {
+            window: file
+                .window
+                .and_then(|window| window.try_into::<WindowFile>().ok())
+                .filter(|window| window.width > 0 && window.height > 0)
+                .map(|window| WindowGeometry {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                }),
             recent_vaults: file
                 .recent_vaults
                 .into_iter()
@@ -296,6 +327,16 @@ impl From<&AppConfig> for ConfigFile {
             shortcuts: config.shortcuts.clone(),
             close_to_tray: config.close_to_tray,
             check_for_updates: config.check_for_updates,
+            window: config.window.and_then(|window| {
+                toml::Value::try_from(WindowFile {
+                    x: window.x,
+                    y: window.y,
+                    width: window.width,
+                    height: window.height,
+                    maximized: window.maximized,
+                })
+                .ok()
+            }),
         }
     }
 }

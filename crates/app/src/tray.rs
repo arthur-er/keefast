@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager, Window, WindowEvent};
 
 use crate::app::{self, MAIN_WINDOW};
 use crate::core::AppCore;
+use crate::window_state;
 
 /// The id of keefast's one Tray icon.
 const TRAY_ID: &str = "keefast";
@@ -117,6 +118,14 @@ fn build(app: &AppHandle) -> tauri::Result<TrayIcon> {
     tray.build(app)
 }
 
+/// Hides the window to the Tray, keeping where it was. Hiding is not locking (ADR 0013).
+fn hide_to_tray(app: &AppHandle) {
+    window_state::save(app);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+}
+
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         SHOW => app::show_main_window(app),
@@ -157,7 +166,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         CloseAction::Hide => {
             api.prevent_close();
-            let _ = window.hide();
+            hide_to_tray(window.app_handle());
         }
         CloseAction::Minimize => {
             api.prevent_close();

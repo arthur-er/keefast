@@ -11,7 +11,7 @@ use keefast_workspace::{
     Dropbox, DropboxConfig, FileConfigStore, FileVaultCache, HttpFavicons, LocalStorage,
     NativeMessagingHosts, OsSecretStore, Workspace,
 };
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::agent_hosts::{self, AgentHosts};
@@ -25,6 +25,7 @@ use crate::events::{
 };
 use crate::in_app_agents;
 use crate::updates::UpdateState;
+use crate::window_state::{self, WindowTracker};
 use crate::{background, browser, icon_protocol, tray, updates};
 
 /// The label of keefast's one window, as `tauri.conf.json` names it.
@@ -202,6 +203,8 @@ impl Notifier for TauriNotifier {
     }
 
     fn quit(&self) {
+        // Quitting has nothing left to wait for: the window's place is kept on the way out.
+        window_state::save(&self.0);
         self.0.exit(0);
     }
 }
@@ -213,6 +216,12 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+/// The window's events: closing it (`tray`), and following its place (`window_state`).
+fn on_window_event(window: &Window, event: &WindowEvent) {
+    tray::on_window_event(window, event);
+    window_state::on_window_event(window, event);
 }
 
 /// keefast was launched again: the running keefast gets that launch's command line (`argv`, run
@@ -308,6 +317,10 @@ fn show_window(app: &AppHandle, hidden: bool, close_to_tray: bool) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
     };
+    // Where the user left it, before it shows.
+    if let Some(core) = app.try_state::<Arc<AppCore>>() {
+        window_state::restore(&window, &core);
+    }
     if !hidden {
         let _ = window.show();
         return;
@@ -341,8 +354,9 @@ pub fn run(args: Args) {
     let app = app.plugin(autostart::plugin());
     let app = app
         .manage(Connecting::default())
+        .manage(WindowTracker::default())
         .invoke_handler(builder.invoke_handler())
-        .on_window_event(tray::on_window_event)
+        .on_window_event(on_window_event)
         .register_uri_scheme_protocol(icon_protocol::SCHEME, |ctx, request| {
             match ctx.app_handle().try_state::<Arc<AppCore>>() {
                 Some(core) => icon_protocol::respond(&core, request.uri().path()),
@@ -392,10 +406,12 @@ pub fn run(args: Args) {
             api.prevent_exit();
             core.request_quit();
         }
-        // Nothing keefast copied outlives it.
+        // Nothing keefast copied outlives it, and the window's place is kept, also on a
+        // restart into an Update.
         if let RunEvent::Exit = event
             && let Some(core) = app.try_state::<Arc<AppCore>>()
         {
+            window_state::save(app);
             core.stop_clipboard_timer();
             core.clear_clipboard_now();
         }
