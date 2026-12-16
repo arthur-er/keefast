@@ -1,5 +1,5 @@
-// The toolbar over the Entry list and detail: where the user is, the save status (a popover
-// with each open Vault), and the command palette's button. Under it, the last Merge notice.
+// The toolbar over the Entry list and detail: where the user is, the countdown to the clipboard
+// clearing, the save status (a popover with each open Vault), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
 import { Command, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
@@ -11,6 +11,7 @@ import { Button, colorVar, Popover, PopoverContent, PopoverTrigger, toast } from
 import { cn } from "@/lib/utils";
 import { SyncDetail } from "@/screens/dropbox/SyncDetail";
 
+import { ClipboardIndicator } from "./ClipboardIndicator";
 import { scopeVault } from "./hooks";
 import { COLOR_NAMES, dotClass, groupPath } from "./Sidebar";
 import { smartListName } from "./smartLists";
@@ -24,6 +25,7 @@ export function Toolbar() {
     <div className="toolbar">
       <Crumbs />
       <span className="spacer" />
+      <ClipboardIndicator />
       <StatusButton />
       <span className="vdivider mx-1 h-4 self-center" />
       <Button variant="ghost" size="sm" onClick={actions.togglePalette} aria-label="Commands" shortcut="Ctrl K">
