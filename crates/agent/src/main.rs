@@ -450,6 +450,7 @@ mod operator {
     use std::io::{self, BufRead, IsTerminal, Write};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use keefast_agent::admin::{
         self, AdminGroup, AdminReply, AdminRequest, AdminSocket, PairingCreate, PairingSummary,
@@ -660,8 +661,38 @@ mod operator {
             socket_path.display(),
             endpoint.url(),
         );
-        runtime.block_on(std::future::pending::<()>());
+        // What is counted is written when the hour is up, whatever happens on the host.
+        let ticking = Arc::clone(&host);
+        runtime.spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                every.tick().await;
+                let host = Arc::clone(&ticking);
+                let _ = tokio::task::spawn_blocking(move || host.write_due_counts()).await;
+            }
+        });
+        runtime.block_on(stopped());
+        // Not lost with the process.
+        host.write_counts();
+        eprintln!("keefast-agent: stopped");
+        runtime.shutdown_background();
         Ok(())
+    }
+
+    /// Until the host is told to stop: Ctrl-C, or SIGTERM as a service manager sends.
+    async fn stopped() {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = terminate.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
     }
 
     fn pairing(args: &[String]) -> Result<(), String> {

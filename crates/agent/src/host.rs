@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use keefast_core::OpenError;
 use keefast_workspace::{
@@ -148,11 +148,12 @@ pub enum PairingConfirmError {
 /// left unanswered: a stranger can make those, so they are counted rather than logged each.
 pub const UNANSWERED_SUMMARY_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// The pairing requests refused at once or left unanswered since the last summary record.
+/// The pairing requests refused at once or left unanswered since the last summary record, and
+/// when that was, in the Workspace's time (Unix seconds).
 #[derive(Default)]
 struct Unanswered {
     count: u64,
-    written: Option<Instant>,
+    written: Option<i64>,
 }
 
 /// Where an unattended unlock finds the Master key at startup. Anyone who can read these can
@@ -327,6 +328,7 @@ impl HeadlessHost {
     /// Locks the Vault, saving its unsaved changes first. Agents are shut out at once; if the
     /// save fails, the Vault stays [`HostState::Locking`] until a later save succeeds.
     pub fn lock(&self) -> Result<(), String> {
+        self.write_counts();
         let saves = {
             let mut inner = self.lock_inner();
             let Some(id) = inner.vault else {
@@ -814,27 +816,53 @@ impl HeadlessHost {
         for request in &expired {
             self.approvers.withdraw(&request.id);
         }
-        if !expired.is_empty() {
+        if expired.is_empty() {
+            self.write_due_counts();
+        } else {
             self.count_unanswered(expired.len());
         }
     }
 
-    /// Counts `more` pairing requests refused at once or left unanswered, and writes how many
-    /// there were since the last such record, at most once per [`UNANSWERED_SUMMARY_EVERY`].
+    /// Writes how many pairing requests were refused at once or left unanswered since the last
+    /// such record, if there were any and that record is [`UNANSWERED_SUMMARY_EVERY`] old. Any
+    /// pairing request's activity does it; `serve` also does it every minute, so a count is
+    /// written when the hour is up whatever happens on the host.
+    pub fn write_due_counts(&self) {
+        self.write_unanswered(false);
+    }
+
+    /// Writes what is counted now, however soon after the last record: what locking does, and
+    /// `serve` as it stops, so a count isn't lost.
+    pub fn write_counts(&self) {
+        self.write_unanswered(true);
+    }
+
+    /// Counts `more` pairing requests refused at once or left unanswered, and writes the count
+    /// if it is due: the first at once, then at most once per [`UNANSWERED_SUMMARY_EVERY`].
     fn count_unanswered(&self, more: usize) {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .count += u64::try_from(more).unwrap_or(u64::MAX);
+        self.write_unanswered(false);
+    }
+
+    fn write_unanswered(&self, whenever: bool) {
+        let now = self.lock_inner().workspace.now().unix_seconds();
+        let every = i64::try_from(UNANSWERED_SUMMARY_EVERY.as_secs()).unwrap_or(i64::MAX);
         let count = {
             let mut unanswered = self
                 .unanswered
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            unanswered.count += u64::try_from(more).unwrap_or(u64::MAX);
-            let due = unanswered
-                .written
-                .is_none_or(|written| written.elapsed() >= UNANSWERED_SUMMARY_EVERY);
-            if !due {
+            let due = whenever
+                || unanswered
+                    .written
+                    .is_none_or(|written| now.saturating_sub(written) >= every);
+            if unanswered.count == 0 || !due {
                 return;
             }
-            unanswered.written = Some(Instant::now());
+            unanswered.written = Some(now);
             std::mem::take(&mut unanswered.count)
         };
         let mut record = self.request_record(AuditAction::PairingRequest, None);

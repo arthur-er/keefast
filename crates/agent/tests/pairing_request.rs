@@ -51,9 +51,14 @@ async fn start_host(
     file: &VaultFile,
     timeout: Duration,
     pairing_requests: bool,
+    clock: Option<&Arc<FakeClock>>,
 ) -> Arc<HeadlessHost> {
+    let workspace = match clock {
+        Some(clock) => Workspace::with_clock(Arc::new(LocalStorage), clock.clone()),
+        None => Workspace::new(Arc::new(LocalStorage)),
+    };
     let (host, _) = HeadlessHost::start(
-        Workspace::new(Arc::new(LocalStorage)),
+        workspace,
         keefast_agent::host::HostConfig {
             location: file.location(),
             unattended: None,
@@ -81,6 +86,15 @@ impl Served {
     }
 
     async fn start_with(timeout: Duration, pairing_requests: bool) -> Self {
+        Self::start_clocked(timeout, pairing_requests, None).await
+    }
+
+    /// With the host's Workspace on `clock`, when given.
+    async fn start_clocked(
+        timeout: Duration,
+        pairing_requests: bool,
+        clock: Option<&Arc<FakeClock>>,
+    ) -> Self {
         support::install_tls_provider();
         let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
         let (dev, root) = {
@@ -98,7 +112,7 @@ impl Served {
             workspace.save_vault(vault).unwrap();
             (dev, root)
         };
-        let host = start_host(&file, timeout, pairing_requests).await;
+        let host = start_host(&file, timeout, pairing_requests, clock).await;
         let listen = Listen::new("127.0.0.1:0", None, None).unwrap();
         let endpoint = McpEndpoint::start(Arc::clone(&host), &listen)
             .await
@@ -704,7 +718,7 @@ async fn a_host_restarted_between_approval_and_hand_over_has_no_pairing_for_the_
     approver.next().await;
     served.answer(&id, json!({ "approve": true })).await;
 
-    let restarted = start_host(&served.file, TIMEOUT, true).await;
+    let restarted = start_host(&served.file, TIMEOUT, true, None).await;
     let pairings = restarted.agent_settings().unwrap().pairings().len();
     let asked_after = Arc::clone(&restarted);
     let waited = tokio::task::spawn_blocking(move || {
@@ -796,7 +810,7 @@ async fn a_pairing_that_cant_be_saved_at_confirmation_is_taken_back_and_the_conf
             .unwrap()
     });
     assert!(saved.unwrap().1.is_ok());
-    let restarted = start_host(&served.file, TIMEOUT, true).await;
+    let restarted = start_host(&served.file, TIMEOUT, true, None).await;
     assert!(pairing_on(&restarted, "unsaved").is_none());
     assert!(pairing_on(&restarted, "later").is_some());
 }
@@ -1909,4 +1923,63 @@ fn a_confirmation_never_answered_leaves_the_config_written_and_says_the_pairing_
         .unwrap()
         .unwrap();
     assert_eq!(found.token.as_deref().map(String::as_str), Some(NEW_TOKEN));
+}
+
+/// How many pairing requests the audit log's summary records count, all told.
+fn counted_unanswered(served: &Served) -> u64 {
+    served
+        .records(AuditAction::PairingRequest)
+        .iter()
+        .filter_map(|record| {
+            let reason = record.reason.as_deref()?;
+            let (count, rest) = reason.split_once(' ')?;
+            rest.contains("refused or left unanswered")
+                .then(|| count.parse::<u64>().unwrap())
+        })
+        .sum()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_request_refused_or_unanswered_is_counted_in_the_records_written() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let served = Served::start_clocked(TIMEOUT, true, Some(&clock)).await;
+    let refuse = |times: usize| {
+        let url = served.url("/connect/requests");
+        async move {
+            for _ in 0..times {
+                let status = reqwest::Client::new()
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .body(json!({ "tool": "cursor", "challenge": challenge_of("v") }).to_string())
+                    .send()
+                    .await
+                    .unwrap()
+                    .status();
+                // No Approver is online.
+                assert_eq!(status, 503);
+            }
+        }
+    };
+
+    refuse(200).await;
+    // The first is written at once; the rest wait for the hour.
+    assert_eq!(counted_unanswered(&served), 1);
+    clock.advance(keefast_agent::host::UNANSWERED_SUMMARY_EVERY);
+    // What `serve` does every minute, with nothing else happening on the host.
+    served.host.write_due_counts();
+    assert_eq!(counted_unanswered(&served), 200);
+
+    refuse(5).await;
+    assert_eq!(counted_unanswered(&served), 200, "not an hour yet");
+    let locking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || locking.lock().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        counted_unanswered(&served),
+        205,
+        "locking writes what is counted"
+    );
+    assert_eq!(served.records(AuditAction::PairingRequest).len(), 3);
 }

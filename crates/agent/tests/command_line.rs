@@ -52,6 +52,11 @@ impl Drop for Serve {
 }
 
 fn serve(file: &VaultFile) -> Serve {
+    serve_with_flags(file, &[])
+}
+
+/// `keefast-agent serve` with `flags` besides those every test gives it.
+fn serve_with_flags(file: &VaultFile, flags: &[&str]) -> Serve {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("admin.sock");
     let child = Command::new(AGENT)
@@ -62,6 +67,7 @@ fn serve(file: &VaultFile) -> Serve {
         .arg(&socket)
         .arg("--state-dir")
         .arg(dir.path().join("state"))
+        .args(flags)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1164,4 +1170,63 @@ fn store_saves_a_piped_value_no_tool_call_returned_and_refuses_other_subgroups()
         secrecy::ExposeSecret::expose_secret(field("token").password()),
         "ghp_the-real-token-value"
     );
+}
+
+/// Asks the host Agents reach at `url` for a pairing, as `keefast-agent connect` does: the
+/// status it answers.
+fn ask_for_a_pairing(url: &str) -> u16 {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build(),
+    );
+    let challenge = keefast_agent::pairing_request::challenge_of("verifier");
+    agent
+        .post(url.replace("/mcp", "/connect/requests"))
+        .header("Content-Type", "application/json")
+        .send(format!(r#"{{"tool":"cursor","challenge":"{challenge}"}}"#))
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn serve_with_no_pairing_requests_takes_none() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let taking = serve(&file);
+    let not_taking = serve_with_flags(&file, &["--no-pairing-requests"]);
+    let url = |served: &Serve| served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Locked, a host that takes them refuses one for now; the other has no such address.
+    assert_eq!(ask_for_a_pairing(&url(&taking)), 503);
+    assert_eq!(ask_for_a_pairing(&url(&not_taking)), 404);
+}
+
+#[test]
+fn serve_writes_the_pairing_requests_it_counted_when_it_is_stopped() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let mut served = serve(&file);
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(ask_for_a_pairing(&url), 503);
+    }
+
+    let pid = i32::try_from(served.child.id()).unwrap();
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let status = served.child.wait().unwrap();
+
+    assert!(status.success(), "{status:?}");
+    let log = std::fs::read_to_string(served._dir.path().join("state/audit.log")).unwrap();
+    let counted: u64 = log
+        .lines()
+        .filter_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let reason = record["reason"].as_str()?;
+            let (count, rest) = reason.split_once(' ')?;
+            rest.contains("refused or left unanswered")
+                .then(|| count.parse::<u64>().unwrap())
+        })
+        .sum();
+    assert_eq!(counted, 3, "{log}");
 }
