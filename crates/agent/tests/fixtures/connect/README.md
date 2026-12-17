@@ -13,5 +13,6 @@ keep. Read 2026-12-16:
 | `vscode.mcp-config.json` | VS Code, `~/.copilot/mcp-config.json` | github.com/microsoft/vscode-docs, docs/agents/reference/mcp-configuration.md (portable format). Comments and trailing commas are there to check they are kept: VS Code's own JSON files take them; whether Copilot's reader of this file does isn't documented. |
 | `gemini-cli.settings.json` | Gemini CLI, `~/.gemini/settings.json` | github.com/google-gemini/gemini-cli, docs/reference/configuration.md and docs/tools/mcp-server.md |
 | `claude-desktop.claude_desktop_config.json` | Claude Desktop | modelcontextprotocol.io, "Build an MCP server" |
+| `codex.crlf.config.toml`, `vscode.crlf.mcp-config.json` | Codex, VS Code | `codex.config.toml` and `vscode.mcp-config.json` with Windows line endings (CRLF), as an editor on Windows saves them, to check Connect keeps them. |
 
 JSON has no comments, so this file is where the JSON fixtures say where they come from.

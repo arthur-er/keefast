@@ -9,8 +9,12 @@
 //!   over it, so a tool reading meanwhile sees the old file or the new one, never half of one.
 //!   Just before the rename the file is read again: if a tool changed it since Connect read it,
 //!   nothing is written and Connect says so, rather than undoing the tool's change.
-//! - **Only the user reads it**, on unix: a file Connect creates is `0600`, one it adds a token
-//!   to loses any group or other bits, and directories it creates are `0700`.
+//! - **Only the user reads what Connect creates**, on unix: a new file is `0600`, and new
+//!   directories are `0700`. A file that was there keeps its mode, even a read-only one: the
+//!   user chose it.
+//! - **Its line endings and BOM stay.** A file whose every line ends in CRLF, as an editor on
+//!   Windows saves one, is edited as if it ended in LF and written back with CRLF; a byte order
+//!   mark at its start is kept. Callers see [`ConfigFile::text`] without either.
 //! - **A backup first.** Before a file is changed, what it held is copied to keefast's own
 //!   data directory, `keefast/connect-backups/<tool>/<file name>.<UTC time>`, `0600`, where no
 //!   tool looks for config; the newest [`KEPT_BACKUPS`] of each file are kept.
@@ -31,15 +35,60 @@ pub(super) struct ConfigFile {
     /// The path the tool reads.
     pub named: PathBuf,
     /// Where that path leads, through any links inside the boundary.
-    real: PathBuf,
-    /// Its text, or `None` when there is no such file yet.
+    pub real: PathBuf,
+    /// Its text, without a byte order mark, with LF line endings if they were all CRLF; `None`
+    /// when there is no such file yet.
     pub text: Option<String>,
+    /// Its text as it is on disk.
+    raw: Option<String>,
+    style: Style,
+}
+
+/// How a file's text is laid out beyond what it says, kept when it is rewritten.
+#[derive(Debug, Clone, Copy, Default)]
+struct Style {
+    /// It starts with a byte order mark.
+    bom: bool,
+    /// Every line ends in CRLF.
+    crlf: bool,
+}
+
+impl Style {
+    /// `raw`'s style, and its text without it.
+    fn of(raw: &str) -> (Self, String) {
+        let (bom, body) = match raw.strip_prefix('\u{feff}') {
+            Some(body) => (true, body),
+            None => (false, raw),
+        };
+        let lines = body.matches('\n').count();
+        let crlf = lines > 0 && body.matches("\r\n").count() == lines;
+        let body = if crlf {
+            body.replace("\r\n", "\n")
+        } else {
+            body.to_owned()
+        };
+        (Self { bom, crlf }, body)
+    }
+
+    /// `text` in this style.
+    fn apply(self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + text.len() / 16 + 3);
+        if self.bom {
+            out.push('\u{feff}');
+        }
+        if self.crlf {
+            out.push_str(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        } else {
+            out.push_str(text);
+        }
+        out
+    }
 }
 
 /// Reads the config file at `path`, which must lead to somewhere inside `boundary`.
 pub(super) fn open(path: &Path, boundary: &Path) -> Result<ConfigFile, ConnectError> {
     let real = resolve(path, boundary)?;
-    let text = match fs::read(&real) {
+    let raw = match fs::read(&real) {
         Ok(bytes) => Some(
             String::from_utf8(bytes).map_err(|_| ConnectError::Unparseable {
                 path: path.to_owned(),
@@ -49,10 +98,19 @@ pub(super) fn open(path: &Path, boundary: &Path) -> Result<ConfigFile, ConnectEr
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(io_error(path, error)),
     };
+    let (style, text) = match &raw {
+        Some(raw) => {
+            let (style, text) = Style::of(raw);
+            (style, Some(text))
+        }
+        None => (Style::default(), None),
+    };
     Ok(ConfigFile {
         named: path.to_owned(),
         real,
         text,
+        raw,
+        style,
     })
 }
 
@@ -175,26 +233,26 @@ fn stamp_order(path: &Path) -> (String, u32) {
     }
 }
 
-/// Writes `text` to `file`, after backing up what it held. `private` makes the file readable
-/// by the user only, on unix, as one holding a token must be; otherwise an existing file keeps
-/// its mode. Returns the backup, if the file was there.
+/// Writes `text` to `file`, in the file's own line endings and with its byte order mark, after
+/// backing up what it held. A new file is readable by the user only, on unix; one that was there
+/// keeps its mode. Returns the backup, if the file was there.
 pub(super) fn write(
     file: &ConfigFile,
     text: &str,
     backups: &Backups,
-    private: bool,
 ) -> Result<Option<PathBuf>, ConnectError> {
+    let text = file.style.apply(text);
     let dir = file
         .real
         .parent()
         .expect("a config file is in a directory")
         .to_path_buf();
     create_private_dirs(&dir)?;
-    let backup = match &file.text {
+    let backup = match &file.raw {
         Some(old) => Some(backups.keep(file, old)?),
         None => None,
     };
-    let mode = mode_for(&file.real, private);
+    let mode = mode_for(&file.real);
     let mut staged_name = file.real.file_name().unwrap_or_default().to_os_string();
     staged_name.push(format!(".keefast-{}.tmp", random_suffix()));
     let staged = dir.join(staged_name);
@@ -220,7 +278,7 @@ pub(super) fn write(
             return Err(io_error(&file.named, error));
         }
     };
-    if now.as_deref() != file.text.as_deref().map(str::as_bytes) {
+    if now.as_deref() != file.raw.as_deref().map(str::as_bytes) {
         let _ = fs::remove_file(&staged);
         return Err(ConnectError::ChangedMeanwhile {
             path: file.named.clone(),
@@ -264,22 +322,18 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-/// The mode the rewritten file gets: a new one `0600`; an existing one its own, without group
-/// and other bits if `private`.
+/// The mode the rewritten file gets: a new one `0600`; an existing one its own.
 #[cfg(unix)]
-fn mode_for(path: &Path, private: bool) -> u32 {
+fn mode_for(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     match fs::metadata(path) {
-        Ok(metadata) => {
-            let mode = metadata.permissions().mode() & 0o7777;
-            if private { mode & 0o700 } else { mode }
-        }
+        Ok(metadata) => metadata.permissions().mode() & 0o7777,
         Err(_) => 0o600,
     }
 }
 
 #[cfg(not(unix))]
-fn mode_for(_: &Path, _: bool) -> u32 {
+fn mode_for(_: &Path) -> u32 {
     0
 }
 

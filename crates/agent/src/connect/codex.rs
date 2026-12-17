@@ -98,18 +98,81 @@ pub(super) fn set_server(
             }
         }
         None => {
+            let mut comments = None;
             if let Some(servers) = root
                 .get_mut("mcp_servers")
                 .and_then(Item::as_table_like_mut)
             {
+                if let Some(Item::Table(old)) = servers.get(name) {
+                    comments = old
+                        .decor()
+                        .prefix()
+                        .and_then(|prefix| prefix.as_str())
+                        .filter(|prefix| prefix.contains('#'))
+                        .map(|prefix| (old.position(), prefix.to_owned()));
+                }
                 servers.remove(name);
                 if servers.is_empty() {
                     root.remove("mcp_servers");
                 }
             }
+            // The comments above a removed table may be about the file, or what follows: they
+            // go above the next table, or at the end.
+            if let Some((position, comments)) = comments {
+                keep_comments(document, position, &comments);
+            }
         }
     }
     Ok(())
+}
+
+/// Puts `comments` above the first table after `position`, or at the end of the document.
+fn keep_comments(document: &mut DocumentMut, position: Option<isize>, comments: &str) {
+    fn next_after(
+        table: &Table,
+        position: isize,
+        at: &mut Vec<String>,
+        best: &mut Option<(isize, Vec<String>)>,
+    ) {
+        for (key, item) in table.iter() {
+            let Item::Table(child) = item else { continue };
+            at.push(key.to_owned());
+            if let Some(child_position) = child.position()
+                && child_position > position
+                && !child.is_implicit()
+                && best
+                    .as_ref()
+                    .is_none_or(|(found, _)| child_position < *found)
+            {
+                *best = Some((child_position, at.clone()));
+            }
+            next_after(child, position, at, best);
+            at.pop();
+        }
+    }
+    let mut best = None;
+    if let Some(position) = position {
+        next_after(document.as_table(), position, &mut Vec::new(), &mut best);
+    }
+    let Some((_, path)) = best else {
+        let trailing = document.trailing().as_str().unwrap_or_default().to_owned();
+        document.set_trailing(format!("{trailing}{comments}"));
+        return;
+    };
+    let mut table = document.as_table_mut();
+    for key in &path {
+        table = table
+            .get_mut(key)
+            .and_then(Item::as_table_mut)
+            .expect("found walking the same tables");
+    }
+    let prefix = table
+        .decor()
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    table.decor_mut().set_prefix(format!("{comments}{prefix}"));
 }
 
 /// Sets each of `variables` in `shell_environment_policy.set`, or removes it when `None`.

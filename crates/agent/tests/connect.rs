@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use keefast_agent::connect::{
-    self, ConnectError, Home, KEPT_BACKUPS, Removal, Shell, Target, Tool,
+    self, ConnectError, Home, KEPT_BACKUPS, Removal, Replaced, Shell, Target, Tool,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +23,13 @@ struct TempHome {
 fn temp_home() -> TempHome {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at(dir.path());
+    // The command a config names is there: Connect never names one that isn't.
+    fs::create_dir_all(dir.path().join("bin")).unwrap();
+    fs::write(
+        dir.path().join("bin").join("keefast-agent"),
+        "keefast-agent",
+    )
+    .unwrap();
     TempHome { dir, home }
 }
 
@@ -74,12 +81,13 @@ fn remote() -> Target {
 /// The tool's config as it reads it, as JSON.
 fn read(tool: Tool, path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     match tool {
         Tool::Codex => {
-            let value: toml_value::Value = toml_value::from_str(&text).unwrap();
+            let value: toml_value::Value = toml_value::from_str(text).unwrap();
             serde_json::to_value(value).unwrap()
         }
-        _ => jsonc_parser::parse_to_serde_value::<Value>(&text, &Default::default()).unwrap(),
+        _ => jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default()).unwrap(),
     }
 }
 
@@ -234,7 +242,7 @@ fn each_tool_gets_keefast_through_the_in_app_host_beside_its_own_servers_and_set
             original,
             "{tool:?}"
         );
-        assert!(connected.replaced.is_none(), "{tool:?}");
+        assert!(matches!(connected.replaced, Replaced::Nothing), "{tool:?}");
         let found = connect::found(&home.home, tool).unwrap().unwrap();
         assert_eq!(
             found.token.as_deref().map(String::as_str),
@@ -427,9 +435,9 @@ fn connecting_again_replaces_the_keefast_server_where_it_stands_and_says_whose_t
 
         let again = connect::connect(&home.home, tool, &local(&home), TOKEN).unwrap();
 
-        assert_eq!(
-            again.replaced.as_deref().map(String::as_str),
-            Some(OTHER_TOKEN)
+        assert!(
+            matches!(&again.replaced, Replaced::Token(token) if token.as_str() == OTHER_TOKEN),
+            "{tool:?}"
         );
         let second = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -638,8 +646,11 @@ fn a_shell_settings_file_that_cant_be_read_doesnt_undo_the_server() {
 fn an_in_app_host_on_another_endpoint_is_named_to_the_command() {
     let home = temp_home();
     let endpoint = home.dir.path().join("run").join("agent.sock");
+    let Target::InAppHost { command, .. } = local(&home) else {
+        unreachable!()
+    };
     let target = Target::InAppHost {
-        command: PathBuf::from("keefast-agent"),
+        command,
         endpoint: Some(endpoint.clone()),
     };
 
@@ -764,6 +775,189 @@ fn the_snippet_for_another_tool_holds_the_command_and_token_to_add_by_hand() {
     assert!(codex.starts_with("[mcp_servers.keefast]"), "{codex}");
 }
 
+#[test]
+fn a_config_with_windows_line_endings_and_a_bom_keeps_both_through_connect_and_disconnect() {
+    for (tool, name) in [
+        (Tool::Codex, "codex.crlf.config.toml"),
+        (Tool::VsCode, "vscode.crlf.mcp-config.json"),
+    ] {
+        for bom in ["", "\u{feff}"] {
+            let home = temp_home();
+            let original = format!("{bom}{}", fixture(name));
+            assert!(original.contains("\r\n"), "{name} has CRLF line endings");
+            let path = install(&home.home, tool, &original);
+
+            connect::connect(&home.home, tool, &local(&home), TOKEN).unwrap();
+
+            let connected = fs::read_to_string(&path).unwrap();
+            assert!(connected.starts_with(bom), "{name} {bom:?}: {connected:?}");
+            assert_eq!(connected.matches('\u{feff}').count(), bom.len().min(1));
+            assert!(
+                !connected.replace("\r\n", "").contains('\n'),
+                "{name}: every line still ends in CRLF: {connected:?}"
+            );
+            assert!(keefast_server(tool, &path).is_some(), "{name}");
+
+            let disconnected = connect::disconnect(&home.home, tool, &ours(TOKEN));
+
+            assert!(
+                matches!(disconnected.config, Removal::Removed { .. }),
+                "{name}: {disconnected:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                original,
+                "{name} {bom:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_json_config_with_a_bom_is_read_as_its_tool_reads_it() {
+    let home = temp_home();
+    let original = format!("\u{feff}{}", config_fixture(Tool::Cursor));
+    let path = install(&home.home, Tool::Cursor, &original);
+
+    connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN).unwrap();
+
+    let connected = fs::read_to_string(&path).unwrap();
+    assert!(connected.starts_with('\u{feff}'));
+    assert!(keefast_server(Tool::Cursor, &path).is_some());
+}
+
+#[test]
+fn a_config_naming_keefast_or_its_servers_twice_is_never_written() {
+    let twice = [
+        r#"{"mcpServers": {"keefast": {"command": "a"}, "keefast": {"command": "b"}}}"#,
+        r#"{"mcpServers": {"docs": {"command": "a"}}, "mcpServers": {"more": {"command": "b"}}}"#,
+    ];
+    for text in twice {
+        let home = temp_home();
+        let path = install(&home.home, Tool::Cursor, text);
+
+        let refused = connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN);
+
+        assert!(
+            matches!(
+                refused,
+                Err(ConnectError::NotEditable { .. } | ConnectError::Unparseable { .. })
+            ),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(backups_of(&home, Tool::Cursor).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn disconnect_never_says_it_took_out_a_keefast_server_still_there() {
+    let server = format!(r#"{{"command": "a", "env": {{"KEEFAST_AGENT_TOKEN": "{TOKEN}"}}}}"#);
+    let docs = r#"{"command": "echo"}"#;
+    let texts = [
+        format!(
+            r#"{{"mcpServers": {{"keefast": {server}, "docs": {docs}, "keefast": {server}}}}}"#
+        ),
+        format!(r#"{{"mcpServers": {{"keefast": {server}, "keefast": {server}}}}}"#),
+    ];
+    for text in texts {
+        let home = temp_home();
+        let path = install(&home.home, Tool::Cursor, &text);
+
+        let disconnected = connect::disconnect(&home.home, Tool::Cursor, &ours(TOKEN));
+
+        let left = fs::read_to_string(&path).unwrap();
+        match disconnected.config {
+            // Taken out only if no server holding the token is left.
+            Removal::Removed { .. } => assert!(!left.contains(TOKEN), "{left}"),
+            other => {
+                assert!(
+                    matches!(other, Removal::Failed(ConnectError::NotEditable { .. })),
+                    "{other:?}"
+                );
+                assert_eq!(left, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_command_that_isnt_there_is_never_written_into_a_config() {
+    let home = temp_home();
+    let target = Target::InAppHost {
+        command: home.dir.path().join("nowhere").join("keefast-agent"),
+        endpoint: None,
+    };
+
+    let refused = connect::connect(&home.home, Tool::Cursor, &target, TOKEN);
+
+    assert!(
+        matches!(refused, Err(ConnectError::NoCommand { .. })),
+        "{refused:?}"
+    );
+    assert!(!Tool::Cursor.config_path(&home.home).exists());
+}
+
+#[test]
+fn neither_what_connect_found_nor_what_it_did_prints_a_token() {
+    let home = temp_home();
+    connect::connect(&home.home, Tool::ClaudeCode, &local(&home), OTHER_TOKEN).unwrap();
+
+    let connected = connect::connect(&home.home, Tool::ClaudeCode, &local(&home), TOKEN).unwrap();
+    let found = connect::found(&home.home, Tool::ClaudeCode)
+        .unwrap()
+        .unwrap();
+
+    for printed in [format!("{connected:?}"), format!("{found:?}")] {
+        assert!(!printed.contains(TOKEN), "{printed}");
+        assert!(!printed.contains(OTHER_TOKEN), "{printed}");
+        assert!(!printed.contains("kfa_"), "{printed}");
+    }
+}
+
+#[test]
+fn connect_says_what_keefast_server_it_replaced() {
+    let home = temp_home();
+    let nothing = connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN).unwrap();
+    assert!(matches!(nothing.replaced, Replaced::Nothing), "{nothing:?}");
+
+    install(
+        &home.home,
+        Tool::Cursor,
+        r#"{"mcpServers": {"keefast": {"command": "keefast-agent", "args": ["mcp"]}}}"#,
+    );
+    let by_hand = connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN).unwrap();
+    assert!(
+        matches!(by_hand.replaced, Replaced::WithoutToken),
+        "{by_hand:?}"
+    );
+
+    let again = connect::connect(&home.home, Tool::Cursor, &local(&home), OTHER_TOKEN).unwrap();
+    assert!(matches!(&again.replaced, Replaced::Token(token) if token.as_str() == TOKEN));
+}
+
+#[test]
+fn a_comment_above_a_keefast_table_written_by_hand_outlives_disconnect() {
+    let home = temp_home();
+    let text = "# Servers I use.\n[mcp_servers.keefast]\ncommand = \"old\"\n\n[mcp_servers.docs]\ncommand = \"echo\"\n";
+    let path = install(&home.home, Tool::Codex, text);
+    connect::connect(&home.home, Tool::Codex, &local(&home), TOKEN).unwrap();
+
+    let disconnected = connect::disconnect(&home.home, Tool::Codex, &ours(TOKEN));
+
+    assert!(
+        matches!(disconnected.config, Removal::Removed { .. }),
+        "{disconnected:?}"
+    );
+    let left = fs::read_to_string(&path).unwrap();
+    assert!(left.starts_with("# Servers I use.\n"), "{left}");
+    assert!(
+        left.contains("[mcp_servers.docs]\ncommand = \"echo\"\n"),
+        "{left}"
+    );
+    assert!(!left.contains("keefast"), "{left}");
+}
+
 #[cfg(unix)]
 mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -790,18 +984,23 @@ mod unix {
     }
 
     #[test]
-    fn a_config_others_could_read_is_made_the_users_alone_once_it_holds_a_token() {
-        let home = temp_home();
-        let path = install(
-            &home.home,
-            Tool::GeminiCli,
-            &config_fixture(Tool::GeminiCli),
-        );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    fn a_config_that_was_there_keeps_its_mode_even_read_only() {
+        for before in [0o644, 0o640, 0o444, 0o600] {
+            let home = temp_home();
+            let path = install(
+                &home.home,
+                Tool::GeminiCli,
+                &config_fixture(Tool::GeminiCli),
+            );
+            fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
 
-        connect::connect(&home.home, Tool::GeminiCli, &local(&home), TOKEN).unwrap();
+            connect::connect(&home.home, Tool::GeminiCli, &local(&home), TOKEN).unwrap();
+            assert_eq!(mode(&path), before, "{before:o}");
+            assert!(keefast_server(Tool::GeminiCli, &path).is_some());
 
-        assert_eq!(mode(&path), 0o600);
+            connect::disconnect(&home.home, Tool::GeminiCli, &ours(TOKEN));
+            assert_eq!(mode(&path), before, "{before:o}");
+        }
     }
 
     #[test]
@@ -815,8 +1014,10 @@ mod unix {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         symlink(&real, &path).unwrap();
 
-        connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN).unwrap();
+        let connected = connect::connect(&home.home, Tool::Cursor, &local(&home), TOKEN).unwrap();
 
+        assert_eq!(connected.config, path);
+        assert_eq!(connected.written, fs::canonicalize(&real).unwrap());
         assert!(
             fs::symlink_metadata(&path)
                 .unwrap()

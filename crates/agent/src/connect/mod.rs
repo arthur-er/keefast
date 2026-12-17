@@ -142,8 +142,9 @@ impl Tool {
                  terminal settings would give the token to every terminal you open.",
             ),
             Self::GeminiCli => ShellSupport::NotGiven(
-                "Gemini CLI removes variables named like *TOKEN* from the environment of the \
-                 shell commands it runs, and reads only the first .env file it finds.",
+                "Gemini CLI has no setting of its own for its shell's variables, and with its \
+                 environment redaction or strict sanitisation on it removes variables named \
+                 like *TOKEN* from the shell commands it runs.",
             ),
             Self::ClaudeDesktop => ShellSupport::NotGiven(
                 "Claude Desktop doesn't run shell commands on this computer.",
@@ -398,25 +399,65 @@ pub enum ConnectError {
     NoHeadlessHost(&'static str),
     #[error("{} changed while keefast was writing it, so keefast left it as it is: try again", path.display())]
     ChangedMeanwhile { path: PathBuf },
-    #[error("{} doesn't hold what keefast wrote to it: something else changed it", path.display())]
-    NotAsWritten { path: PathBuf },
+    #[error(
+        "keefast can't change {} so that its tool reads the change, as when it names \"keefast\" \
+         or its servers twice, so keefast left it as it is",
+        path.display()
+    )]
+    NotEditable { path: PathBuf },
+    #[error("keefast-agent isn't at {}, so keefast doesn't name it in a config", path.display())]
+    NoCommand { path: PathBuf },
     #[error("keefast couldn't write {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 }
 
-/// What [`connect`] did.
-#[derive(Debug)]
+/// What [`connect`] did. Its `Debug` never shows a token.
 pub struct Connected {
     /// The tool's config, which now has the `keefast` server.
     pub config: PathBuf,
+    /// Where it was written: the config, or where the config's link leads.
+    pub written: PathBuf,
     /// The backups of the files it changed that were there before.
     pub backups: Vec<PathBuf>,
-    /// The token of the `keefast` server it replaced, if there was one with a token.
-    pub replaced: Option<Zeroizing<String>>,
+    /// The `keefast` server it replaced, if there was one.
+    pub replaced: Replaced,
     /// Whether the tool's shell got the token.
     pub shell: Shell,
     /// What the user should know about this connection.
     pub notes: Vec<String>,
+}
+
+impl std::fmt::Debug for Connected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connected")
+            .field("config", &self.config)
+            .field("written", &self.written)
+            .field("backups", &self.backups)
+            .field("replaced", &self.replaced)
+            .field("shell", &self.shell)
+            .field("notes", &self.notes)
+            .finish()
+    }
+}
+
+/// The `keefast` server a Connect replaced. Its `Debug` never shows the token.
+pub enum Replaced {
+    /// There was none.
+    Nothing,
+    /// One with no token where Connect puts it, as one written by hand may be.
+    WithoutToken,
+    /// One holding this token.
+    Token(Zeroizing<String>),
+}
+
+impl std::fmt::Debug for Replaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Nothing => "Nothing",
+            Self::WithoutToken => "WithoutToken",
+            Self::Token(_) => "Token(..)",
+        })
+    }
 }
 
 /// Whether a tool's shell got the token, and where, or why not.
@@ -426,12 +467,20 @@ pub enum Shell {
     NotGiven { reason: String },
 }
 
-/// What a tool's config holds for keefast.
-#[derive(Debug)]
+/// What a tool's config holds for keefast. Its `Debug` never shows the token.
 pub struct Found {
     pub config: PathBuf,
     /// The token its `keefast` server has, if it has one where Connect puts it.
     pub token: Option<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("config", &self.config)
+            .field("token", &self.token.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 /// What [`disconnect`] did with one of a tool's files.
@@ -599,7 +648,9 @@ pub fn check(home: &Home, tool: Tool, target: &Target) -> Result<Option<Found>, 
 
 /// Adds the `keefast` server reaching `target` with `token` to `tool`'s config under `home`, or
 /// replaces the one there, keeping everything else; and gives the tool's shell the token where
-/// the tool allows it. The config is checked by reading it back.
+/// the tool allows it. The new text is read as the tool reads it before it is written: if it
+/// doesn't hold the server as it should, as when the file names a key twice, nothing is
+/// written. The In-app host's command must be there.
 ///
 /// A shell's variables that can't be given, as in a settings file that can't be read, don't
 /// undo the server: the result says why the shell didn't get them.
@@ -609,13 +660,21 @@ pub fn connect(
     target: &Target,
     token: &str,
 ) -> Result<Connected, ConnectError> {
+    if let Target::InAppHost { command, .. } = target
+        && !command.is_file()
+    {
+        return Err(ConnectError::NoCommand {
+            path: command.clone(),
+        });
+    }
     let server = server(Some(tool), target, token)?;
     let expected = server.to_value();
     let place = tool.place(home);
     let file = files::open(&place.path, &place.boundary)?;
-    let replaced = server_in(file.text.as_deref(), place.format, &place.path)?
-        .as_ref()
-        .and_then(token_in);
+    let replaced = match server_in(file.text.as_deref(), place.format, &place.path)? {
+        None => Replaced::Nothing,
+        Some(old) => token_in(&old).map_or(Replaced::WithoutToken, Replaced::Token),
+    };
     let variables = target.shell_variables(token);
     let mut notes = Vec::new();
     let mut shell = match tool.shell() {
@@ -663,13 +722,12 @@ pub fn connect(
             document.to_string()
         }
     };
-    let mut backups = Vec::new();
-    backups.extend(files::write(&file, &text, &home.backups_of(tool), true)?);
-    let written = files::open(&place.path, &place.boundary)?;
-    let holds = server_in(written.text.as_deref(), place.format, &place.path)?;
+    let holds = server_in(Some(&text), place.format, &place.path)?;
     if holds.as_ref() != Some(&expected) {
-        return Err(ConnectError::NotAsWritten { path: place.path });
+        return Err(ConnectError::NotEditable { path: place.path });
     }
+    let mut backups = Vec::new();
+    backups.extend(files::write(&file, &text, &home.backups_of(tool))?);
     if let Some(shell_place) = tool.shell_place(home) {
         match give_shell(home, tool, &shell_place, &variables) {
             Ok(backup) => {
@@ -694,6 +752,7 @@ pub fn connect(
     }
     Ok(Connected {
         config: place.path,
+        written: file.real,
         backups,
         replaced,
         shell,
@@ -722,7 +781,16 @@ fn give_shell(
         .collect();
     let text =
         json::edit(file.text.as_deref(), dialect, &edits).map_err(unparseable(&place.path))?;
-    files::write(&file, &text, &home.backups_of(tool), true)
+    let document = json::read(Some(&text), dialect).map_err(unparseable(&place.path))?;
+    let holds = variables.iter().all(|(name, value)| {
+        json::get(&document, ENV, name).and_then(Value::as_str) == value.as_deref()
+    });
+    if !holds {
+        return Err(ConnectError::NotEditable {
+            path: place.path.clone(),
+        });
+    }
+    files::write(&file, &text, &home.backups_of(tool))
 }
 
 /// Takes the `keefast` server out of `tool`'s config under `home`, and the token and the other
@@ -824,7 +892,14 @@ fn remove_from_json(
         }
         let text =
             json::edit(file.text.as_deref(), dialect, &edits).map_err(unparseable(&place.path))?;
-        let backup = files::write(&file, &text, &home.backups_of(tool), false)?;
+        // What is left must not be ours, as when the file names a key twice.
+        let left = json::read(Some(&text), dialect).map_err(unparseable(&place.path))?;
+        if ours(&left) == Some(true) {
+            return Err(ConnectError::NotEditable {
+                path: place.path.clone(),
+            });
+        }
+        let backup = files::write(&file, &text, &home.backups_of(tool))?;
         Ok(Removal::Removed {
             file: place.path.clone(),
             backup,
@@ -909,7 +984,7 @@ fn disconnect_codex(
             shell: Some(outcome(shell_ours, &None)),
         };
     }
-    match files::write(&file, &document.to_string(), &home.backups_of(tool), false) {
+    match files::write(&file, &document.to_string(), &home.backups_of(tool)) {
         Ok(backup) => Disconnected {
             config: outcome(server_ours, &backup),
             shell: Some(outcome(shell_ours, &backup)),
