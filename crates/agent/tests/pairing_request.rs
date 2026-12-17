@@ -2,21 +2,23 @@
 //! `keefast-agent serve` in-process on loopback, `keefast-agent connect`'s requester side
 //! (`pairing_request_client::connect_tool`) writing a tool's config in a temporary home
 //! directory, and a paired Approver reading its event stream and answering over HTTP, as the
-//! desktop does. What is asserted is what the user, the Approver, the tool's config and the audit
-//! log see.
+//! desktop does. What is asserted is what the user, the Approver, the tool's config, the Vault and
+//! the audit log see. Above all: a pairing is in the Vault only once its requester confirmed it
+//! holds the token.
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use keefast_agent::admin::{self, AdminReply, AdminRequest, PairingCreate};
+use keefast_agent::approver_client::{AgentHost, AnswerPromptError, answer_pairing_request};
 use keefast_agent::connect::{ConnectError, Home, Tool};
 use keefast_agent::host::HeadlessHost;
 use keefast_agent::listen::Listen;
 use keefast_agent::oauth::OAuthServer;
-use keefast_agent::pairing_request::challenge_of;
+use keefast_agent::pairing_request::{PairingRequestAnswer, challenge_of};
 use keefast_agent::pairing_request_client::{
     Refusal, RemoteConnectError, RemoteConnected, RemoteHost, RequestError, connect_tool,
 };
@@ -41,12 +43,44 @@ struct Served {
     dev: GroupId,
     root: GroupId,
     home: tempfile::TempDir,
-    _file: VaultFile,
+    file: VaultFile,
+}
+
+/// A host started on `file`, unlocked, giving Approvers `timeout`.
+async fn start_host(
+    file: &VaultFile,
+    timeout: Duration,
+    pairing_requests: bool,
+) -> Arc<HeadlessHost> {
+    let (host, _) = HeadlessHost::start(
+        Workspace::new(Arc::new(LocalStorage)),
+        keefast_agent::host::HostConfig {
+            location: file.location(),
+            unattended: None,
+            secret_store: Arc::new(FakeSecretStore::default()),
+            audit_log: file.audit_log(),
+            approvers: ApproverHub::with_timeout(timeout),
+            approver_credentials: ApproverCredentials::in_memory(),
+            oauth: OAuthServer::in_memory(),
+            pairing_requests,
+        },
+    );
+    let unlocking = Arc::clone(&host);
+    tokio::task::spawn_blocking(move || {
+        unlocking.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
+    })
+    .await
+    .unwrap();
+    host
 }
 
 impl Served {
     /// With Approvers given `timeout` to answer.
     async fn start(timeout: Duration) -> Self {
+        Self::start_with(timeout, true).await
+    }
+
+    async fn start_with(timeout: Duration, pairing_requests: bool) -> Self {
         support::install_tls_provider();
         let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
         let (dev, root) = {
@@ -64,29 +98,12 @@ impl Served {
             workspace.save_vault(vault).unwrap();
             (dev, root)
         };
-        let (host, _) = HeadlessHost::start(
-            Workspace::new(Arc::new(LocalStorage)),
-            keefast_agent::host::HostConfig {
-                location: file.location(),
-                unattended: None,
-                secret_store: Arc::new(FakeSecretStore::default()),
-                audit_log: file.audit_log(),
-                approvers: ApproverHub::with_timeout(timeout),
-                approver_credentials: ApproverCredentials::in_memory(),
-                oauth: OAuthServer::in_memory(),
-            },
-        );
+        let host = start_host(&file, timeout, pairing_requests).await;
         let listen = Listen::new("127.0.0.1:0", None, None).unwrap();
         let endpoint = McpEndpoint::start(Arc::clone(&host), &listen)
             .await
             .unwrap();
         let (_, laptop) = host.approver_credentials().pair("laptop", 0).unwrap();
-        let unlocking = Arc::clone(&host);
-        tokio::task::spawn_blocking(move || {
-            unlocking.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
-        })
-        .await
-        .unwrap();
         Self {
             host,
             endpoint,
@@ -94,7 +111,7 @@ impl Served {
             dev,
             root,
             home: tempfile::tempdir().unwrap(),
-            _file: file,
+            file,
         }
     }
 
@@ -139,6 +156,57 @@ impl Served {
         )
     }
 
+    /// POSTs `body` as JSON to `path`, as a requester with no token does: the status and the
+    /// reply.
+    async fn post(&self, path: &str, body: Value) -> (u16, String) {
+        let response = reqwest::Client::new()
+            .post(self.url(path))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        (
+            response.status().as_u16(),
+            response.text().await.unwrap_or_default(),
+        )
+    }
+
+    /// Asks for a pairing for Cursor called `name` with `verifier`'s challenge: the request's id.
+    async fn ask(&self, name: &str, verifier: &str) -> String {
+        let (status, reply) = self
+            .post(
+                "/connect/requests",
+                json!({ "tool": "cursor", "name": name, "challenge": challenge_of(verifier) }),
+            )
+            .await;
+        assert_eq!(status, 201, "{reply}");
+        let begun: Value = serde_json::from_str(&reply).unwrap();
+        begun["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Waits for the request `id`'s answer as the holder of `verifier`.
+    async fn wait(&self, id: &str, verifier: &str) -> (u16, Value) {
+        let (status, reply) = self
+            .post(
+                &format!("/connect/requests/{id}/wait"),
+                json!({ "verifier": verifier }),
+            )
+            .await;
+        (status, serde_json::from_str(&reply).unwrap_or(Value::Null))
+    }
+
+    /// Confirms the request `id` holds `token`, as the holder of `verifier`.
+    async fn confirm(&self, id: &str, verifier: &str, token: &str) -> (u16, Value) {
+        let (status, reply) = self
+            .post(
+                &format!("/connect/requests/{id}/confirm"),
+                json!({ "verifier": verifier, "token": token }),
+            )
+            .await;
+        (status, serde_json::from_str(&reply).unwrap_or(Value::Null))
+    }
+
     /// Runs `keefast-agent connect` for `tool` called `name` on a thread of its own, as the
     /// command does: the code it shows comes back on the receiver, then its outcome.
     fn connect(
@@ -149,15 +217,16 @@ impl Served {
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<Result<RemoteConnected, RemoteConnectError>>,
     ) {
-        self.connect_then(tool, name, |_| {})
+        self.connect_then(tool, name, |_, _| {})
     }
 
-    /// As [`Self::connect`], running `meanwhile` with the home directory once the code shows.
+    /// As [`Self::connect`], running `meanwhile` with the home directory and the request's id
+    /// once the code shows, before it waits for the answer.
     fn connect_then(
         &self,
         tool: Tool,
         name: &str,
-        meanwhile: impl FnOnce(&Path) + Send + 'static,
+        meanwhile: impl FnOnce(&Path, &str) + Send + 'static,
     ) -> (
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<Result<RemoteConnected, RemoteConnectError>>,
@@ -171,7 +240,7 @@ impl Served {
             let mut meanwhile = Some(meanwhile);
             connect_tool(&home, tool, &remote, None, &name, &mut |request| {
                 if let Some(meanwhile) = meanwhile.take() {
-                    meanwhile(&dir);
+                    meanwhile(&dir, &request.id);
                 }
                 shown.send(request.code.clone()).unwrap();
             })
@@ -180,13 +249,17 @@ impl Served {
     }
 
     fn pairing(&self, name: &str) -> Option<AgentPairing> {
+        pairing_on(&self.host, name)
+    }
+
+    fn pairing_names(&self) -> Vec<String> {
         self.host
             .agent_settings()
             .unwrap()
             .pairings()
             .iter()
-            .find(|pairing| pairing.name() == name)
-            .cloned()
+            .map(|pairing| pairing.name().to_owned())
+            .collect()
     }
 
     fn records(&self, action: AuditAction) -> Vec<keefast_agent::AuditRecord> {
@@ -199,8 +272,39 @@ impl Served {
     }
 
     fn log_text(&self) -> String {
-        std::fs::read_to_string(self._file.path.with_file_name("audit.log")).unwrap_or_default()
+        std::fs::read_to_string(self.file.path.with_file_name("audit.log")).unwrap_or_default()
     }
+
+    /// The `laptop` Approver, as the desktop's client reaches the host.
+    fn laptop_host(&self) -> AgentHost {
+        AgentHost {
+            url: self.endpoint.url(),
+            token: zeroize::Zeroizing::new(self.laptop.clone()),
+            certificate: None,
+        }
+    }
+}
+
+fn pairing_on(host: &HeadlessHost, name: &str) -> Option<AgentPairing> {
+    host.agent_settings()
+        .unwrap()
+        .pairings()
+        .iter()
+        .find(|pairing| pairing.name() == name)
+        .cloned()
+}
+
+/// Approves the request `id` on `host` as `laptop`, with the default answer.
+fn approve_on(host: &HeadlessHost, id: &str) {
+    host.answer_pairing_request(
+        id,
+        "laptop",
+        &PairingRequestAnswer {
+            approve: true,
+            ..PairingRequestAnswer::default()
+        },
+    )
+    .unwrap();
 }
 
 /// The code `keefast-agent connect` shows, once it asked.
@@ -333,6 +437,7 @@ async fn an_approval_with_a_scope_and_unattended_makes_that_pairing_and_the_tool
 
     assert_eq!(answered.0, 204, "{}", answered.1);
     assert_eq!(connected.pairing, "build box");
+    assert_eq!(connected.replaced, None);
     let pairing = served.pairing("build box").expect("the pairing is made");
     assert_eq!(pairing.scope(), &[served.dev]);
     assert!(
@@ -417,16 +522,14 @@ async fn unattended_without_a_scope_puts_its_standing_approval_on_the_own_subgro
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_token_is_handed_over_once_and_only_to_the_requester_and_a_request_cant_widen_its_scope()
- {
+async fn the_token_is_handed_over_once_to_the_requester_and_paired_only_once_it_confirms() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
-    let http = reqwest::Client::new();
     let verifier = "the-requesters-own-verifier-never-shown-0123456789";
 
-    let asked = http
-        .post(served.url("/connect/requests"))
-        .body(
+    let (status, reply) = served
+        .post(
+            "/connect/requests",
             json!({
                 "tool": "codex",
                 "name": "laptop shell",
@@ -436,36 +539,23 @@ async fn the_token_is_handed_over_once_and_only_to_the_requester_and_a_request_c
                 "unattended": true,
                 "shells": true,
                 "can_create": true,
-            })
-            .to_string(),
+            }),
         )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(asked.status(), 201);
-    let begun: Value = asked.json().await.unwrap();
+        .await;
+    assert_eq!(status, 201, "{reply}");
+    let begun: Value = serde_json::from_str(&reply).unwrap();
     let id = begun["id"].as_str().unwrap().to_owned();
-    let wait = |verifier: &'static str| {
-        let http = http.clone();
-        let url = served.url(&format!("/connect/requests/{id}/wait"));
-        async move {
-            let response = http
-                .post(url)
-                .body(json!({ "verifier": verifier }).to_string())
-                .send()
-                .await
-                .unwrap();
-            (
-                response.status().as_u16(),
-                response.json::<Value>().await.unwrap(),
-            )
-        }
-    };
     let (_, offered) = approver.next().await;
     served.answer(&id, json!({ "approve": true })).await;
-    let stranger = wait("somebody-elses-guess").await;
-    let first = wait(verifier).await;
-    let second = wait(verifier).await;
+    let stranger = served.wait(&id, "somebody-elses-guess").await;
+    let first = served.wait(&id, verifier).await;
+    let second = served.wait(&id, verifier).await;
+    let token = first.1["token"].as_str().unwrap().to_owned();
+    let before_confirming = served.pairing("laptop shell");
+    let stranger_confirms = served.confirm(&id, "somebody-elses-guess", &token).await;
+    let without_the_token = served.confirm(&id, verifier, "kfa_not-the-token").await;
+    let confirmed = served.confirm(&id, verifier, &token).await;
+    let again = served.confirm(&id, verifier, &token).await;
 
     assert_eq!(offered["request"]["code"], begun["code"]);
     assert_eq!(stranger.0, 404, "{}", stranger.1);
@@ -473,17 +563,310 @@ async fn the_token_is_handed_over_once_and_only_to_the_requester_and_a_request_c
     assert_eq!(first.0, 200, "{}", first.1);
     assert_eq!(first.1["state"], "approved");
     assert_eq!(first.1["pairing"], "laptop shell");
-    let token = first.1["token"].as_str().unwrap();
     assert!(token.starts_with("kfa_"));
     assert_eq!(second.0, 404, "{}", second.1);
     assert_eq!(second.1, json!({ "state": "gone" }));
+    assert!(
+        before_confirming.is_none(),
+        "nothing is in the Vault before the requester confirms"
+    );
+    assert_eq!(stranger_confirms.0, 404, "{}", stranger_confirms.1);
+    assert_eq!(without_the_token.0, 404, "{}", without_the_token.1);
+    assert_eq!(confirmed.0, 200, "{}", confirmed.1);
+    assert_eq!(confirmed.1, json!({ "pairing": "laptop shell" }));
+    assert_eq!(again, confirmed, "a confirmation is safe to repeat");
+    assert_eq!(
+        served
+            .pairing_names()
+            .iter()
+            .filter(|name| *name == "laptop shell")
+            .count(),
+        1
+    );
     let pairing = served.pairing("laptop shell").unwrap();
     assert!(pairing.scope().is_empty());
     assert!(!pairing.can_create());
     assert!(standing(&served, &pairing).is_empty());
+    let settings = served.host.agent_settings().unwrap();
+    assert_eq!(
+        settings.pairing_with_token(&token).map(AgentPairing::id),
+        Some(pairing.id())
+    );
     assert!(
-        !served.log_text().contains(token),
+        !served.log_text().contains(&token),
         "the audit log never holds the token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requester_that_takes_the_token_and_never_confirms_leaves_no_pairing() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let before = served.pairing_names();
+
+    // Approved, and nobody ever waits: nothing is made.
+    let idle = served.ask("idle", "the-idle-requesters-verifier").await;
+    approver.next().await;
+    served.answer(&idle, json!({ "approve": true })).await;
+    // Approved and handed over, then the requester is killed before it confirms.
+    let killed = served.ask("killed", "the-killed-requesters-verifier").await;
+    loop {
+        let (event, offered) = approver.next().await;
+        if event == "pairing_request" && offered["id"] == killed.as_str() {
+            break;
+        }
+    }
+    served.answer(&killed, json!({ "approve": true })).await;
+    let handed = served.wait(&killed, "the-killed-requesters-verifier").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(handed.1["state"], "approved", "{}", handed.1);
+    let token = handed.1["token"].as_str().unwrap();
+    assert_eq!(served.pairing_names(), before);
+    let settings = served.host.agent_settings().unwrap();
+    assert!(settings.pairing_with_token(token).is_none());
+    assert!(served.records(AuditAction::Pair).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_whose_requester_left_takes_the_token_with_it_and_nothing_is_paired() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-whose-connection-drops";
+    let id = served.ask("dropped", verifier).await;
+    approver.next().await;
+
+    // The requester's connection drops while it waits; the host's wait goes on.
+    let dropped = reqwest::Client::new()
+        .post(served.url(&format!("/connect/requests/{id}/wait")))
+        .header("content-type", "application/json")
+        .body(json!({ "verifier": verifier }).to_string())
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await;
+    assert!(dropped.is_err());
+    served.answer(&id, json!({ "approve": true })).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked_again = served.wait(&id, verifier).await;
+    let confirmed_blind = served
+        .confirm(&id, verifier, "kfa_a-guess-at-the-token")
+        .await;
+
+    assert_eq!(asked_again.0, 404, "{}", asked_again.1);
+    assert_eq!(confirmed_blind.0, 404, "{}", confirmed_blind.1);
+    assert!(served.pairing("dropped").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_wait_for_a_request_replaces_an_older_one() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-asking-again";
+    let id = served.ask("twice", verifier).await;
+    approver.next().await;
+    let waiting = |url: String| async move {
+        let response = reqwest::Client::new()
+            .post(url)
+            .header("content-type", "application/json")
+            .body(json!({ "verifier": verifier }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (
+            status,
+            response.json::<Value>().await.unwrap(),
+            Instant::now(),
+        )
+    };
+
+    let older = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let newer = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
+    let (older_status, _, older_ended) = older.await.unwrap();
+    let approved_at = Instant::now();
+    served.answer(&id, json!({ "approve": true })).await;
+    let (newer_status, newer_state, _) = newer.await.unwrap();
+
+    assert_eq!(older_status, 404);
+    assert!(older_ended <= approved_at, "the older wait ended at once");
+    assert_eq!(newer_status, 200, "{newer_state}");
+    assert_eq!(newer_state["state"], "approved");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_restarted_between_approval_and_hand_over_has_no_pairing_for_the_request() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let id = served
+        .ask("restarted", "a-requester-across-a-restart")
+        .await;
+    approver.next().await;
+    served.answer(&id, json!({ "approve": true })).await;
+
+    let restarted = start_host(&served.file, TIMEOUT, true).await;
+    let pairings = restarted.agent_settings().unwrap().pairings().len();
+    let asked_after = Arc::clone(&restarted);
+    let waited = tokio::task::spawn_blocking(move || {
+        asked_after.wait_pairing_request(&id, "a-requester-across-a-restart", Duration::ZERO)
+    })
+    .await
+    .unwrap();
+
+    assert!(pairing_on(&restarted, "restarted").is_none());
+    assert_eq!(pairings, served.pairing_names().len());
+    assert_eq!(
+        serde_json::to_value(waited).unwrap(),
+        json!({ "state": "gone" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_locked_before_the_requester_confirms_leaves_no_pairing_and_no_server_in_the_config()
+ {
+    let served = Served::start(TIMEOUT).await;
+    let _approver = served.approver_stream().await;
+    let host = Arc::clone(&served.host);
+
+    // Approved, then the host is locked before the requester takes the token and confirms.
+    let (codes, running) = served.connect_then(Tool::Cursor, "locked out", move |_, id| {
+        approve_on(&host, id);
+        host.lock().unwrap();
+    });
+    shown_code(codes).await;
+    let outcome = running.await.unwrap();
+    let unlocking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        unlocking.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
+    })
+    .await
+    .unwrap();
+
+    let error = outcome.unwrap_err();
+    let RemoteConnectError::Unconfirmed { error, removed } = &error else {
+        panic!("expected the confirmation to be refused, got {error:?}");
+    };
+    assert!(error.contains("locked"), "{error}");
+    assert_eq!(removed, &Ok(()));
+    assert!(cursor_server(served.home.path()).is_none());
+    assert!(served.pairing("locked out").is_none());
+    assert!(served.records(AuditAction::Pair).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_that_cant_be_saved_at_confirmation_is_taken_back_and_the_config_undone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let served = Served::start(TIMEOUT).await;
+    let _approver = served.approver_stream().await;
+    let host = Arc::clone(&served.host);
+    let vault_file = served.file.path.clone();
+    let vault_dir = vault_file.parent().unwrap().to_owned();
+    let (locked_file, locked_dir) = (vault_file.clone(), vault_dir.clone());
+
+    // Approved, then the Vault file stops taking saves.
+    let (codes, running) = served.connect_then(Tool::Cursor, "unsaved", move |_, id| {
+        approve_on(&host, id);
+        std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    });
+    shown_code(codes).await;
+    let outcome = running.await.unwrap();
+    std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&vault_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let error = outcome.unwrap_err();
+    let RemoteConnectError::Unconfirmed { removed, .. } = &error else {
+        panic!("expected the confirmation to fail, got {error:?}");
+    };
+    assert_eq!(removed, &Ok(()));
+    assert!(cursor_server(served.home.path()).is_none());
+    assert!(
+        served.pairing("unsaved").is_none(),
+        "a pairing its requester was told failed isn't kept for a later save"
+    );
+    // A later save keeps nothing of it either.
+    let saved = served.host.edit(|workspace, vault| {
+        workspace
+            .create_agent_pairing(vault, "later", Vec::new(), false)
+            .unwrap()
+    });
+    assert!(saved.unwrap().1.is_ok());
+    let restarted = start_host(&served.file, TIMEOUT, true).await;
+    assert!(pairing_on(&restarted, "unsaved").is_none());
+    assert!(pairing_on(&restarted, "later").is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_that_cant_be_written_once_approved_is_never_confirmed_so_nothing_is_paired() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let cursor_dir = served.home.path().join(".cursor");
+    std::fs::create_dir_all(&cursor_dir).unwrap();
+    let locked_dir = cursor_dir.clone();
+
+    // Once it asked, the tool's directory stops taking new files.
+    let (codes, running) = served.connect_then(Tool::Cursor, "build box", move |_, _| {
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    });
+    shown_code(codes).await;
+    let (_, offered) = approver.next().await;
+    served
+        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
+        .await;
+    let outcome = running.await.unwrap();
+    std::fs::set_permissions(&cursor_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = outcome.unwrap_err();
+    assert!(
+        matches!(error, RemoteConnectError::Write(_)),
+        "expected the write to fail, got {error:?}"
+    );
+    assert!(served.pairing("build box").is_none());
+    assert!(served.records(AuditAction::Pair).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_approvers_answering_at_once_make_one_pairing_and_the_second_finds_it_answered() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-approved-twice";
+    let id = served.ask("raced", verifier).await;
+    approver.next().await;
+
+    let (one, two) = tokio::join!(
+        served.answer(&id, json!({ "approve": true, "name": "one" })),
+        served.answer(&id, json!({ "approve": true, "name": "two" })),
+    );
+    let handed = served.wait(&id, verifier).await;
+    let token = handed.1["token"].as_str().unwrap().to_owned();
+    let confirmed = served.confirm(&id, verifier, &token).await;
+
+    let mut statuses = [one.0, two.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [204, 409], "{one:?} {two:?}");
+    let won = if one.0 == 204 { "one" } else { "two" };
+    assert_eq!(confirmed.1["pairing"], won);
+    let names = served.pairing_names();
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| *name == "one" || *name == "two")
+            .count(),
+        1,
+        "{names:?}"
+    );
+    assert_eq!(
+        served
+            .records(AuditAction::PairingRequest)
+            .iter()
+            .filter(|record| record.outcome == AuditOutcome::Allowed)
+            .count(),
+        1
     );
 }
 
@@ -491,7 +874,7 @@ async fn the_token_is_handed_over_once_and_only_to_the_requester_and_a_request_c
 async fn a_denied_request_fails_clearly_and_writes_nothing() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
-    let before = served.host.agent_settings().unwrap().pairings().len();
+    let before = served.pairing_names();
 
     let (codes, running) = served.connect(Tool::Cursor, "build box");
     shown_code(codes).await;
@@ -509,21 +892,20 @@ async fn a_denied_request_fails_clearly_and_writes_nothing() {
     assert!(error.to_string().contains("denied"), "{error}");
     assert!(cursor_server(served.home.path()).is_none());
     assert!(!Tool::Cursor.config_path(&served.home()).exists());
-    assert_eq!(
-        served.host.agent_settings().unwrap().pairings().len(),
-        before
-    );
-    let answered = served.records(AuditAction::Pair);
+    assert_eq!(served.pairing_names(), before);
+    let answered = served.records(AuditAction::PairingRequest);
     assert_eq!(answered.len(), 1);
     assert_eq!(answered[0].outcome, AuditOutcome::Denied);
     assert_eq!(answered[0].approver.as_deref(), Some("laptop"));
+    assert_eq!(answered[0].pairing, "build box");
+    assert!(served.records(AuditAction::Pair).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_nobody_answers_expires_at_the_approver_timeout_and_writes_nothing() {
     let served = Served::start(Duration::from_secs(3)).await;
     let mut approver = served.approver_stream().await;
-    let before = served.host.agent_settings().unwrap().pairings().len();
+    let before = served.pairing_names();
 
     let started = Instant::now();
     let (codes, running) = served.connect(Tool::Cursor, "build box");
@@ -531,6 +913,10 @@ async fn a_request_nobody_answers_expires_at_the_approver_timeout_and_writes_not
     let (_, offered) = approver.next().await;
     let outcome = running.await.unwrap();
     let dismissed = approver.next().await;
+    // Answering it now is too late, and makes nothing.
+    let late = served
+        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
+        .await;
 
     let error = outcome.unwrap_err();
     assert!(
@@ -544,20 +930,176 @@ async fn a_request_nobody_answers_expires_at_the_approver_timeout_and_writes_not
         started.elapsed()
     );
     assert!(!Tool::Cursor.config_path(&served.home()).exists());
-    assert_eq!(
-        served.host.agent_settings().unwrap().pairings().len(),
-        before
-    );
     assert_eq!(dismissed.0, "dismissed");
     assert_eq!(dismissed.1["id"], offered["id"]);
-    let answered = served.records(AuditAction::Pair);
-    assert_eq!(answered.len(), 1);
-    assert_eq!(answered[0].outcome, AuditOutcome::Denied);
-    // Answering it now is too late.
-    let late = served
-        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
-        .await;
     assert_eq!(late.0, 409, "{}", late.1);
+    assert_eq!(served.pairing_names(), before);
+    let counted = served.records(AuditAction::PairingRequest);
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].outcome, AuditOutcome::Denied);
+    assert_eq!(counted[0].approver, None);
+    assert!(
+        counted[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("1 pairing request refused or left unanswered"),
+        "{:?}",
+        counted[0].reason
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_and_unanswered_requests_grow_the_audit_log_by_one_record_however_many_there_are() {
+    let served = Served::start(Duration::from_secs(1)).await;
+    let ask = |from: String| {
+        let url = served.url("/connect/requests");
+        async move {
+            reqwest::Client::new()
+                .post(url)
+                .header("content-type", "application/json")
+                // The host is on loopback, as behind `tailscale serve`: it believes the proxy.
+                .header("x-forwarded-for", from)
+                .body(
+                    json!({ "tool": "cursor", "name": "flood", "challenge": challenge_of("v") })
+                        .to_string(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+
+    // With no Approver online, each is refused at once.
+    for n in 0..40 {
+        assert_eq!(ask(format!("100.64.1.{n}")).await, 503);
+    }
+    let after_refusals = served.log_text().len();
+    // With one, they wait, too many are refused, and the rest expire unanswered.
+    let _approver = served.approver_stream().await;
+    for round in 0..3 {
+        for n in 0..6 {
+            let status = ask(format!("100.64.2.{}", round * 10 + n)).await;
+            assert!(status == 201 || status == 429, "{status}");
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+    }
+    ask("100.64.3.1".to_owned()).await;
+    // A body far too large is refused before it is read.
+    let huge = reqwest::Client::new()
+        .post(served.url("/connect/requests"))
+        .header("content-type", "application/json")
+        .body(json!({ "tool": "x".repeat(1_900_000), "challenge": challenge_of("v") }).to_string())
+        .send()
+        .await
+        .unwrap()
+        .status();
+
+    assert_eq!(huge, 413);
+    let counted = served.records(AuditAction::PairingRequest);
+    assert_eq!(counted.len(), 1, "{counted:?}");
+    assert!(after_refusals > 0);
+    assert_eq!(served.log_text().len(), after_refusals);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_keefast_cant_read_is_refused_without_repeating_what_it_said() {
+    let served = Served::start(TIMEOUT).await;
+    let _approver = served.approver_stream().await;
+    let marker = "zq-unique-marker-zq";
+    let plain = |content_type: Option<&'static str>| {
+        let url = served.url("/connect/requests");
+        async move {
+            let mut request = reqwest::Client::new().post(url);
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            request
+                .body(json!({ "tool": "cursor", "challenge": challenge_of("v") }).to_string())
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+
+    let not_json = plain(Some("text/plain")).await;
+    let no_type = plain(None).await;
+    let bad_challenge = served
+        .post(
+            "/connect/requests",
+            json!({ "tool": "cursor", "challenge": format!("{marker}-not-a-sha-256") }),
+        )
+        .await;
+    let short_challenge = served
+        .post(
+            "/connect/requests",
+            json!({ "tool": "cursor", "challenge": "abc" }),
+        )
+        .await;
+    let bad_tool = served
+        .post(
+            "/connect/requests",
+            json!({ "tool": format!("<b>{marker}</b>"), "challenge": challenge_of("v") }),
+        )
+        .await;
+
+    assert_eq!(not_json, 415);
+    assert_eq!(no_type, 415);
+    assert_eq!(bad_challenge.0, 400, "{}", bad_challenge.1);
+    assert_eq!(short_challenge.0, 400, "{}", short_challenge.1);
+    assert_eq!(bad_tool.0, 400, "{}", bad_tool.1);
+    for (_, reply) in [&bad_challenge, &bad_tool] {
+        assert!(!reply.contains(marker), "{reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_cut_short_and_stripped_of_hidden_characters_before_anyone_sees_them() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-with-a-tricky-name";
+    // Right-to-left override, zero-width space, an isolate, a newline, then far too much.
+    let claimed = format!(
+        "inv\u{202E}fdp.exe\u{200B}\u{2066}\nline{}",
+        "x".repeat(300)
+    );
+
+    let (status, reply) = served
+        .post(
+            "/connect/requests",
+            json!({ "tool": "cursor", "name": claimed, "challenge": challenge_of(verifier) }),
+        )
+        .await;
+    let (_, offered) = approver.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+    served
+        .answer(
+            &id,
+            json!({ "approve": true, "name": "\u{200F}ops\u{2068} box\u{FEFF}" }),
+        )
+        .await;
+    let handed = served.wait(&id, verifier).await;
+    let token = handed.1["token"].as_str().unwrap().to_owned();
+    served.confirm(&id, verifier, &token).await;
+
+    assert_eq!(status, 201);
+    assert!(
+        !reply.contains("inv"),
+        "the answer never repeats the name: {reply}"
+    );
+    let shown = offered["request"]["name"].as_str().unwrap();
+    assert!(shown.starts_with("invfdp.exe line"), "{shown:?}");
+    assert_eq!(shown.chars().count(), 64, "{shown:?}");
+    assert!(
+        served.pairing("ops box").is_some(),
+        "{:?}",
+        served.pairing_names()
+    );
+    assert!(!served.log_text().contains('\u{202E}'));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -582,9 +1124,9 @@ async fn with_no_approver_online_connect_fails_at_once_and_writes_nothing() {
     assert!(error.to_string().contains("no Approver"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!Tool::Cursor.config_path(&served.home()).exists());
-    let asked = served.records(AuditAction::PairingRequest);
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].outcome, AuditOutcome::Denied);
+    let counted = served.records(AuditAction::PairingRequest);
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].outcome, AuditOutcome::Denied);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -610,6 +1152,155 @@ async fn a_locked_host_refuses_a_request_at_once() {
         "{error:?}"
     );
     assert!(!Tool::Cursor.config_path(&served.home()).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approvers_answer_to_a_locked_host_says_it_is_locked() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let id = served
+        .ask("while locked", "a-requester-on-a-locked-host")
+        .await;
+    approver.next().await;
+    let locking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || locking.lock().unwrap())
+        .await
+        .unwrap();
+
+    let laptop = served.laptop_host();
+    let answered = tokio::task::spawn_blocking(move || {
+        answer_pairing_request(
+            &laptop,
+            &id,
+            &PairingRequestAnswer {
+                approve: true,
+                ..PairingRequestAnswer::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
+
+    let Err(AnswerPromptError::Failed(why)) = &answered else {
+        panic!("expected the host to say why, got {answered:?}");
+    };
+    assert!(why.contains("locked"), "{why}");
+    assert!(!answered.unwrap_err().to_string().contains("reached"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_started_without_pairing_requests_answers_as_if_it_had_none() {
+    let served = Served::start_with(TIMEOUT, false).await;
+    let _approver = served.approver_stream().await;
+
+    let asked = served
+        .post(
+            "/connect/requests",
+            json!({ "tool": "cursor", "challenge": challenge_of("v") }),
+        )
+        .await;
+    let answered = served.answer("any", json!({ "approve": true })).await;
+    let (_, running) = served.connect(Tool::Cursor, "build box");
+    let error = running.await.unwrap().unwrap_err();
+
+    assert_eq!(asked.0, 404);
+    assert_eq!(answered.0, 404);
+    assert!(
+        matches!(
+            error,
+            RemoteConnectError::Request(RequestError::Refused {
+                refusal: Refusal::NotTaken,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("doesn't take pairing requests"),
+        "{error}"
+    );
+    assert!(served.records(AuditAction::PairingRequest).is_empty());
+}
+
+/// A server on loopback answering every request with `answer`, telling `hits` of each: its URL.
+fn answering_server(answer: String, hits: mpsc::Sender<()>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = hits.send(());
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = stream.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&seen);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    url
+}
+
+#[test]
+fn connect_follows_no_redirect() {
+    for status in [
+        "301 Moved Permanently",
+        "302 Found",
+        "303 See Other",
+        "307 Temporary Redirect",
+    ] {
+        let (hit, hits) = mpsc::channel();
+        let elsewhere = answering_server(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+            hit,
+        );
+        let (redirected, _) = mpsc::channel();
+        // Something between the requester and the host sends it elsewhere.
+        let redirector = answering_server(
+            format!(
+                "HTTP/1.1 {status}\r\nLocation: {elsewhere}/connect/requests\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            redirected,
+        );
+        let home = tempfile::tempdir().unwrap();
+        let remote = RemoteHost::at(&redirector).unwrap();
+
+        let outcome = connect_tool(
+            &Home::at(home.path()),
+            Tool::Cursor,
+            &remote,
+            None,
+            "",
+            &mut |_| {},
+        );
+
+        let error = outcome.unwrap_err();
+        assert!(error.to_string().contains("redirect"), "{status}: {error}");
+        assert!(hits.try_recv().is_err(), "{status} was followed");
+        assert!(!Tool::Cursor.config_path(&Home::at(home.path())).exists());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -651,13 +1342,13 @@ async fn a_config_connect_couldnt_change_is_refused_before_anything_is_asked() {
 async fn few_requests_wait_at_once_and_one_address_has_one() {
     let served = Served::start(TIMEOUT).await;
     let _approver = served.approver_stream().await;
-    let http = reqwest::Client::new();
     let ask = |from: &str| {
-        let http = http.clone();
         let url = served.url("/connect/requests");
         let from = from.to_owned();
         async move {
-            http.post(url)
+            reqwest::Client::new()
+                .post(url)
+                .header("content-type", "application/json")
                 // The host is on loopback, as behind `tailscale serve`: it believes the proxy.
                 .header("x-forwarded-for", from)
                 .body(json!({ "tool": "cursor", "challenge": challenge_of("v") }).to_string())
@@ -737,7 +1428,7 @@ async fn only_a_paired_approver_answers_a_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_request_and_its_approval_are_in_the_audit_log_without_the_token() {
+async fn the_approval_and_the_pairing_made_are_in_the_audit_log_without_the_token() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
 
@@ -749,10 +1440,13 @@ async fn each_request_and_its_approval_are_in_the_audit_log_without_the_token() 
         .await;
     running.await.unwrap().unwrap();
 
+    let records = served.host.audit_records(1000).unwrap();
+    assert_eq!(records.len(), 2, "{records:?}");
     let asked = served.records(AuditAction::PairingRequest);
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].outcome, AuditOutcome::Allowed);
     assert_eq!(asked[0].pairing, "build box");
+    assert_eq!(asked[0].approver.as_deref(), Some("laptop"));
     assert_eq!(asked[0].tool.as_deref(), Some("cursor"));
     assert_eq!(asked[0].source.as_deref(), Some("127.0.0.1"));
     let paired = served.records(AuditAction::Pair);
@@ -765,47 +1459,6 @@ async fn each_request_and_its_approval_are_in_the_audit_log_without_the_token() 
     );
     let token = bearer(&cursor_server(served.home.path()).unwrap());
     assert!(!served.log_text().contains(&token));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_config_that_cant_be_written_once_approved_has_its_pairing_revoked_on_the_host() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let served = Served::start(TIMEOUT).await;
-    let mut approver = served.approver_stream().await;
-    let cursor_dir: PathBuf = served.home.path().join(".cursor");
-    std::fs::create_dir_all(&cursor_dir).unwrap();
-    let locked_dir = cursor_dir.clone();
-
-    // Once it asked, the tool's directory stops taking new files.
-    let (codes, running) = served.connect_then(Tool::Cursor, "build box", move |_| {
-        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    });
-    shown_code(codes).await;
-    let (_, offered) = approver.next().await;
-    served
-        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
-        .await;
-    let outcome = running.await.unwrap();
-    std::fs::set_permissions(&cursor_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let error = outcome.unwrap_err();
-    let RemoteConnectError::Write {
-        pairing, revoked, ..
-    } = &error
-    else {
-        panic!("expected the write to fail, got {error:?}");
-    };
-    assert_eq!(pairing, "build box");
-    assert_eq!(revoked, &Ok(()));
-    assert!(
-        served.pairing("build box").is_none(),
-        "the pairing is revoked"
-    );
-    let revocations = served.records(AuditAction::Revoke);
-    assert_eq!(revocations.len(), 1);
-    assert_eq!(revocations[0].outcome, AuditOutcome::Allowed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -850,6 +1503,35 @@ fn connect_command(home: &Path, args: &[&str]) -> std::process::Command {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"));
     command
+}
+
+/// Runs `keefast-agent connect` with `args`, approving its request as `laptop` with the
+/// default answer: whether it succeeded, and what it printed and printed as errors.
+#[cfg(unix)]
+async fn connect_approved(
+    served: &Served,
+    approver: &mut ApproverStream,
+    args: &[&str],
+) -> (bool, String, String) {
+    let child = connect_command(served.home.path(), args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (_, offered) = approver.next().await;
+    served
+        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
+        .await;
+    // Its dismissal.
+    approver.next().await;
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
 #[cfg(unix)]
@@ -916,6 +1598,34 @@ async fn the_connect_command_shows_the_code_and_says_what_it_wrote_once_approved
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn connecting_again_says_the_pairing_it_replaced_is_still_there_and_how_to_revoke_it() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let url = served.url("");
+    let args = ["cursor", "--host", url.as_str()];
+
+    let (first_ok, first, first_error) = connect_approved(&served, &mut approver, &args).await;
+    let (second_ok, second, second_error) = connect_approved(&served, &mut approver, &args).await;
+
+    assert!(first_ok, "{first_error}");
+    assert!(second_ok, "{second_error}");
+    assert!(!first.contains("still there"), "{first}");
+    assert!(second.contains("“Cursor 2”"), "{second}");
+    assert!(
+        second.contains("“Cursor” on") && second.contains("still there beside “Cursor 2”"),
+        "{second}"
+    );
+    assert!(second.contains("only in the backup"), "{second}");
+    assert!(
+        second.contains("keefast-agent pairing revoke \"Cursor\""),
+        "{second}"
+    );
+    assert!(served.pairing("Cursor").is_some());
+    assert!(served.pairing("Cursor 2").is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_connect_command_exits_non_zero_and_says_why_when_denied() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
@@ -938,6 +1648,27 @@ async fn the_connect_command_exits_non_zero_and_says_why_when_denied() {
     assert!(error.contains("denied"), "{error}");
     assert!(error.contains("Nothing was written"), "{error}");
     assert!(!Tool::Cursor.config_path(&served.home()).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connect_command_says_when_a_host_takes_no_pairing_requests() {
+    let served = Served::start_with(TIMEOUT, false).await;
+    let home = served.home.path().to_owned();
+    let url = served.url("");
+
+    let output = tokio::task::spawn_blocking(move || {
+        connect_command(&home, &["cursor", "--host", &url])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("doesn't take pairing requests"), "{error}");
+    assert!(error.contains("pairing add"), "{error}");
 }
 
 #[cfg(unix)]

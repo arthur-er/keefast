@@ -5,7 +5,7 @@
 //!                     [--tls-cert <path> --tls-key <path>] [--admin-socket <path>]
 //!                     [--admin-group <group>] [--state-dir <dir>]
 //!                     [--unattended-key-file <path>] [--unattended-password]
-//!                     [--log-max-size <size>] [--log-keep <n>]
+//!                     [--log-max-size <size>] [--log-keep <n>] [--no-pairing-requests]
 //! keefast-agent unlock [--key-file <path>] [--no-password] [--remember] [--admin-socket <path>]
 //! keefast-agent lock [--admin-socket <path>]
 //! keefast-agent status [--admin-socket <path>]
@@ -74,7 +74,7 @@ usage:
                       [--tls-cert <path> --tls-key <path>] [--admin-socket <path>]
                       [--admin-group <group>] [--state-dir <dir>]
                       [--unattended-key-file <path>] [--unattended-password]
-                      [--log-max-size <size>] [--log-keep <n>]
+                      [--log-max-size <size>] [--log-keep <n>] [--no-pairing-requests]
       Serves the Vault file as a Headless host. It starts locked: unlock it with
       `keefast-agent unlock`. Agents reach its MCP endpoint, /mcp, at --listen (127.0.0.1:7807
       by default) with an Agent pairing's token; an address other machines can reach needs
@@ -84,6 +84,8 @@ usage:
       store, and the Vault loses its protection at rest. The audit log, audit.log in
       --state-dir, is rotated when it would grow past --log-max-size (4M by default; K, M and G
       suffixes), keeping --log-keep older files (4 by default; 0 keeps none).
+      --no-pairing-requests turns off pairing requests: `keefast-agent connect` from another
+      machine then hears that this host doesn't take them.
 
   keefast-agent unlock [--key-file <path>] [--no-password] [--remember] [--admin-socket <path>]
       Unlocks the Headless host with the Master key: the password, read from the terminal
@@ -237,7 +239,7 @@ fn connect(args: &[String]) -> ExitCode {
 }
 
 fn connect_tool(args: &[String]) -> Result<(), String> {
-    use keefast_agent::connect::{Home, Shell, Tool};
+    use keefast_agent::connect::{Home, Replaced, Shell, Tool};
     use keefast_agent::pairing_request_client::{
         RemoteConnectError, RemoteHost, RequestError, connect_tool,
     };
@@ -319,21 +321,34 @@ fn connect_tool(args: &[String]) -> Result<(), String> {
             };
             return Err(format!("{error}.{hint} {NOTHING}"));
         }
-        Err(RemoteConnectError::Write {
-            error,
-            pairing,
-            revoked,
-        }) => {
-            return Err(match revoked {
+        Err(RemoteConnectError::Write(error)) => {
+            return Err(format!(
+                "{error}. The request was approved, but the host makes the pairing only once the \
+                 config holds its token, so none was made. {NOTHING}"
+            ));
+        }
+        Err(RemoteConnectError::Unconfirmed { error, removed }) => {
+            return Err(match removed {
                 Ok(()) => format!(
-                    "{error}. The pairing “{pairing}” made for it is revoked on the host. {NOTHING}"
+                    "The host made no pairing: {error}. keefast took its keefast server back out \
+                     of {}'s config. Connect again.",
+                    tool.name()
                 ),
                 Err(why) => format!(
-                    "{error}. The pairing “{pairing}” made for it couldn't be revoked on the host \
-                     ({why}): revoke it there by hand, with `keefast-agent pairing revoke` or in \
-                     the Vault's settings. {NOTHING}"
+                    "The host made no pairing: {error}. keefast couldn't take its keefast server \
+                     back out of {}'s config ({why}): its token opens nothing, so remove the \
+                     keefast server yourself, or connect again.",
+                    tool.name()
                 ),
             });
+        }
+        Err(RemoteConnectError::Unknown(why)) => {
+            return Err(format!(
+                "keefast wrote {}'s config, but couldn't tell the host ({why}), so it doesn't \
+                 know whether the pairing was made. If it was, the tool works; if not, its token \
+                 opens nothing: connect again.",
+                tool.name()
+            ));
         }
     };
     let written = &connected.connected;
@@ -375,6 +390,23 @@ fn connect_tool(args: &[String]) -> Result<(), String> {
     }
     for note in &written.notes {
         println!("{note}");
+    }
+    match (&written.replaced, &connected.replaced) {
+        (Replaced::Token(_), Some(old)) => println!(
+            "Its config held the token of the Agent pairing “{old}” on {host}, which is still \
+             there beside “{}”, its token now only in the backup. If nothing else uses it, revoke \
+             it: `keefast-agent pairing revoke \"{old}\"` on the host, or in the Vault's settings.",
+            connected.pairing
+        ),
+        (Replaced::Token(_), None) => println!(
+            "Its config held another keefast server, whose token is no Agent pairing of {host}: \
+             if it was a pairing elsewhere, that pairing still exists, its token now only in the \
+             backup. Revoke it where it was made if nothing else uses it."
+        ),
+        (Replaced::WithoutToken, _) => {
+            println!("Its config held another keefast server, with no token: it was replaced.");
+        }
+        (Replaced::Nothing, _) => {}
     }
     println!(
         "Restart {}, or reload its MCP servers, for it to see keefast.",
@@ -512,7 +544,7 @@ mod operator {
         match command {
             "serve" => serve(&Flags::new(
                 args,
-                &["--unattended-password"],
+                &["--unattended-password", "--no-pairing-requests"],
                 &[
                     "--vault",
                     "--listen",
@@ -618,6 +650,7 @@ mod operator {
                 approvers: ApproverHub::new(),
                 approver_credentials,
                 oauth,
+                pairing_requests: !flags.has("--no-pairing-requests"),
             },
         );
         for warning in warnings {

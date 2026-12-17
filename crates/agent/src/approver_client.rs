@@ -104,6 +104,9 @@ pub enum AnswerPromptError {
     /// Refused as asked, such as a wrong code or a pairing name taken: the host's reason.
     #[error("{0}")]
     Refused(String),
+    /// Reached, but the host couldn't act on it, such as while it is locked: what it said.
+    #[error("the Agent host couldn't take the answer: {0}")]
+    Failed(String),
 }
 
 /// The longest a stream stays open before it is opened afresh: a connection that died without
@@ -160,9 +163,7 @@ pub fn answer_prompt(
         200..=299 => Ok(()),
         401 => Err(AnswerPromptError::Unpaired),
         409 => Err(AnswerPromptError::Gone),
-        status => Err(AnswerPromptError::Unreachable(format!(
-            "it answered {status}"
-        ))),
+        status => Err(AnswerPromptError::Failed(format!("it answered {status}"))),
     }
 }
 
@@ -215,9 +216,8 @@ fn post_answer(host: &AgentHost, path: &str, body: String) -> Result<(), AnswerP
                 Some(message) if (400..500).contains(&status) => {
                     Err(AnswerPromptError::Refused(message))
                 }
-                _ => Err(AnswerPromptError::Unreachable(format!(
-                    "it answered {status}"
-                ))),
+                Some(message) => Err(AnswerPromptError::Failed(message)),
+                None => Err(AnswerPromptError::Failed(format!("it answered {status}"))),
             }
         }
     }

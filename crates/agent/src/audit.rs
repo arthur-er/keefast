@@ -46,16 +46,15 @@ pub enum AuditAction {
     CreateLogin,
     /// A Gateway's `PATCH /logins/{ref}`.
     UpdateLogin,
-    /// A tool on another machine asked for an Agent pairing (`keefast-agent connect`): allowed
-    /// when it was put to the Approvers, denied when it was refused at once. `pairing` is the
-    /// name it asked for, its claim, and `pairing_id` is empty.
+    /// A tool on another machine's request for an Agent pairing (`keefast-agent connect`),
+    /// answered by an Approver: allowed when approved, denied when denied, with the Approver;
+    /// `pairing` is the name it is to have and `pairing_id` is empty. Requests refused at once or
+    /// left unanswered, which anyone can make, are only counted: at most one denied record an
+    /// hour says how many, with no pairing and no tool.
     PairingRequest,
-    /// A pairing request answered: allowed when an Approver approved it and the pairing was made,
-    /// denied when one denied it or nobody approved it in time.
+    /// The Agent pairing an approved request made, once its requester confirmed it holds the
+    /// token.
     Pair,
-    /// A pairing made for a request revoked: its requester couldn't write the tool's config, or
-    /// never took the token.
-    Revoke,
     /// One a later keefast logs and this one doesn't know.
     #[serde(other)]
     Other,
@@ -76,7 +75,6 @@ impl AuditAction {
             Self::UpdateLogin => "update_login",
             Self::PairingRequest => "pairing_request",
             Self::Pair => "pair",
-            Self::Revoke => "revoke",
             Self::Other => "other",
         }
     }

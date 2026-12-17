@@ -83,6 +83,7 @@ impl Served {
                 approvers: keefast_agent::ApproverHub::new(),
                 approver_credentials: keefast_agent::ApproverCredentials::in_memory(),
                 oauth: keefast_agent::oauth::OAuthServer::in_memory(),
+                pairing_requests: true,
             },
         );
         let listen = Listen::new("127.0.0.1:0", None, None).unwrap();

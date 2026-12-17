@@ -62,6 +62,7 @@ let
     "--admin-group"
     cfg.adminGroup
   ]
+  ++ lib.optional (!cfg.pairingRequests) "--no-pairing-requests"
   ++ cfg.extraArgs;
 
   # The credentials' paths, in systemd's %d (the credentials directory), which must not be
@@ -177,6 +178,16 @@ in
           `keefast-agent log` and Approvers' Activity view reach. 0 keeps only the current file.
         '';
       };
+    };
+
+    pairingRequests = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Take pairing requests: `keefast-agent connect` on another machine asks the host for an
+        Agent pairing, which an Approver approves. Off, the host answers as if it had no such
+        endpoint, and pairings are made only with `keefast-agent pairing add`.
+      '';
     };
 
     openFirewall = mkOption {

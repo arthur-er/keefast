@@ -657,6 +657,7 @@ pub fn check(home: &Home, tool: Tool, target: &Target) -> Result<Option<Found>, 
         target,
         "kfa_checking-the-config-only",
     )?;
+    files::writable(&file)?;
     Ok(found)
 }
 

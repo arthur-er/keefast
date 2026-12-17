@@ -92,6 +92,7 @@ impl Served {
                 approvers,
                 approver_credentials: keefast_agent::ApproverCredentials::in_memory(),
                 oauth: keefast_agent::oauth::OAuthServer::in_memory(),
+                pairing_requests: true,
             },
         );
         let endpoint = McpEndpoint::start(Arc::clone(&host), listen).await.unwrap();

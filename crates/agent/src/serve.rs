@@ -210,11 +210,16 @@ fn router(host: Arc<HeadlessHost>, stop: CancellationToken, tls: bool) -> Router
             post(answer_prompt),
         )
         .with_state(Arc::clone(&host));
-    agents
+    let routes = agents
         .merge(approvers)
-        .merge(crate::gateway_endpoint::router(Arc::clone(&host)))
-        .merge(crate::pairing_request_endpoint::router(Arc::clone(&host)))
-        .merge(crate::oauth_endpoint::router(host, tls))
+        .merge(crate::gateway_endpoint::router(Arc::clone(&host)));
+    // A host that takes no pairing requests answers them as if it had never heard of them.
+    let routes = if host.takes_pairing_requests() {
+        routes.merge(crate::pairing_request_endpoint::router(Arc::clone(&host)))
+    } else {
+        routes
+    };
+    routes.merge(crate::oauth_endpoint::router(host, tls))
 }
 
 /// Serves the MCP tools over this process's standard input and output, as `keefast-agent mcp`

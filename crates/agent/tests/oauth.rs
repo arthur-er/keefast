@@ -75,6 +75,7 @@ impl Served {
                 approvers: ApproverHub::new(),
                 approver_credentials: ApproverCredentials::in_memory(),
                 oauth,
+                pairing_requests: true,
             },
         );
         let listen = Listen::new("127.0.0.1:0", None, None).unwrap();

@@ -303,7 +303,7 @@ pub struct CreatedAgentPairing {
 pub const TOKEN_PREFIX: &str = "kfa_";
 
 /// A new random bearer token: 256 bits, in URL-safe base64.
-fn new_token() -> Zeroizing<String> {
+pub(crate) fn new_token() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(bytes.as_mut()).expect("the OS random number generator is available");
     Zeroizing::new(format!(
@@ -716,6 +716,18 @@ pub trait AgentSettingsExt {
         self.create_pairing(vault, PairingKind::Gateway, name, scope, can_write)
     }
 
+    /// Creates an Agent pairing called `name` that proves itself with `credential`, with its own
+    /// subgroup as [`Self::create_agent_pairing`] makes one: for a token made and handed over
+    /// before the pairing exists, as a pairing request's is.
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError>;
+
     /// Creates an Agent pairing called `name` for the OAuth client `client`, whose tokens the
     /// Headless host it registered with keeps, with its own subgroup as
     /// [`Self::create_agent_pairing`] makes one.
@@ -849,6 +861,27 @@ impl AgentSettingsExt for Workspace {
             },
         )?;
         Ok(CreatedAgentPairing { pairing, token })
+    }
+
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError> {
+        pair_in_subgroup(
+            self,
+            vault,
+            InSubgroup {
+                name,
+                scope,
+                can_create,
+                credential,
+                kind: PairingKind::Agent,
+            },
+        )
     }
 
     fn create_oauth_agent_pairing(

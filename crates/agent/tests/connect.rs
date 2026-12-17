@@ -884,6 +884,31 @@ fn checking_a_config_connect_can_change_writes_nothing() {
     assert!(backups_of(&home, Tool::Codex).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn checking_a_config_in_a_directory_connect_cant_write_refuses_it_and_leaves_nothing_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home();
+    let text = config_fixture(Tool::Cursor);
+    let path = install(&home.home, Tool::Cursor, &text);
+    let dir = path.parent().unwrap().to_owned();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let refused = connect::check(&home.home, Tool::Cursor, &remote());
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(refused, Err(ConnectError::Io { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let left: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [path.file_name().unwrap().to_owned()]);
+}
+
 #[test]
 fn disconnect_never_says_it_took_out_a_keefast_server_still_there() {
     let server = format!(r#"{{"command": "a", "env": {{"KEEFAST_AGENT_TOKEN": "{TOKEN}"}}}}"#);

@@ -10,13 +10,16 @@
 //! 2. The host is asked for a pairing, with the SHA-256 of a verifier made here and never shown;
 //!    it answers with a code, which is shown to the user to compare with the one on their
 //!    Approver.
-//! 3. It waits for the answer: approved, the token; denied, or expired at the Approver timeout,
+//! 3. It waits for the answer: approved, a token; denied, or expired at the Approver timeout,
 //!    nothing.
-//! 4. The tool's config is written through the Connect module. If that fails, the host is asked
-//!    to revoke the pairing; if it can't be, the error says to revoke it by hand.
+//! 4. The tool's config is written through the Connect module, then the host is told so, and
+//!    only then makes the pairing with that token. If the config can't be written, nothing is
+//!    confirmed and nothing was made. If the host refuses the confirmation, the token opens
+//!    nothing, and the `keefast` server is taken back out of the config.
 //!
 //! It uses plain blocking HTTP (`ureq`), as `keefast-agent run` does, over HTTPS with the public
-//! roots or the host's own CA.
+//! roots or the host's own CA, and follows no redirect: the token comes back only from the
+//! address given.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -26,8 +29,8 @@ use zeroize::Zeroizing;
 
 use crate::connect::{self, ConnectError, Connected, Home, Target, Tool};
 use crate::pairing_request::{
-    BegunPairingRequest, LONGEST_WAIT, PAIRING_REQUESTS_PATH, PairingRequestAsk,
-    PairingRequestState, challenge_of, new_verifier,
+    BegunPairingRequest, ConfirmedPairing, LONGEST_WAIT, PAIRING_REQUESTS_PATH,
+    PairingConfirmation, PairingRequestAsk, PairingRequestState, challenge_of, new_verifier,
 };
 
 /// A Headless host, as a requester reaches it.
@@ -91,6 +94,9 @@ impl RemoteHost {
         ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                // A redirect could send the verifier, and the token, elsewhere.
+                .max_redirects(0)
+                .https_only(self.base().starts_with("https://"))
                 .tls_config(crate::trust::tls(self.certificate.as_deref()))
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_global(Some(global))
@@ -113,6 +119,13 @@ impl RemoteHost {
             .send(body)
             .map_err(|error| format!("can't reach keefast at {}: {error}", self.base()))?;
         let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(format!(
+                "keefast at {} answered with a redirect, which keefast-agent doesn't follow: give \
+                 the address it leads to",
+                self.base()
+            ));
+        }
         let text = response
             .body_mut()
             .with_config()
@@ -134,7 +147,9 @@ pub enum Refusal {
     TooMany,
     /// It couldn't be read, or named a tool the host refuses.
     Bad,
-    /// A host from before pairing requests, or something else.
+    /// The host takes no pairing requests: turned off, or from before them.
+    NotTaken,
+    /// Something else.
     Other,
 }
 
@@ -230,10 +245,17 @@ pub fn request_pairing(
     };
     let message = match refused {
         Some(refused) if !refused.message.is_empty() => refused.message,
-        _ if status == 404 || status == 405 => format!(
-            "{} doesn't take pairing requests: update keefast-agent on the host",
-            host.base()
-        ),
+        _ if status == 404 || status == 405 => {
+            return Err(RequestError::Refused {
+                refusal: Refusal::NotTaken,
+                message: format!(
+                    "{} doesn't take pairing requests: its keefast-agent was started with \
+                     --no-pairing-requests, or is too old for them. Make a pairing there with \
+                     `keefast-agent pairing add` instead",
+                    host.base()
+                ),
+            });
+        }
         _ => format!("keefast at {} answered {status}", host.base()),
     };
     Err(RequestError::Refused { refusal, message })
@@ -272,16 +294,11 @@ impl PairingRequest {
                 (_, Ok(PairingRequestState::Expired)) => return Err(RequestError::Expired),
                 (_, Ok(PairingRequestState::Gone)) | (404, _) => {
                     if let Some(why) = lost {
-                        // An answer lost on the way may have carried the token: take the
-                        // pairing it was for back, as nobody holds its token.
-                        let undone = self.undo().is_ok();
+                        // An answer lost on the way may have carried the token. Unconfirmed, it
+                        // opens nothing: the host makes no pairing for it.
                         return Err(RequestError::Unreachable(format!(
-                            "the connection to keefast dropped while waiting ({why}){}",
-                            if undone {
-                                "; the pairing approved meanwhile is revoked: connect again"
-                            } else {
-                                ""
-                            }
+                            "the connection to keefast dropped while waiting ({why}), and its \
+                             answer was lost; nothing was paired: connect again"
                         )));
                     }
                     return Err(RequestError::Gone);
@@ -300,16 +317,60 @@ impl PairingRequest {
         })
     }
 
-    /// Asks the host to revoke the pairing just handed over, when its token can't be used.
-    pub fn undo(&self) -> Result<(), String> {
-        let body =
-            Zeroizing::new(serde_json::json!({ "verifier": self.verifier.as_str() }).to_string());
-        let path = format!("{PAIRING_REQUESTS_PATH}/{}/undo", self.id);
-        match self.host.post(&path, &body, Duration::from_secs(30))? {
-            (204, _) => Ok(()),
-            (status, _) => Err(format!("keefast answered {status}")),
+    /// Tells the host the tool's config now holds `approved`'s token, so that it makes the
+    /// pairing.
+    /// `replaced` is the token the config held before, if any, for the host to name its pairing.
+    /// Asked again a few times if the host can't be reached: a confirmation is safe to repeat.
+    pub fn confirm(
+        &self,
+        approved: &Approved,
+        replaced: Option<&str>,
+    ) -> Result<ConfirmedPairing, ConfirmError> {
+        let confirmation = PairingConfirmation {
+            verifier: self.verifier.clone(),
+            token: approved.token.clone(),
+            replaced: replaced.map(|token| Zeroizing::new(token.to_owned())),
+        };
+        let body = Zeroizing::new(
+            serde_json::to_string(&confirmation).expect("a confirmation is plain JSON"),
+        );
+        let path = format!("{PAIRING_REQUESTS_PATH}/{}/confirm", self.id);
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            match self.host.post(&path, &body, Duration::from_secs(30)) {
+                Ok((200, text)) => {
+                    return serde_json::from_str(&text).map_err(|error| {
+                        ConfirmError::Unknown(format!("keefast's answer couldn't be read: {error}"))
+                    });
+                }
+                // Another confirmation of this request is making it: ask again.
+                Ok((409, _)) => last = "keefast was still making the pairing".to_owned(),
+                Ok((status, text)) => {
+                    let refused = serde_json::from_str::<Refused>(&text).ok();
+                    return Err(ConfirmError::Refused(match refused {
+                        Some(refused) if !refused.message.is_empty() => refused.message,
+                        _ => format!("keefast at {} answered {status}", self.host.base()),
+                    }));
+                }
+                Err(why) => last = why,
+            }
         }
+        Err(ConfirmError::Unknown(last))
     }
+}
+
+/// Why a confirmation made no pairing, as far as the requester can tell.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfirmError {
+    /// The host answered, and made no pairing.
+    #[error("{0}")]
+    Refused(String),
+    /// The host couldn't be reached, so whether it made the pairing isn't known.
+    #[error("{0}")]
+    Unknown(String),
 }
 
 /// What [`connect_tool`] did.
@@ -317,10 +378,13 @@ impl PairingRequest {
 pub struct RemoteConnected {
     /// The Agent pairing made on the host, by its name.
     pub pairing: String,
+    /// The Agent pairing of the host whose token the config held before, by its name: it still
+    /// exists, and its token is now only in the config's backup.
+    pub replaced: Option<String>,
     pub connected: Connected,
 }
 
-/// Why [`connect_tool`] wrote nothing.
+/// Why [`connect_tool`] connected nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteConnectError {
     /// The tool can't reach a Headless host, or its config can't be changed: nothing was asked.
@@ -328,14 +392,22 @@ pub enum RemoteConnectError {
     Config(ConnectError),
     #[error(transparent)]
     Request(RequestError),
-    /// Approved, but the config couldn't be written; `revoked` says whether the pairing was
-    /// taken back on the host.
+    /// Approved, but the config couldn't be written: nothing was confirmed, so the host made no
+    /// pairing.
+    #[error("{0}")]
+    Write(ConnectError),
+    /// The config was written, but the host refused the confirmation and made no pairing; its
+    /// token opens nothing. `removed` says whether the `keefast` server was taken back out of
+    /// the config.
     #[error("{error}")]
-    Write {
-        error: ConnectError,
-        pairing: String,
-        revoked: Result<(), String>,
+    Unconfirmed {
+        error: String,
+        removed: Result<(), String>,
     },
+    /// The config was written, but the host couldn't be reached to confirm it, so whether it made
+    /// the pairing isn't known. The config is left as written.
+    #[error("{0}")]
+    Unknown(String),
 }
 
 /// Connects `tool`, under `home`, to the Headless host `host` (whose CA, if it has its own, is
@@ -358,15 +430,30 @@ pub fn connect_tool(
     let request = request_pairing(host, tool, name).map_err(RemoteConnectError::Request)?;
     show_code(&request);
     let approved = request.wait().map_err(RemoteConnectError::Request)?;
-    match connect::connect(home, tool, &target, &approved.token) {
-        Ok(connected) => Ok(RemoteConnected {
-            pairing: approved.pairing,
+    let connected = connect::connect(home, tool, &target, &approved.token)
+        .map_err(RemoteConnectError::Write)?;
+    let replaced = match &connected.replaced {
+        connect::Replaced::Token(token) => Some(token.as_str()),
+        _ => None,
+    };
+    match request.confirm(&approved, replaced) {
+        Ok(done) => Ok(RemoteConnected {
+            pairing: done.pairing,
+            replaced: done.replaced,
             connected,
         }),
-        Err(error) => Err(RemoteConnectError::Write {
-            error,
-            revoked: request.undo(),
-            pairing: approved.pairing,
-        }),
+        Err(ConfirmError::Refused(error)) => {
+            let token = approved.token;
+            let removed = connect::disconnect(home, tool, &|held| held == token.as_str());
+            let removed = match removed.config {
+                connect::Removal::Removed { .. } | connect::Removal::NotThere { .. } => Ok(()),
+                connect::Removal::Elsewhere { file } => {
+                    Err(format!("{} was changed meanwhile", file.display()))
+                }
+                connect::Removal::Failed(error) => Err(error.to_string()),
+            };
+            Err(RemoteConnectError::Unconfirmed { error, removed })
+        }
+        Err(ConfirmError::Unknown(why)) => Err(RemoteConnectError::Unknown(why)),
     }
 }

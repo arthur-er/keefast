@@ -1,47 +1,51 @@
 //! Pairing requests: how `keefast-agent connect <tool> --host …`, on a machine that has no token
-//! yet, gets an Agent pairing from a Headless host (ADR 0016 "Narrow by default"; spec #213
-//! stories 60 to 64). This module holds the requests waiting and their rules, with no HTTP and no
-//! Vault; the endpoint (`pairing_request_endpoint`) puts them on the network, and the Headless
-//! host makes the pairing.
+//! yet, gets an Agent pairing from a Headless host (ADR 0016 "Narrow by default"; ticket #225).
+//! This module holds the requests and their rules, with no HTTP and no Vault; the endpoint
+//! (`pairing_request_endpoint`) puts them on the network, and the Headless host makes the
+//! pairing.
 //!
 //! Anyone who can reach the host can ask, as anyone can begin an OAuth consent, so a request is
 //! worth nothing until an Approver approves it, and the rules keep strangers from doing harm:
 //!
-//! - **Nothing is stored until approved.** A request lives in memory only. No pairing exists, and
-//!   nothing is written to the Vault, until an Approver approves it.
+//! - **A pairing exists only once its requester holds the token.** Approving records the
+//!   Approver's answer, in memory. The requester's wait then takes a new token; it writes the
+//!   tool's config with it and confirms, and only then does the host make the pairing, with that
+//!   token, in the Vault. A wait that drops, a requester killed, a config that can't be written,
+//!   a host restarted or a Vault locked before the confirmation: nothing was made, so nothing is
+//!   left to revoke.
 //! - **The token goes only to who asked, once.** The requester sends the SHA-256 of a secret it
-//!   made and never shows (its verifier), as PKCE does; it waits for the answer, and receives the
-//!   token, only by presenting the verifier. The first wait that finds the request approved takes
-//!   the token, which the host then forgets; any later wait finds nothing. A wrong verifier is
-//!   answered as an unknown request, so it learns nothing.
+//!   made and never shows (its verifier), as PKCE does; it waits and takes the token only by
+//!   presenting the verifier, and confirms only with the verifier and the token both. The wait that finds the request approved takes the token;
+//!   any later wait finds nothing. A newer wait with the verifier replaces an older one, as when
+//!   a connection dropped and the requester asked again. A wrong verifier is answered as an
+//!   unknown request, so it learns nothing.
 //! - **The code is for comparing, not a secret.** The host makes a short code that the requester
 //!   shows and the Approver shows beside the request, so the user approves only the request they
-//!   started. The tool and the name in a request are the requester's claims, and are shown as
-//!   such, with the address the request came from.
+//!   started. The tool and the name in a request are the requester's claims, cut to one short
+//!   line of printable text, and shown as such, with the address the request came from.
 //! - **The Approver decides everything.** A request carries only the tool and a name: the Pairing
 //!   scope, Unattended and the shells box are the Approver's answer, so nothing the requester
 //!   sends can widen what is granted. A pairing made this way never creates Entries.
 //! - **Few, and short-lived.** At most [`MAX_PAIRING_REQUESTS`] wait at once, and
-//!   [`MAX_PAIRING_REQUESTS_PER_SOURCE`] from one address; each expires with the Approver timeout.
-//!   One wait at a time per request holds a thread, for at most [`LONGEST_WAIT`].
-//! - **Undo, briefly.** If the requester can't write the tool's config once it has the token, it
-//!   may ask, with the same verifier and within [`UNDO_LIFETIME`], for the pairing to be revoked.
-//!   A token approved but never taken is revoked by the host once the request's time is up.
+//!   [`MAX_PAIRING_REQUESTS_PER_SOURCE`] from one address; each waits for an answer for the
+//!   Approver timeout. An approval waits as long for its requester to take the token, and a token
+//!   taken waits [`CONFIRM_WITHIN`] for the confirmation; then the request is forgotten.
 
 use std::net::IpAddr;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use keefast_core::GroupId;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::AgentPairingId;
+use crate::AgentCredential;
 use crate::connect::Tool;
 use crate::oauth::{CODE_ALPHABET, format_code, random_text};
 
 /// Where a requester asks for a pairing (POST), and then, under `/<id>`, waits for the answer
-/// (`/wait`) and undoes it (`/undo`).
+/// (`/wait`) and confirms it wrote the token (`/confirm`).
 pub const PAIRING_REQUESTS_PATH: &str = "/connect/requests";
 /// Where an Approver POSTs its [`PairingRequestAnswer`], at `/approver/pairing-requests/<id>`.
 pub const APPROVER_PAIRING_REQUESTS_PATH: &str = "/approver/pairing-requests";
@@ -51,15 +55,17 @@ pub const APPROVER_PAIRING_REQUESTS_PATH: &str = "/approver/pairing-requests";
 pub const MAX_PAIRING_REQUESTS: usize = 4;
 /// Requests waiting at once from one address.
 pub const MAX_PAIRING_REQUESTS_PER_SOURCE: usize = 1;
-/// How long a requester may ask for its pairing to be revoked once it took the token.
-pub const UNDO_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// How long a requester has, once it took the token, to write the tool's config and confirm.
+pub const CONFIRM_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// The longest one wait for an answer lasts: the requester asks again after it, so a proxy never
 /// sees a request idle long enough to cut it.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(20);
+/// The largest body a requester may send: a request is a tool, a short name and a hash.
+pub const MAX_REQUEST_BYTES: usize = 4096;
 /// Requests kept at all, the answered and expired ones too, until the requester reads them.
 const MAX_KEPT: usize = 32;
-/// The longest name a request is shown with, in characters.
-const MAX_NAME_CHARS: usize = 64;
+/// The longest a claim is kept, in characters.
+const MAX_CLAIM_CHARS: usize = 64;
 
 /// What a requester sends to ask for a pairing.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -142,7 +148,8 @@ pub struct PairingRequestAnswer {
 pub enum PairingRequestState {
     /// Nobody answered yet.
     Waiting { seconds_left: u32 },
-    /// Approved: the pairing's token, handed over now and never again.
+    /// Approved: the token the pairing will have once confirmed, handed over now and never
+    /// again, and the name it is to have.
     Approved {
         token: Zeroizing<String>,
         pairing: String,
@@ -151,7 +158,8 @@ pub enum PairingRequestState {
     Denied,
     /// Nobody approved it in time.
     Expired,
-    /// No such request, or not this requester's, or its token was taken already.
+    /// No such request, or not this requester's, or its token was taken already, or a newer
+    /// wait took over.
     Gone,
 }
 
@@ -167,11 +175,37 @@ impl std::fmt::Debug for PairingRequestState {
     }
 }
 
-/// Why a request wasn't taken.
+/// What a requester sends to confirm it wrote the token: its verifier, the token itself, which
+/// shows it holds it, and the token the tool's config held before, if any, so that the host can
+/// name the pairing it belongs to.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct PairingConfirmation {
+    pub verifier: Zeroizing<String>,
+    pub token: Zeroizing<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for PairingConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingConfirmation(..)")
+    }
+}
+
+/// A confirmed request: the pairing made, and the Agent pairing of this host whose token the
+/// tool's config held before, which is left as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmedPairing {
+    pub pairing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
+}
+
+/// Why a request wasn't taken. The messages never repeat what the requester sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PairingRequestError {
     #[error("{0}")]
-    Bad(String),
+    Bad(&'static str),
     #[error("too many pairing requests wait on this keefast host: try again in a minute")]
     TooMany,
     #[error(
@@ -185,7 +219,7 @@ pub enum PairingRequestError {
     NoApprover,
 }
 
-/// A request waiting, answered or expired, as the host reads it to make or log its pairing.
+/// A request as the host reads it to show, make or log its pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingPairingRequest {
     pub id: String,
@@ -195,12 +229,34 @@ pub struct PendingPairingRequest {
     pub source: Option<IpAddr>,
 }
 
-/// What [`PairingRequests::sweep`] found: requests that expired unanswered, and pairings whose
-/// token nobody took, which the host revokes.
-#[derive(Debug, Default)]
-pub struct Swept {
-    pub expired: Vec<PendingPairingRequest>,
-    pub untaken: Vec<(PendingPairingRequest, AgentPairingId)>,
+/// What an Approver approved, kept in memory until the requester confirms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    /// The name the pairing is to have, before it is made unique.
+    pub name: String,
+    pub scope: Vec<GroupId>,
+    pub unattended: bool,
+    pub shells: bool,
+    /// The Approver that approved it.
+    pub approver: String,
+}
+
+/// What a confirmation finds.
+#[derive(Debug)]
+pub enum ConfirmStep {
+    /// The pairing to make now; the caller then calls [`PairingRequests::confirmed`], or
+    /// [`PairingRequests::unconfirmed`] if it couldn't.
+    Make {
+        request: PendingPairingRequest,
+        approval: Approval,
+        credential: AgentCredential,
+    },
+    /// Confirmed already: the same answer as then.
+    Done(ConfirmedPairing),
+    /// Another confirmation is making it now.
+    Busy,
+    /// No such request for this verifier, or no token taken, or too late.
+    Gone,
 }
 
 /// The pairing requests a Headless host holds, in memory only.
@@ -214,23 +270,32 @@ struct Request {
     summary: PendingPairingRequest,
     challenge: String,
     expires: Instant,
-    /// Whether a wait is on it now: one at a time.
-    waited_on: bool,
+    /// The latest wait's number: an older wait sees it change and gives way.
+    waiter: u64,
     state: State,
 }
 
 enum State {
     Waiting,
+    /// Approved; its requester hasn't taken the token yet.
     Approved {
-        token: Zeroizing<String>,
-        pairing: AgentPairingId,
-        pairing_name: String,
-        /// When the pairing is revoked if nobody took the token.
+        approval: Approval,
         until: Instant,
     },
-    /// The token was taken; the requester may undo it until then.
-    Taken {
-        pairing: AgentPairingId,
+    /// The token was taken; the pairing is made once its requester confirms.
+    Handed {
+        approval: Approval,
+        credential: AgentCredential,
+        until: Instant,
+    },
+    /// A confirmation is making the pairing now.
+    Confirming {
+        approval: Approval,
+        credential: AgentCredential,
+        until: Instant,
+    },
+    Confirmed {
+        done: ConfirmedPairing,
         until: Instant,
     },
     Denied {
@@ -245,10 +310,12 @@ impl Request {
     /// Whether it still holds anything: once it doesn't, it is forgotten.
     fn kept(&self, now: Instant) -> bool {
         match &self.state {
-            State::Waiting | State::Approved { .. } => true,
-            State::Taken { until, .. } | State::Denied { until } | State::Expired { until } => {
-                *until > now
-            }
+            State::Waiting | State::Confirming { .. } => true,
+            State::Approved { until, .. }
+            | State::Handed { until, .. }
+            | State::Confirmed { until, .. }
+            | State::Denied { until }
+            | State::Expired { until } => *until > now,
         }
     }
 
@@ -262,7 +329,7 @@ impl Request {
 }
 
 impl PairingRequests {
-    /// Requests that expire after `lifetime`: the Approver timeout.
+    /// Requests that wait `lifetime` for an answer: the Approver timeout.
     pub fn new(lifetime: Duration) -> Self {
         Self {
             lifetime,
@@ -282,23 +349,15 @@ impl PairingRequests {
         ask: &PairingRequestAsk,
         source: Option<IpAddr>,
     ) -> Result<(BegunPairingRequest, PendingPairingRequest), PairingRequestError> {
-        let tool = Tool::from_id(ask.tool.trim()).ok_or_else(|| {
-            PairingRequestError::Bad(format!(
-                "keefast doesn't know the tool {:?}: give one of {}",
-                ask.tool,
-                tool_ids()
-            ))
-        })?;
-        if !tool.reaches_headless_host() {
-            return Err(PairingRequestError::Bad(format!(
-                "{} can't reach a Headless host from its config",
-                tool.name()
-            )));
-        }
+        let tool = Tool::from_id(ask.tool.trim())
+            .filter(|tool| tool.reaches_headless_host())
+            .ok_or(PairingRequestError::Bad(
+                "keefast connects claude-code, codex, cursor, vscode and gemini-cli to a Headless \
+                 host, and no other tool",
+            ))?;
         if !is_challenge(&ask.challenge) {
             return Err(PairingRequestError::Bad(
-                "keefast needs the SHA-256 of a verifier, in URL-safe base64 without padding"
-                    .to_owned(),
+                "keefast needs the SHA-256 of a verifier, in URL-safe base64 without padding",
             ));
         }
         let name = shown_name(&ask.name).unwrap_or_else(|| tool.name().to_owned());
@@ -330,7 +389,7 @@ impl PairingRequests {
             summary: summary.clone(),
             challenge: ask.challenge.clone(),
             expires: now + self.lifetime,
-            waited_on: false,
+            waiter: 0,
             state: State::Waiting,
         });
         let begun = BegunPairingRequest {
@@ -346,128 +405,101 @@ impl PairingRequests {
         let now = Instant::now();
         self.requests()
             .iter()
-            .find(|request| {
-                request.summary.id == id
-                    && matches!(request.state, State::Waiting)
-                    && request.expires > now
-            })
+            .find(|request| request.is_waiting(id, now))
             .map(|request| request.summary.clone())
     }
 
-    /// Approves the request `id` with the pairing just made for it: its requester's next wait
-    /// takes `token`. False if it no longer waits, when the caller revokes the pairing.
-    pub fn approve(
-        &self,
-        id: &str,
-        pairing: AgentPairingId,
-        pairing_name: &str,
-        token: Zeroizing<String>,
-    ) -> bool {
+    /// Records `approval` for the request `id`, if it still waits: the first answer takes it,
+    /// and any other finds it gone. Nothing is made until its requester confirms.
+    pub fn approve(&self, id: &str, approval: Approval) -> Option<PendingPairingRequest> {
         let now = Instant::now();
         let mut requests = self.requests();
-        let Some(request) = requests.iter_mut().find(|request| {
-            request.summary.id == id
-                && matches!(request.state, State::Waiting)
-                && request.expires > now
-        }) else {
-            return false;
-        };
+        let request = requests
+            .iter_mut()
+            .find(|request| request.is_waiting(id, now))?;
         request.state = State::Approved {
-            token,
-            pairing,
-            pairing_name: pairing_name.to_owned(),
+            approval,
             until: now + self.lifetime,
         };
+        let summary = request.summary.clone();
         drop(requests);
         self.changed.notify_all();
-        true
+        Some(summary)
     }
 
-    /// Denies the request `id`; false if it no longer waits.
-    pub fn deny(&self, id: &str) -> bool {
+    /// Denies the request `id`, if it still waits.
+    pub fn deny(&self, id: &str) -> Option<PendingPairingRequest> {
         let now = Instant::now();
         let mut requests = self.requests();
-        let Some(request) = requests.iter_mut().find(|request| {
-            request.summary.id == id
-                && matches!(request.state, State::Waiting)
-                && request.expires > now
-        }) else {
-            return false;
-        };
+        let request = requests
+            .iter_mut()
+            .find(|request| request.is_waiting(id, now))?;
         request.state = State::Denied {
             until: now + self.lifetime,
         };
+        let summary = request.summary.clone();
         drop(requests);
         self.changed.notify_all();
-        true
+        Some(summary)
     }
 
     /// Waits up to `longest` (and never past [`LONGEST_WAIT`]) for the request `id` to be
-    /// answered, for the requester holding `verifier`. Approved, the token is handed over now,
-    /// and the request keeps only what an undo needs.
+    /// answered, for the requester holding `verifier`. Approved, a new token is handed over now,
+    /// once; the pairing is made with it when the requester confirms. A later wait with the same
+    /// verifier replaces this one, which then answers [`PairingRequestState::Gone`].
     pub fn wait(&self, id: &str, verifier: &str, longest: Duration) -> PairingRequestState {
         let started = Instant::now();
         let longest = longest.min(LONGEST_WAIT);
         let mut requests = self.requests();
-        let Some(at) = requests
-            .iter()
-            .position(|request| request.summary.id == id && request.verified_by(verifier))
+        let Some(request) = requests
+            .iter_mut()
+            .find(|request| request.summary.id == id && request.verified_by(verifier))
         else {
             return PairingRequestState::Gone;
         };
-        // One wait at a time: a second is told the request is gone, and holds no thread.
-        if requests[at].waited_on {
-            return PairingRequestState::Gone;
-        }
-        requests[at].waited_on = true;
+        request.waiter += 1;
+        let ticket = request.waiter;
+        // An older wait, perhaps on a connection that dropped, gives way to this one.
+        self.changed.notify_all();
         loop {
             let now = Instant::now();
             // The vector may have changed while waiting: find the request again.
             let Some(request) = requests.iter_mut().find(|request| request.summary.id == id) else {
                 return PairingRequestState::Gone;
             };
+            if request.waiter != ticket {
+                return PairingRequestState::Gone;
+            }
             // An expired request is left waiting for [`Self::sweep`], which tells the host so
-            // that it dismisses and logs it.
-            let answer = match &request.state {
-                State::Waiting if request.expires <= now => Some(PairingRequestState::Expired),
-                State::Waiting => {
-                    let left = request.expires.saturating_duration_since(now);
-                    let waited = now.duration_since(started);
-                    if waited >= longest {
-                        Some(PairingRequestState::Waiting {
-                            seconds_left: whole_seconds(left),
-                        })
-                    } else {
-                        None
-                    }
+            // that it dismisses it.
+            match &request.state {
+                State::Waiting if request.expires <= now => return PairingRequestState::Expired,
+                State::Waiting if now.duration_since(started) >= longest => {
+                    return PairingRequestState::Waiting {
+                        seconds_left: whole_seconds(request.expires.saturating_duration_since(now)),
+                    };
                 }
+                State::Waiting => {}
                 State::Approved { .. } => {
-                    let taken = std::mem::replace(&mut request.state, State::Denied { until: now });
-                    let State::Approved {
-                        token,
-                        pairing,
-                        pairing_name,
-                        ..
-                    } = taken
+                    let State::Approved { approval, .. } =
+                        std::mem::replace(&mut request.state, State::Expired { until: now })
                     else {
                         unreachable!("matched above")
                     };
-                    request.state = State::Taken {
-                        pairing,
-                        until: now + UNDO_LIFETIME,
+                    let token = crate::settings::new_token();
+                    let pairing = approval.name.clone();
+                    request.state = State::Handed {
+                        approval,
+                        credential: AgentCredential::token(&token),
+                        until: now + CONFIRM_WITHIN,
                     };
-                    Some(PairingRequestState::Approved {
-                        token,
-                        pairing: pairing_name,
-                    })
+                    return PairingRequestState::Approved { token, pairing };
                 }
-                State::Taken { .. } => Some(PairingRequestState::Gone),
-                State::Denied { .. } => Some(PairingRequestState::Denied),
-                State::Expired { .. } => Some(PairingRequestState::Expired),
-            };
-            if let Some(answer) = answer {
-                request.waited_on = false;
-                return answer;
+                State::Handed { .. } | State::Confirming { .. } | State::Confirmed { .. } => {
+                    return PairingRequestState::Gone;
+                }
+                State::Denied { .. } => return PairingRequestState::Denied,
+                State::Expired { .. } => return PairingRequestState::Expired,
             }
             let until_expiry = request.expires.saturating_duration_since(now);
             let until_done = longest.saturating_sub(now.duration_since(started));
@@ -480,67 +512,120 @@ impl PairingRequests {
         }
     }
 
-    /// The pairing to revoke for the requester holding `verifier`, who took the token of the
-    /// request `id` and couldn't use it. Only once, and only within [`UNDO_LIFETIME`].
-    pub fn undo(
-        &self,
-        id: &str,
-        verifier: &str,
-    ) -> Option<(PendingPairingRequest, AgentPairingId)> {
+    /// The requester holding `verifier` confirms it wrote the token of the request `id`: what to
+    /// do about it. Safe to repeat: once confirmed, the same answer.
+    pub fn confirm(&self, id: &str, verifier: &str, token: &str) -> ConfirmStep {
         let now = Instant::now();
         let mut requests = self.requests();
-        let at = requests.iter().position(|request| {
-            request.summary.id == id
-                && request.verified_by(verifier)
-                && matches!(request.state, State::Taken { until, .. } if until > now)
-        })?;
-        let request = requests.remove(at);
-        let State::Taken { pairing, .. } = request.state else {
-            unreachable!("found Taken above")
+        let Some(request) = requests
+            .iter_mut()
+            .find(|request| request.summary.id == id && request.verified_by(verifier))
+        else {
+            return ConfirmStep::Gone;
         };
-        Some((request.summary, pairing))
+        match &request.state {
+            State::Handed {
+                until, credential, ..
+            } if *until > now && credential.accepts_token(token) => {
+                let State::Handed {
+                    approval,
+                    credential,
+                    until,
+                } = std::mem::replace(&mut request.state, State::Expired { until: now })
+                else {
+                    unreachable!("matched above")
+                };
+                request.state = State::Confirming {
+                    approval: approval.clone(),
+                    credential: credential.clone(),
+                    until,
+                };
+                ConfirmStep::Make {
+                    request: request.summary.clone(),
+                    approval,
+                    credential,
+                }
+            }
+            State::Confirming { .. } => ConfirmStep::Busy,
+            State::Confirmed { done, .. } => ConfirmStep::Done(done.clone()),
+            _ => ConfirmStep::Gone,
+        }
     }
 
-    /// Marks the requests nobody answered in time as expired, takes back tokens nobody took in
-    /// time, and forgets what nobody needs any longer.
-    pub fn sweep(&self) -> Swept {
+    /// The pairing for the request `id` was made: a confirmation repeated gets `done`.
+    pub fn confirmed(&self, id: &str, done: ConfirmedPairing) {
         let now = Instant::now();
-        let mut swept = Swept::default();
+        if let Some(request) = self.requests().iter_mut().find(|request| {
+            request.summary.id == id && matches!(request.state, State::Confirming { .. })
+        }) {
+            request.state = State::Confirmed {
+                done,
+                until: now + CONFIRM_WITHIN,
+            };
+        }
+    }
+
+    /// The pairing for the request `id` couldn't be made: its requester may confirm again.
+    pub fn unconfirmed(&self, id: &str) {
+        let mut requests = self.requests();
+        let Some(request) = requests.iter_mut().find(|request| {
+            request.summary.id == id && matches!(request.state, State::Confirming { .. })
+        }) else {
+            return;
+        };
+        let State::Confirming {
+            approval,
+            credential,
+            until,
+        } = std::mem::replace(
+            &mut request.state,
+            State::Expired {
+                until: Instant::now(),
+            },
+        )
+        else {
+            unreachable!("matched above")
+        };
+        request.state = State::Handed {
+            approval,
+            credential,
+            until,
+        };
+    }
+
+    /// Marks the requests nobody answered in time as expired, and returns them; forgets what
+    /// nobody needs any longer, approvals whose token nobody took and tokens nobody confirmed
+    /// among them, which left nothing in the Vault.
+    pub fn sweep(&self) -> Vec<PendingPairingRequest> {
+        let now = Instant::now();
+        let mut expired = Vec::new();
         let mut requests = self.requests();
         for request in requests.iter_mut() {
-            match &request.state {
-                State::Waiting if request.expires <= now => {
-                    request.state = State::Expired {
-                        until: now + self.lifetime,
-                    };
-                    swept.expired.push(request.summary.clone());
-                }
-                State::Approved { until, .. } if *until <= now => {
-                    let State::Approved { pairing, .. } = std::mem::replace(
-                        &mut request.state,
-                        State::Expired {
-                            until: now + self.lifetime,
-                        },
-                    ) else {
-                        unreachable!("matched above")
-                    };
-                    swept.untaken.push((request.summary.clone(), pairing));
-                }
-                _ => {}
+            if matches!(request.state, State::Waiting) && request.expires <= now {
+                request.state = State::Expired {
+                    until: now + self.lifetime,
+                };
+                expired.push(request.summary.clone());
             }
         }
         requests.retain(|request| request.kept(now));
         drop(requests);
-        if !swept.expired.is_empty() {
+        if !expired.is_empty() {
             self.changed.notify_all();
         }
-        swept
+        expired
     }
 
     fn requests(&self) -> MutexGuard<'_, Vec<Request>> {
         self.requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Request {
+    fn is_waiting(&self, id: &str, now: Instant) -> bool {
+        self.summary.id == id && matches!(self.state, State::Waiting) && self.expires > now
     }
 }
 
@@ -556,16 +641,6 @@ pub fn new_verifier() -> Zeroizing<String> {
     Zeroizing::new(random_text(32))
 }
 
-/// The ids of the tools a request may name.
-fn tool_ids() -> String {
-    Tool::ALL
-        .into_iter()
-        .filter(|tool| tool.reaches_headless_host())
-        .map(Tool::id)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// A SHA-256 in URL-safe base64 without padding: 43 characters.
 fn is_challenge(challenge: &str) -> bool {
     challenge.len() == 43
@@ -574,18 +649,63 @@ fn is_challenge(challenge: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// A requested name as it may be shown: on one line, cut to [`MAX_NAME_CHARS`], without `/`,
-/// which would make a path of its subgroup; `None` when nothing is left.
-fn shown_name(name: &str) -> Option<String> {
-    let shown: String = name
-        .trim()
+/// A claimed name as it may be shown, logged and given to a pairing: printable text on one line,
+/// cut to 64 characters, without `/`, which would make a path of its subgroup; `None` when
+/// nothing is left.
+pub fn shown_name(name: &str) -> Option<String> {
+    // Line breaks and tabs are spaces, not hidden: "a\nb" reads "a b", not "ab".
+    let visible: String = name
         .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| if c == '/' { '-' } else { c })
-        .take(MAX_NAME_CHARS)
+        .map(|c| match c {
+            '/' => '-',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .filter(|&c| !hidden(c))
+        .collect();
+    let shown: String = visible
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_CLAIM_CHARS)
         .collect();
     let shown = shown.trim().to_owned();
     (!shown.is_empty()).then_some(shown)
+}
+
+/// Whether `c` is no printable text: a control character, a format character (bidirectional
+/// controls, zero-width characters and the rest of Unicode's Cf), a line or paragraph separator,
+/// a private-use character or a noncharacter. These can make a name read as something else.
+fn hidden(c: char) -> bool {
+    let code = u32::from(c);
+    c.is_control()
+        || matches!(
+            code,
+            0xAD | 0x600..=0x605
+                | 0x61C
+                | 0x6DD
+                | 0x70F
+                | 0x890..=0x891
+                | 0x8E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x206F
+                | 0xE000..=0xF8FF
+                | 0xFDD0..=0xFDEF
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+                | 0xF0000..
+        )
+        || code & 0xFFFE == 0xFFFE
 }
 
 /// A code no other request kept has.
@@ -606,4 +726,24 @@ fn new_code(requests: &[Request]) -> String {
 /// Rounded up: a request just made has the whole timeout.
 fn whole_seconds(left: Duration) -> u32 {
     u32::try_from(left.as_secs() + u64::from(left.subsec_nanos() > 0)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_name;
+
+    #[test]
+    fn a_claimed_name_keeps_only_printable_text_on_one_line() {
+        assert_eq!(
+            shown_name("Claude Code\u{202e}\u{200b}\u{2066} verified\u{feff}\tby\nkeefast")
+                .as_deref(),
+            Some("Claude Code verified by keefast")
+        );
+        assert_eq!(shown_name("\u{200b}\u{202e}  ").as_deref(), None);
+        assert_eq!(shown_name("a/b").as_deref(), Some("a-b"));
+        assert_eq!(
+            shown_name(&"x".repeat(500)).map(|name| name.len()),
+            Some(64)
+        );
+    }
 }
