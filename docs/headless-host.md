@@ -132,15 +132,38 @@ over it.
 4. Once approved, the host hands a new token to `connect`, once, and keeps only its hash.
    `connect` writes the tool's config as the desktop's Connect does, backing it up first, then
    confirms to the host that it holds the token. Only then does the host make the pairing, as
-   the Approver chose. If the write fails, `connect` confirms nothing and no pairing is made. If
-   the host refuses the confirmation (its Vault was locked meanwhile, or the pairing couldn't be
-   saved), `connect` takes its keefast server back out of the config.
+   the Approver chose. If the write fails, `connect` confirms nothing and no pairing is made.
+
+The confirmation names the token the config held before, if any, only by its SHA-256, as a Vault
+keeps a token: that token may be another host's, or a Vault's on the tool's machine, and never
+leaves the machine. The host uses the hash to name its own pairing, if the token is one of its
+own.
+
+If the host refuses the confirmation (its Vault was locked meanwhile, a Group chosen is gone, or
+the pairing couldn't be saved), it made no pairing. `connect` puts back the keefast server the
+config held before, as it was, or takes its own back out if there was none, and says which. If
+it can't, as when the config was changed meanwhile, it says so and names the backup of the
+config as it was. Only keefast's own refusal counts as one. A proxy's error or a dropped
+connection says nothing of whether the pairing was made, and a confirmation is safe to repeat,
+so `connect` asks again. If keefast never answers, `connect` leaves the config as written and
+says the pairing may or may not exist: `keefast-agent pairing list` on the host shows it if it
+does, and `keefast-agent pairing revoke "<name>"` removes it.
 
 **A pairing is in the Vault only once its requester has confirmed it holds the token.** Until
 then the host keeps the request, and the Approver's answer, in memory alone: a requester killed
 after approval, a connection dropped while waiting, a token nobody collects, or a host restarted
-in between leaves no pairing behind, and nothing to revoke. A token handed over and never
-confirmed opens nothing, and is forgotten five minutes later.
+in between leaves no pairing behind, and nothing to revoke. An approval waits for its requester
+to collect the token for the Approver timeout (60 seconds); a token collected waits five minutes
+for its confirmation. A token handed over and never confirmed opens nothing.
+
+A wait whose requester left goes on on the host for up to 20 seconds. If the approval lands
+meanwhile, that wait takes the token with it: the approval is wasted, nothing is paired, and the
+requester, asking again, is told to connect again.
+
+If the Vault can't be saved when the requester confirms, the host revokes the new pairing in
+memory at once and refuses the confirmation. The next save that succeeds still writes two
+things of it: its subgroup in the Agent group, empty, and its record marked revoked, which no
+token opens.
 
 Denied, expired at the Approver timeout (60 seconds, as a prompt), refused because no Approver
 is online, or the Vault locked: `connect` says which, exits non-zero, and writes nothing. If
@@ -154,19 +177,32 @@ with the request. The token is handed, once, only to whoever proves it has the s
 ask gets nothing, and a newer wait for the same request replaces an older one. The confirmation
 needs the secret and the token both. The tool, the name and the request's other fields can't
 widen what the Approver grants. The name asked for is cut to 64 characters and stripped of
-anything that isn't printable text (bidirectional and zero-width characters, the rest of
-Unicode's format characters, controls) before an Approver sees it or it names a pairing; the
-host never repeats what a request sent in its answers.
+anything that isn't printable text before an Approver sees it or it names a pairing:
+bidirectional and zero-width characters, the rest of Unicode's format characters and
+default-ignorable code points, letters that show as blank (the Hangul fillers, the blank Braille
+pattern), and controls. With nothing visible left, the pairing is named after the tool. A request
+keefast can't read, or for a tool it doesn't connect, is refused (400) before anything of the
+host is looked at, so it learns nothing of the host's state. The host never repeats what a
+request sent in its answers.
 
 The host keeps at most four requests waiting, and one per source address; it forgets each that
 nobody answers at the Approver timeout. The source address is the peer's, or, when the peer is on
 loopback (a proxy such as `tailscale serve` on the same machine), the one its `X-Forwarded-For`
 names. Behind a proxy on another address, every requester shares that proxy's address, so only
 one request waits at a time; over IPv6 a requester can use many addresses, so only the total of
-four means anything. The request endpoints are `POST /connect/requests`,
-`/connect/requests/<id>/wait` and `/connect/requests/<id>/confirm`, on the address Agents use;
-they need no token, take only `application/json` bodies of at most 4 KiB, and follow no
-redirects (nor does `connect`, which also never goes from HTTPS to HTTP).
+four means anything.
+
+**A stranger can keep every slot taken.** Anyone who can reach the host with four addresses,
+or one IPv6 /64, can keep four requests waiting all the time. Real requests are then refused as
+too many, and every Approver shows four requests, until you turn pairing requests off or put the
+host out of the stranger's reach, as on a tailnet.
+
+The request endpoints are `POST /connect/requests`, `/connect/requests/<id>/wait` and
+`/connect/requests/<id>/confirm`, on the address Agents use. They need no token. They take only
+`application/json` bodies of at most 4 KiB, and refuse any request with an `Origin` header, which
+a browser sends with every POST: no web page can ask, wait or confirm, one on a name that
+resolves to the host (DNS rebinding) included. They follow no redirects, nor does `connect`,
+which also never goes from HTTPS to HTTP.
 
 Pairing requests are on by default. `keefast-agent serve --no-pairing-requests` turns them off:
 the endpoints answer as if they weren't there, and `connect` says the host doesn't take pairing
@@ -439,8 +475,10 @@ an Approver's answer (`pairing_request`, approved or denied, with the Approver, 
 the address it came from, marked unverified), and the pairing made once its requester confirmed
 (`pair`). Requests refused at once (no Approver online, the Vault locked, too many waiting) and
 requests nobody answered aren't recorded one by one, as anyone who reaches the host could send
-them: they are counted, and written as one record at most once an hour
-(`N pairing requests refused or left unanswered`). The log is
+them. They are counted, and written as one record (`N pairing requests refused or left
+unanswered`): the first at once, then what was counted since once the hour is up, which `serve`
+checks every minute. Locking the Vault, or stopping `serve` (SIGTERM or Ctrl-C), writes what is
+counted at once, so none is lost. A request keefast can't read isn't counted. The log is
 append-only and readable only by the host's user. Read it over the admin socket:
 
 ```sh

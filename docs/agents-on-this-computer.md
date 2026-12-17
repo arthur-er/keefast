@@ -100,8 +100,11 @@ written; Cancel while it waits denies the request, and whatever is approved afte
 written nor paired. What the tool's config holds already is said before connecting, as for a
 Vault here: an Agent pairing of an unlocked Vault on this computer is revoked once the host has
 made the new one, a Gateway pairing is left, and a pairing of the host itself stays, named once
-connected, for you to revoke there. Claude Desktop can't reach a host elsewhere, so it is
-offered only this computer.
+connected, for you to revoke there. The token the config held before never goes to the host:
+only its SHA-256 does, for the host to recognise its own. If the host refuses to make the
+pairing, keefast puts back what the config held before; if the host's answer is lost, keefast
+leaves the config as written and says how to check on the host whether the pairing exists.
+Claude Desktop can't reach a host elsewhere, so it is offered only this computer.
 
 On a machine without the desktop app, run `keefast-agent connect` there: see
 [Connecting a tool from another machine](headless-host.md#connecting-a-tool-from-another-machine).
