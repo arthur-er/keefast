@@ -2,7 +2,8 @@
 
 use keefast_core::{DEFAULT_BROWSER_GROUP, Group};
 use keefast_workspace::{
-    self as ws, LoginTarget as WsLoginTarget, SaveStatus, SyncStatus, Workspace,
+    self as ws, LoginTarget as WsLoginTarget, SaveStatus, SaveTrouble, SyncStatus, WatchError,
+    Workspace,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -36,6 +37,8 @@ pub struct WorkspaceSnapshot {
     pub tags: Vec<String>,
     /// A Vault waiting to lock until the user says what to do with its unsaved changes.
     pub pending_lock: Option<PendingLock>,
+    /// keefast waiting to quit until the user says what to do with unsaved changes.
+    pub pending_quit: Option<PendingQuit>,
     pub pending_pairing: Option<PendingPairing>,
     pub pending_access: Option<PendingAccess>,
     pub pending_login: Option<PendingLogin>,
@@ -93,6 +96,61 @@ impl From<SyncStatus> for SyncState {
     }
 }
 
+/// Why a Vault's last save or sync didn't go through, in words to show. Never the Storage
+/// provider's own message: nothing a server sent back, no address and no token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultTrouble {
+    pub reason: String,
+    /// Whether connecting the Dropbox account again fixes it.
+    pub reconnect: bool,
+}
+
+impl From<SaveTrouble> for VaultTrouble {
+    fn from(trouble: SaveTrouble) -> Self {
+        let reason = match trouble {
+            SaveTrouble::Unreachable => {
+                "The Vault file can't be reached. Check your connection.".to_owned()
+            }
+            SaveTrouble::NotConnected => "No Dropbox account is connected.".to_owned(),
+            SaveTrouble::AccessRevoked => "Dropbox no longer lets keefast in.".to_owned(),
+            SaveTrouble::FileGone => {
+                "The Vault file is gone: moved, renamed or deleted elsewhere.".to_owned()
+            }
+            SaveTrouble::Conflict => {
+                "The Vault file kept changing while keefast saved it.".to_owned()
+            }
+            SaveTrouble::CantMerge => "The Vault file was changed elsewhere with another master \
+                                       key, so its changes can't be Merged."
+                .to_owned(),
+            SaveTrouble::Full => "Your Dropbox is full.".to_owned(),
+            SaveTrouble::ServiceError => "Dropbox reported an error.".to_owned(),
+            SaveTrouble::SecretStore => "The OS secret store isn't available, so keefast can't \
+                                         stay connected to Dropbox."
+                .to_owned(),
+            SaveTrouble::Disk(kind) => {
+                format!("Reading or writing the file on this machine failed: {kind}.")
+            }
+            SaveTrouble::Encryption => {
+                "The Vault can't be encrypted with its encryption settings.".to_owned()
+            }
+        };
+        Self {
+            reason,
+            reconnect: trouble.needs_reconnect(),
+        }
+    }
+}
+
+/// Why the Vault file isn't watched for changes made elsewhere, in words to show.
+pub fn unwatched_reason(error: WatchError) -> String {
+    let why = match error {
+        WatchError::Limit => "the OS's limit on watched files is reached",
+        WatchError::Unsupported => "the OS can't watch its folder, as on some network drives",
+    };
+    format!("keefast isn't told when the Vault file changes elsewhere: {why}.")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum VaultState {
@@ -117,6 +175,11 @@ pub struct VaultSummary {
     /// When the Vault last synced with its Vault file in Dropbox, in seconds since 1970 UTC.
     /// `None` for a local Vault file, a locked Vault, and until a sync goes through.
     pub last_synced: Option<f64>,
+    /// Why the last save or sync didn't go through, until one does.
+    pub trouble: Option<VaultTrouble>,
+    /// Why the Vault file isn't watched for changes made elsewhere, when it could be but isn't:
+    /// the user checks it by hand meanwhile.
+    pub unwatched: Option<String>,
     /// Entries in the Vault, outside the Recycle Bin too; 0 unless unlocked.
     pub entry_count: u32,
     pub root_group: Option<GroupId>,
@@ -165,6 +228,24 @@ pub struct PendingLock {
     /// Whether the user may call the lock off: not when idle time, the OS locking or a suspend
     /// asked for it, since whoever is at the keyboard may not be the user.
     pub can_cancel: bool,
+    /// Whether the Vault closes rather than locks once the user has answered.
+    pub closing: bool,
+}
+
+/// The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
+/// don't quit (`answer_quit`).
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingQuit {
+    pub vaults: Vec<UnsavedVault>,
+}
+
+/// A Vault with unsaved changes, as quitting asks about it.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsavedVault {
+    pub vault: VaultId,
+    pub vault_name: String,
 }
 
 /// A pending browser request, by number. Answer the one in the snapshot.
@@ -337,6 +418,8 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
                 save_failed: open.save_failed(),
                 sync_status: open.sync_status().map(Into::into),
                 last_synced: open.last_synced().map(seconds),
+                trouble: open.trouble().map(Into::into),
+                unwatched: open.watch_error().map(unwatched_reason),
                 entry_count: match locking {
                     true => 0,
                     false => vault.root().all_entries().count() as u32,
@@ -361,13 +444,15 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         .chain(workspace.locked_vaults().map(|locked| VaultSummary {
             id: locked.id().into(),
             name: locked.display_name(),
-            location: locked.location().into(),
+            location: location_view(workspace, locked.location()),
             state: VaultState::Locked,
             unsaved_changes: false,
             saving: false,
             save_failed: false,
             sync_status: None,
             last_synced: None,
+            trouble: None,
+            unwatched: None,
             entry_count: 0,
             root_group: None,
             recycle_bin: None,
@@ -383,13 +468,28 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         view: View::from_workspace(&workspace.view()),
         save_status: workspace.save_status().into(),
         vault_to_unlock: workspace.vault_to_unlock().map(Into::into),
-        recent_vaults: workspace.closed_recent_vaults().map(Into::into).collect(),
+        recent_vaults: workspace
+            .closed_recent_vaults()
+            .map(|location| location_view(workspace, location))
+            .collect(),
         tags: workspace.tags().into_iter().map(str::to_owned).collect(),
         pending_lock: workspace.pending_lock().map(|vault| PendingLock {
             vault: vault.into(),
             vault_name: crate::core::vault_name(workspace, vault),
             can_cancel: workspace.can_cancel_lock(vault),
+            closing: workspace.vault(vault).is_some_and(|open| open.is_closing()),
         }),
+        pending_quit: Some(workspace.pending_quit())
+            .filter(|vaults| !vaults.is_empty())
+            .map(|vaults| PendingQuit {
+                vaults: vaults
+                    .into_iter()
+                    .map(|vault| UnsavedVault {
+                        vault: vault.into(),
+                        vault_name: crate::core::vault_name(workspace, vault),
+                    })
+                    .collect(),
+            }),
         pending_pairing: workspace.pending_pairing().map(|pending| PendingPairing {
             id: RequestId::of(pending.id.as_u64()),
             vault: pending.vault.into(),
@@ -423,6 +523,18 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
         dropbox_available: workspace.dropbox().is_some(),
         config_error: workspace.config_error().map(ToString::to_string),
     }
+}
+
+/// A Vault file's location to offer for unlocking, with the Key file that last unlocked it while
+/// that Key file is still there: one on a drive that isn't plugged in is offered again once it
+/// is, and stays remembered meanwhile.
+fn location_view(workspace: &Workspace, location: &ws::VaultLocation) -> LocationView {
+    let mut view = LocationView::from(location);
+    view.key_file = workspace
+        .remembered_key_file(location)
+        .filter(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned());
+    view
 }
 
 fn asked_entries(
@@ -618,7 +730,9 @@ pub async fn group_for_new_items(core: Core<'_>, scope: Scope) -> ApiResult<Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{show_view, snapshot};
+    use keefast_workspace::{SaveTrouble, WatchError};
+
+    use super::{VaultTrouble, show_view, snapshot, unwatched_reason};
     use crate::core::tests::core;
     use crate::dto::{Color, Scope, View};
 
@@ -637,5 +751,27 @@ mod tests {
         let shown = core.read(|workspace| snapshot(workspace, core.revision()));
         assert!(shown.revision >= revision);
         assert_eq!(shown.view, view);
+    }
+
+    #[test]
+    fn a_failed_sync_says_why_and_offers_to_reconnect_only_when_that_fixes_it() {
+        let revoked = VaultTrouble::from(SaveTrouble::AccessRevoked);
+        assert!(revoked.reconnect);
+        assert!(revoked.reason.contains("no longer lets keefast in"));
+        assert!(VaultTrouble::from(SaveTrouble::NotConnected).reconnect);
+        let offline = VaultTrouble::from(SaveTrouble::Unreachable);
+        assert!(!offline.reconnect);
+        assert!(offline.reason.contains("Check your connection"));
+        let disk = VaultTrouble::from(SaveTrouble::Disk(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            disk.reason,
+            "Reading or writing the file on this machine failed: permission denied."
+        );
+    }
+
+    #[test]
+    fn a_vault_file_that_cant_be_watched_says_why() {
+        assert!(unwatched_reason(WatchError::Limit).contains("limit on watched files"));
+        assert!(unwatched_reason(WatchError::Unsupported).contains("network drives"));
     }
 }

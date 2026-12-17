@@ -10,6 +10,10 @@
 //! With a `form`, such as `payment`, the search finds only Entries with data that fills that
 //! kind of form, such as a Card (`keefast-fill-form`, ADR 0010), and an empty query lists them
 //! all, up to the palette's few: a Vault holds few of them, and the palette lists them by name.
+//!
+//! The popup searches too, also on a tab with no site, such as a new tab page or a PDF: a search
+//! naming no `url` leaves out no Entry for being denied a site, since there is none, and reaches
+//! the same Vaults. Each result names its Vault, as the user sees it in keefast.
 
 use keefast_core::{
     AccessDecision, BrowserEntry, DefaultAccessPolicy, EntryId, EntrySearch, EntrySort, Site,
@@ -17,7 +21,9 @@ use keefast_core::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{BrowserReply, BrowserSession, Candidate, ProtocolError, Request, browser_hash, text};
+use super::{
+    Allowed, BrowserReply, BrowserSession, Candidate, ProtocolError, Request, browser_hash, text,
+};
 use crate::{OpenVault, VaultId, Workspace};
 
 /// The most Entries a search answers with: the palette shows the best few.
@@ -32,6 +38,9 @@ pub struct PickRequest {
     /// The hosts the Access decision is remembered for: the site's, and its form's if it
     /// submits elsewhere.
     hosts: Vec<String>,
+    /// The Pairings the extension picked with, as name and key: the Entry given stays the
+    /// site's on this connection only while one of them still pairs it with the Vault.
+    keys: Vec<(String, String)>,
     /// Whether to add the site to the Entry's URLs.
     add_url: bool,
     /// The `id` the extension sent, echoed back.
@@ -51,13 +60,19 @@ impl BrowserSession {
         request: &Map<String, Value>,
     ) -> Result<BrowserReply, ProtocolError> {
         let (request, message) = self.decrypt(request)?;
-        let site = Site::parse(text(&message, "url")).ok_or(ProtocolError::NoUrlProvided)?;
-        let hosts = hosts(&site, text(&message, "submitUrl"));
+        let url = text(&message, "url");
+        // No site, no Access decisions to honour: nothing is denied it.
+        let hosts = if url.is_empty() {
+            Vec::new()
+        } else {
+            let site = Site::parse(url).ok_or(ProtocolError::NoUrlProvided)?;
+            hosts(&site, text(&message, "submitUrl"))
+        };
         let keys = keys(&message);
         let search = EntrySearch::new(text(&message, "query"));
         let form = text(&message, "form");
         let fills: Vec<_> = workspace.fills_for(form).collect();
-        let found: Vec<(VaultId, BrowserEntry)> = if search.is_empty() && form.is_empty() {
+        let found: Vec<(&OpenVault, BrowserEntry)> = if search.is_empty() && form.is_empty() {
             Vec::new()
         } else {
             let offered = searchable(workspace, &keys).flat_map(|open| {
@@ -66,10 +81,11 @@ impl BrowserSession {
                     .entries_for_browsers()
                     .into_iter()
                     .filter(move |found| {
-                        found.entry.access_decision(hosts) != Some(AccessDecision::Deny)
+                        (hosts.is_empty()
+                            || found.entry.access_decision(hosts) != Some(AccessDecision::Deny))
                             && (form.is_empty() || fills.iter().any(|fill| fill.is_on(found.entry)))
                     })
-                    .map(move |found| (open.id, found))
+                    .map(move |found| (open, found))
             });
             search.rank(offered, |(_, found)| found.entry, EntrySort::Title)
         };
@@ -78,7 +94,7 @@ impl BrowserSession {
             .take(MAX_RESULTS)
             .map(
                 |(
-                    _,
+                    open,
                     BrowserEntry {
                         entry, group_path, ..
                     },
@@ -89,6 +105,7 @@ impl BrowserSession {
                         "login": entry.username(),
                         "url": entry.url(),
                         "group": group_path.join(" / "),
+                        "vault": open.display_name(),
                         "hasTotp": matches!(entry.totp(), Some(Ok(_))),
                     })
                 },
@@ -127,6 +144,7 @@ impl BrowserSession {
             entry,
             site,
             hosts,
+            keys,
             add_url: message.get("addUrl") == Some(&Value::Bool(true)),
             id: text(&message, "id").to_owned(),
             request,
@@ -134,8 +152,10 @@ impl BrowserSession {
     }
 
     /// The reply giving the picked Entry to the site, as `get-logins` gives Entries, with its
-    /// current TOTP code if it has TOTP.
-    fn picked_reply(&self, workspace: &Workspace, pick: &PickRequest) -> String {
+    /// current TOTP code if it has TOTP. The Entry is given to the site on this connection, as
+    /// `get-logins` gives it, so `get-totp` answers for it on the site's next step, such as its
+    /// 2FA page.
+    fn picked_reply(&mut self, workspace: &Workspace, pick: &PickRequest) -> String {
         let Some(open) = workspace.readable_vault(pick.vault) else {
             return self.error(&pick.request, ProtocolError::DatabaseNotOpened);
         };
@@ -143,6 +163,13 @@ impl BrowserSession {
         let Some(found) = found.iter().find(|found| found.entry.id() == pick.entry) else {
             return self.error(&pick.request, ProtocolError::NoLoginsFound);
         };
+        self.allowed.insert(
+            (pick.vault, pick.entry),
+            Allowed::Pick {
+                hosts: pick.hosts.clone(),
+                keys: pick.keys.clone(),
+            },
+        );
         let candidate = Candidate {
             vault: pick.vault,
             found: SiteEntry {
@@ -165,12 +192,13 @@ impl BrowserSession {
 
 impl Workspace {
     /// Gives the Entry the user picked in the command palette to the site: remembers it as
-    /// allowed there, adds the site to its URLs if asked, and returns the reply.
+    /// allowed there, adds the site to its URLs if asked, and returns the reply together with
+    /// whether the Vault was edited.
     pub(super) fn give_picked_entry(
         &mut self,
-        session: &BrowserSession,
+        session: &mut BrowserSession,
         pick: &PickRequest,
-    ) -> String {
+    ) -> (String, bool) {
         let edited = self.edit(pick.vault, |vault, now| {
             vault.remember_access(pick.entry, &pick.hosts, AccessDecision::Allow, now)?;
             if pick.add_url {
@@ -179,9 +207,12 @@ impl Workspace {
             Ok(())
         });
         if edited.is_err() {
-            return session.error(&pick.request, ProtocolError::NoLoginsFound);
+            return (
+                session.error(&pick.request, ProtocolError::NoLoginsFound),
+                false,
+            );
         }
-        session.picked_reply(self, pick)
+        (session.picked_reply(self, pick), true)
     }
 }
 

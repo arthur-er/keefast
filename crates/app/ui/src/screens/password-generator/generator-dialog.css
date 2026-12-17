@@ -1,0 +1,7 @@
+/* The standalone Password Generator: password generator A's popover body in a dialog. */
+
+@layer components {
+  .dialog.gp-standalone { width: 420px; }
+  .gp-standalone-title { display: flex; align-items: center; gap: 8px; padding: 16px 16px 4px; font-size: var(--text-md); }
+  .gp-standalone-title svg.lucide { color: var(--fg-2); }
+}

@@ -1,7 +1,7 @@
 //! The Companion extension's command palette over keefast's protocol extensions:
 //! `keefast-search-entries` finding Entries in the paired Vaults whatever their site, and
 //! `keefast-pick-entry` giving the one the user picks to the site, the pick remembered as its
-//! Access decision.
+//! Access decision. The popup searches the same way, also on a tab with no site, naming none.
 //!
 //! The Vault is KeePassXC's browser fixture: "Example", "Remembered" and "Shown again" are for
 //! https://example.com, "Other site" for https://other.test, and "Hidden", "In hidden group"
@@ -12,11 +12,11 @@ mod support;
 use std::sync::Arc;
 
 use keefast_core::{AccessDecision, DefaultAccessPolicy, EntryId};
-use keefast_workspace::{ConnectionId, UnlockSecrets, VaultId, Workspace};
+use keefast_workspace::{ConnectionId, SaveStatus, UnlockSecrets, VaultId, Workspace};
 use secrecy::ExposeSecret;
 use serde_json::Value;
 use support::extension::{FakeExtension, Sent};
-use support::{BROWSER_KDBX, FakeStorage, PASSWORD, personal_vault};
+use support::{BROWSER_KDBX, FakeClipboard, FakeStorage, PASSWORD, personal_vault};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 const UNRELATED: &str = "https://unrelated.test/sign-in";
@@ -204,6 +204,75 @@ fn only_vaults_the_extension_is_paired_with_are_searched() {
 }
 
 #[test]
+fn search_results_name_the_vault_each_entry_is_in() {
+    let mut browser = Browser::paired();
+    let name = browser
+        .workspace
+        .vault(browser.vault)
+        .unwrap()
+        .display_name();
+    let sent = browser
+        .extension
+        .search_entries("other", UNRELATED, &[browser.key()]);
+
+    let message = browser.send(&sent);
+
+    assert!(!name.is_empty());
+    assert_eq!(message["entries"][0]["vault"], name.as_str());
+}
+
+/// The titles of the Entries searching for `query` with no site finds, as from the popup on a
+/// new tab page.
+fn search_without_site(browser: &mut Browser, query: &str, keys: &[(&str, &str)]) -> Vec<String> {
+    let sent = browser.extension.search_entries_without_site(query, keys);
+    titles(&browser.send(&sent))
+}
+
+#[test]
+fn searching_with_no_site_finds_entries_whatever_their_site_and_no_password() {
+    let mut browser = Browser::paired();
+    let key = (browser.pairing.0.clone(), browser.pairing.1.clone());
+    let keys = [(key.0.as_str(), key.1.as_str())];
+
+    assert_eq!(
+        search_without_site(&mut browser, "other", &keys),
+        ["Other site"]
+    );
+    // Denied evil.example.com, but no site asks for it here.
+    assert_eq!(
+        search_without_site(&mut browser, "remembered", &keys),
+        ["Remembered"]
+    );
+    assert!(search_without_site(&mut browser, "", &keys).is_empty());
+
+    let sent = browser
+        .extension
+        .search_entries_without_site("other", &keys);
+    let entry = &browser.send(&sent)["entries"][0];
+    assert!(entry.get("password").is_none());
+    assert!(entry.get("totp").is_none());
+}
+
+#[test]
+fn searching_with_no_site_reaches_only_what_a_search_for_a_site_does() {
+    let mut browser = Browser::paired();
+    let key = (browser.pairing.0.clone(), browser.pairing.1.clone());
+    let keys = [(key.0.as_str(), key.1.as_str())];
+
+    assert!(search_without_site(&mut browser, "hidden", &keys).is_empty());
+    assert!(search_without_site(&mut browser, "deleted", &keys).is_empty());
+    let stranger = FakeExtension::new().id_key();
+    assert!(search_without_site(&mut browser, "other", &[("Home", &stranger)]).is_empty());
+
+    let vault = browser.vault;
+    browser
+        .workspace
+        .set_default_access_policy(vault, DefaultAccessPolicy::AlwaysDeny)
+        .unwrap();
+    assert!(search_without_site(&mut browser, "other", &keys).is_empty());
+}
+
+#[test]
 fn picking_an_entry_gives_it_to_the_site() {
     let mut browser = Browser::paired();
     let sent = browser.pick("Other site", UNRELATED, false);
@@ -308,4 +377,36 @@ fn an_unpaired_extension_cannot_pick() {
         .pick_entry(&uuid, UNRELATED, &[("Home", &stranger)], false);
 
     assert_eq!(browser.error(&sent), "15");
+}
+
+#[test]
+fn a_pick_tells_the_app_it_edited_the_vault_so_autosave_saves_the_site_and_access_decision() {
+    let mut browser = Browser::paired();
+    // The Pairing saved, only the pick leaves the Vault with unsaved changes.
+    browser.workspace.save_vault(browser.vault).unwrap();
+    browser.workspace.set_autosave(true);
+
+    let search = browser
+        .extension
+        .search_entries("other", UNRELATED, &[browser.key()]);
+    let searched = browser.workspace.handle_browser_request_with_clipboard(
+        CONNECTION,
+        &search.json,
+        &mut FakeClipboard::default(),
+    );
+    assert!(!searched.edited);
+    assert!(browser.workspace.begin_autosaves().is_empty());
+
+    let pick = browser.pick("Other site", UNRELATED, true);
+    let picked = browser.workspace.handle_browser_request_with_clipboard(
+        CONNECTION,
+        &pick.json,
+        &mut FakeClipboard::default(),
+    );
+    assert!(picked.edited);
+    let mut saves = browser.workspace.begin_autosaves();
+    assert_eq!(saves.len(), 1);
+    let finished = saves.pop().unwrap().run();
+    browser.workspace.finish_save(finished).unwrap();
+    assert_eq!(browser.workspace.save_status(), SaveStatus::Saved);
 }

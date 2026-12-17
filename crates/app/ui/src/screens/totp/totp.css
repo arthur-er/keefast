@@ -41,6 +41,17 @@
   .tt-prev.is-empty svg.lucide { width: 14px; height: 14px; }
   .tt-prev .ring { width: 18px; height: 18px; -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px); mask: radial-gradient(circle, transparent 5.5px, #000 6px); }
 
+  .ix.is-drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+  .tt-copy { all: unset; display: inline-flex; align-items: center; gap: 0.45em; border-radius: var(--r-sm); padding: 2px 6px; margin: 0 -6px; cursor: default; }
+  .tt-copy svg.lucide { width: 13px; height: 13px; color: var(--fg-2); opacity: 0; transition: opacity var(--dur) var(--ease); }
+  .tt-copy:hover, .tt-copy:focus-visible { background: var(--bg-hover); }
+  .tt-copy:hover svg.lucide, .tt-copy:focus-visible svg.lucide { opacity: 1; }
+  .tt-move { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .tt-move-head { display: flex; align-items: center; gap: 4px; }
+  .tt-move .lbl { font-size: var(--text-sm); color: var(--fg-2); }
+  .tt-qr { display: flex; align-items: center; gap: 16px; }
+  .tt-qr svg { width: 168px; height: 168px; flex: none; border-radius: var(--r-sm); }
+
   /* In Vault browser C's quick tiles */
   .C-qt .tt-tile-btn { position: absolute; right: 6px; bottom: 6px; }
   .C-qt .tt-tile-btn.is-on { color: var(--accent-fg); background: var(--accent-bg); }

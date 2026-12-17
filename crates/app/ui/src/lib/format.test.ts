@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeExpiry, formatDate, formatSize, highlight, hostOf, timeAgo } from "./format";
+import { describeExpiry, formatDate, formatDateTime, formatSize, highlight, hostOf, linkRuns, timeAgo } from "./format";
 
 const at = (iso: string) => Date.parse(iso) / 1000;
 const NOW = at("2026-10-09T12:00:00");
@@ -58,5 +58,31 @@ describe("highlight", () => {
     expect(highlight("GitHub", "hub")).toEqual({ before: "Git", match: "Hub", after: "" });
     expect(highlight("GitHub", "  ")).toBeNull();
     expect(highlight("GitHub", "lab")).toBeNull();
+  });
+});
+
+describe("formatDateTime", () => {
+  it("gives the exact date and time, to the second", () => {
+    expect(formatDateTime(at("2026-10-07T14:32:05"))).toBe("Oct 7, 2026, 14:32:05");
+  });
+});
+
+describe("linkRuns", () => {
+  it("finds http and https addresses, leaving the punctuation that ends a sentence", () => {
+    expect(linkRuns("Reset at https://help.example/reset. Or (see http://a.example/x).")).toEqual([
+      { text: "Reset at ", link: false },
+      { text: "https://help.example/reset", link: true },
+      { text: ". Or (see ", link: false },
+      { text: "http://a.example/x", link: true },
+      { text: ").", link: false },
+    ]);
+    // A bracket the address opened stays in it.
+    expect(linkRuns("https://en.example/wiki/Foo_(bar)").map((run) => run.text)).toEqual(["https://en.example/wiki/Foo_(bar)"]);
+  });
+
+  it("leaves every other scheme as text", () => {
+    for (const text of ["javascript:alert(1)", "file:///etc/passwd", "ftp://files.example", "example.org", "https://"]) {
+      expect(linkRuns(text).every((run) => !run.link), text).toBe(true);
+    }
   });
 });

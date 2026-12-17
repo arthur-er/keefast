@@ -2,12 +2,20 @@
 // keefast does, so the client can be tested without a browser or the app.
 import nacl from "tweetnacl";
 import { decodeBase64, encodeBase64, incrementNonce } from "../src/crypto";
-import type { Entry, NativePort } from "../src/keefast";
+import type { CopyableField, Entry, NativePort } from "../src/keefast";
 
 type Message = Record<string, unknown>;
 
 /** An Entry as keefast has it, with the current code of its TOTP if it has one. */
-export type FakeEntry = Omit<Entry, "hasTotp" | "group"> & { totp?: string; group?: string };
+export type FakeEntry = Omit<Entry, "hasTotp" | "group"> & {
+  totp?: string;
+  group?: string;
+  /** The Entry's URL, as search results carry it. */
+  url?: string;
+};
+
+/** The name keefast shows the first Vault by, which search results carry. */
+export const FIRST_VAULT = "Personal";
 
 /** An Entry with a Card: its values by `autocomplete` token, and the hosts it is denied. */
 export interface FakeCard {
@@ -18,13 +26,29 @@ export interface FakeCard {
   denied?: string[];
 }
 
+/** A Vault open in keefast besides the first, with its own hash, Pairings and Entries. */
+export interface FakeVault {
+  hash: string;
+  /** Pairings as name and identification key. */
+  pairings: Map<string, string>;
+  /** Entries by site host. */
+  entries: Map<string, FakeEntry[]>;
+}
+
 export class FakeKeefast {
   running = true;
   locked = false;
-  /** Pairings as name and identification key. */
+  /** The first open Vault's Pairings, as name and identification key. */
   pairings = new Map<string, string>();
-  /** Entries by site host. */
+  /** The first open Vault's Entries, by site host. */
   entries = new Map<string, FakeEntry[]>();
+  /** The Vaults open after the first. */
+  otherVaults: FakeVault[] = [];
+  /**
+   * The Vault keefast shows, which it deals with the browser in: 0 for the first, else one more
+   * than its place in `otherVaults`.
+   */
+  shownVault = 0;
   /** The password the generator makes, or undefined when its settings can't make one. */
   generated: string | undefined = "G3nerated!";
   /** The name the user gives the next Pairing, or undefined to deny it. */
@@ -45,9 +69,17 @@ export class FakeKeefast {
   cards: FakeCard[] = [];
   /** The Cards given to fill a form, with the page and the frame they were given for. */
   filledForms: { uuid: string; url: string; frameUrl: string }[] = [];
+  /** The fields keefast copied to the clipboard itself, for the context menu. */
+  copied: { uuid: string; field: CopyableField; value: string }[] = [];
+  /** The generated passwords keefast copied to the clipboard itself (`keefast-copy-generated`). */
+  copiedGenerated: string[] = [];
+  /** How many times keefast came to the front for the extension (`keefast-focus-app`). */
+  focused = 0;
   connections = 0;
   received: Message[] = [];
   private held: (() => void)[] = [];
+  /** The connections still open, to tell them keefast's news or end them. */
+  private open = new Set<{ broadcast(action: string): void; close(): void }>();
 
   connect = (): NativePort => {
     this.connections += 1;
@@ -57,10 +89,13 @@ export class FakeKeefast {
     const proven = new Set<string>();
     /** The Entries given for a site on this connection, whose TOTP keefast gives. */
     const given = new Set<string>();
+    /** The passwords the generator made on this connection, which keefast may copy. */
+    const generatedHere = new Set<string>();
     const messageListeners: ((message: object) => void)[] = [];
     const disconnectListeners: (() => void)[] = [];
     let open = true;
     const close = () => {
+      this.open.delete(connection);
       if (open) {
         open = false;
         disconnectListeners.forEach((listener) => listener());
@@ -69,6 +104,12 @@ export class FakeKeefast {
     const reply = (message: object) => {
       queueMicrotask(() => open && messageListeners.forEach((listener) => listener(message)));
     };
+    const connection = {
+      // keefast's news answers no request: no requestID, and nothing encrypted.
+      broadcast: (action: string) => reply({ action }),
+      close: () => close(),
+    };
+    this.open.add(connection);
     const encrypted = (request: Message, fields: Message) => {
       const nonce = incrementNonce(decodeBase64(request.nonce as string));
       if (this.wrongNonce) nonce[0] = (nonce[0]! + 7) % 256;
@@ -120,13 +161,19 @@ export class FakeKeefast {
       );
       const message = JSON.parse(new TextDecoder().decode(opened!)) as Message;
       this.received.push(message);
+      if (message.action === "keefast-focus-app") {
+        // Answered while every Vault is locked: it is how the user gets to unlock keefast.
+        this.focused += 1;
+        reply(encrypted(request, {}));
+        return;
+      }
       if (this.locked) {
         reply(error(request, 1));
         return;
       }
       switch (message.action) {
         case "get-databasehash":
-          reply(encrypted(request, { hash: "vault-hash" }));
+          reply(encrypted(request, { hash: this.shown().hash }));
           return;
         case "associate": {
           const name = this.pairingName;
@@ -134,23 +181,29 @@ export class FakeKeefast {
             reply(error(request, 6));
             return;
           }
-          this.pairings.set(name, message.idKey as string);
-          reply(encrypted(request, { hash: "vault-hash", id: name }));
+          const vault = this.shown();
+          vault.pairings.set(name, message.idKey as string);
+          reply(encrypted(request, { hash: vault.hash, id: name }));
           return;
         }
         case "test-associate": {
-          const paired = this.pairings.get(message.id as string) === message.key;
-          if (paired) proven.add(message.id as string);
+          // As keefast does, the Vault it shows first, else the first open that knows it.
+          const vault = [this.shown(), ...this.vaults()].find(
+            ({ pairings }) => pairings.get(message.id as string) === message.key,
+          );
+          if (vault) proven.add(message.id as string);
           reply(
-            paired ? encrypted(request, { hash: "vault-hash", id: message.id }) : error(request, 8),
+            vault ? encrypted(request, { hash: vault.hash, id: message.id }) : error(request, 8),
           );
           return;
         }
         case "get-logins": {
           const keys = message.keys as { id: string; key: string }[];
-          const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
           const host = new URL(message.url as string).host;
-          const entries = (paired && this.entries.get(host)) || [];
+          // Only the Vaults the extension is paired with.
+          const entries = this.vaults()
+            .filter(({ pairings }) => keys.some(({ id, key }) => pairings.get(id) === key))
+            .flatMap((vault) => vault.entries.get(host) ?? []);
           const answer = () => {
             entries.forEach(({ uuid }) => given.add(uuid));
             reply(
@@ -230,12 +283,13 @@ export class FakeKeefast {
           reply(
             encrypted(request, {
               count: found.length,
-              entries: found.map(({ uuid, name, username, totp, group }) => ({
+              entries: found.map(({ uuid, name, username, totp, group, url }) => ({
                 uuid,
                 name,
                 login: username,
-                url: "",
+                url: url ?? "",
                 group: group ?? "",
+                vault: FIRST_VAULT,
                 hasTotp: totp !== undefined,
               })),
             }),
@@ -252,6 +306,7 @@ export class FakeKeefast {
             return;
           }
           this.picked.push({ uuid, url: message.url as string, addUrl: message.addUrl === true });
+          given.add(uuid);
           reply(
             encrypted(request, {
               count: 1,
@@ -303,13 +358,80 @@ export class FakeKeefast {
           );
           return;
         }
+        case "keefast-copy-field": {
+          // Only from an Entry the site may have: one of its own, or one picked for it.
+          const keys = message.keys as { id: string; key: string }[];
+          const paired = keys.some(({ id, key }) => this.pairings.get(id) === key);
+          const uuid = message.uuid as string;
+          const field = message.field as CopyableField;
+          // Naming no site, from any Entry a search could find.
+          const host = message.url === undefined ? undefined : new URL(message.url as string).host;
+          const pickedHere = this.picked.some(
+            (pick) => pick.uuid === uuid && new URL(pick.url).host === host,
+          );
+          const reachable =
+            host === undefined
+              ? this.allEntries()
+              : [...(this.entries.get(host) ?? []), ...(pickedHere ? this.allEntries() : [])];
+          const entry = paired ? reachable.find((entry) => entry.uuid === uuid) : undefined;
+          if (!entry) {
+            reply(error(request, 15));
+            return;
+          }
+          const value =
+            field === "username"
+              ? entry.username
+              : field === "password"
+                ? entry.password
+                : (entry.totp ?? "");
+          if (value !== "") this.copied.push({ uuid, field, value });
+          reply(encrypted(request, { copied: value !== "" }));
+          return;
+        }
+        case "lock-database": {
+          // Only from an extension that proved a Pairing on this connection.
+          if (proven.size === 0) {
+            reply(error(request, 8));
+            return;
+          }
+          reply(encrypted(request, {}));
+          queueMicrotask(() => this.lock());
+          return;
+        }
         case "generate-password":
+          if (this.generated !== undefined) generatedHere.add(this.generated);
           reply(
             this.generated === undefined
               ? error(request, 6)
               : encrypted(request, { password: this.generated }),
           );
           return;
+        case "keefast-generate-password": {
+          // A password that says what it was asked for.
+          if (this.generated === undefined) {
+            reply(error(request, 6));
+            return;
+          }
+          const length = typeof message.length === "number" ? message.length : undefined;
+          const symbols = message.symbols === false ? "" : "!";
+          const password = `${this.generated.replace("!", "")}${symbols}`.padEnd(length ?? 0, "x");
+          generatedHere.add(password);
+          reply(encrypted(request, { password }));
+          return;
+        }
+        case "keefast-copy-generated": {
+          // Only a password made here, for an extension that proved a Pairing here.
+          const password = message.password as string;
+          if (proven.size === 0) {
+            reply(error(request, 8));
+          } else if (!generatedHere.has(password)) {
+            reply(error(request, 15));
+          } else {
+            this.copiedGenerated.push(password);
+            reply(encrypted(request, { copied: true }));
+          }
+          return;
+        }
         default:
           reply(error(request, 12));
       }
@@ -321,12 +443,46 @@ export class FakeKeefast {
       onDisconnect: (listener) => disconnectListeners.push(listener),
       disconnect: () => {
         open = false;
+        this.open.delete(connection);
       },
     };
   };
 
   private allEntries(): FakeEntry[] {
     return [...this.entries.values()].flat();
+  }
+
+  /** The open Vaults, the first first. */
+  private vaults(): FakeVault[] {
+    const first = { hash: "vault-hash", pairings: this.pairings, entries: this.entries };
+    return [first, ...this.otherVaults];
+  }
+
+  /** The Vault keefast shows. */
+  private shown(): FakeVault {
+    return this.vaults()[this.shownVault]!;
+  }
+
+  /** Locks every Vault, and tells every extension connected, as keefast does. */
+  lock(): void {
+    this.locked = true;
+    this.announce("database-locked");
+  }
+
+  /** Unlocks the Vaults, and tells every extension connected. */
+  unlock(): void {
+    this.locked = false;
+    this.announce("database-unlocked");
+  }
+
+  /** Sends every extension connected a message that answers no request. */
+  announce(action: string): void {
+    this.open.forEach((connection) => connection.broadcast(action));
+  }
+
+  /** Ends every connection, as the native host going away does. */
+  disconnectAll(): void {
+    [...this.open].forEach((connection) => connection.close());
   }
 
   /** Answers the held `get-logins` requests. */

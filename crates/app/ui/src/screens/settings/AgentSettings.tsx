@@ -264,11 +264,17 @@ export function PairAgentDialog({ vault, settings, onClose }: { vault: VaultId; 
 
 /** A pairing just made, with its token, which keefast shows only now. */
 function TokenDialog({ name, token, who, onClose, children }: { name: string; token: string; who: string; onClose: () => void; children: ReactNode }) {
-  const copy = () =>
-    navigator.clipboard.writeText(token).then(
-      () => toast("Token copied", { icon: "check" }),
-      () => toast("The token couldn't be copied: select it and copy it.", { icon: "error" }),
-    );
+  const copy = async () => {
+    try {
+      const copied = await api.copyText(token, true);
+      toast(
+        copied.clearsInSeconds !== null ? <>Token copied<span className="subtle"> · clipboard clears in</span></> : "Token copied",
+        { icon: "clipboard", seconds: copied.clearsInSeconds ?? undefined },
+      );
+    } catch {
+      toast("The token couldn't be copied: select it and copy it.", { icon: "error" });
+    }
+  };
   return (
     <Dialog
       open

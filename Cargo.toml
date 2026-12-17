@@ -66,6 +66,10 @@ notify = "8"
 percent-encoding = "2"
 keepass = "0.15"
 psl = "2"
+# TOTP QR codes, on this machine only (crates/workspace/src/totp_qr.rs): drawing one, and reading
+# one from a picture. Both are small and pure Rust; reading takes the pixels `image` decoded.
+qrcodegen = "1.8"
+rqrr = { version = "0.11", default-features = false }
 quick-xml = "0.42"
 rust-argon2 = "3"
 salsa20 = "0.11"

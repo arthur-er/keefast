@@ -1,5 +1,5 @@
-//! Copying an Entry's username or password, and clearing it from the clipboard again, with
-//! the clock and the clipboard faked.
+//! Copying an Entry's fields, secrets marked to be kept out of clipboard history, and clearing
+//! them from the clipboard again, with the clock and the clipboard faked.
 
 mod support;
 
@@ -120,7 +120,9 @@ fn a_copied_password_is_cleared_after_30_seconds() {
     );
 
     h.wait(1);
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
+    assert_eq!(h.clipboard.writes(), [true]);
     assert_eq!(h.workspace.clipboard_clears_in(), None);
 }
 
@@ -131,7 +133,8 @@ fn a_copied_username_is_cleared_too() {
 
     h.wait(30);
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
 }
 
 #[test]
@@ -157,7 +160,8 @@ fn copying_again_restarts_the_wait() {
     assert_eq!(h.clipboard.text(), Some(h.github_password().as_str()));
 
     h.wait(20);
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
 }
 
 #[test]
@@ -172,7 +176,8 @@ fn the_wait_is_configurable() {
     assert_eq!(h.clipboard.text(), Some(h.github_password().as_str()));
 
     h.wait(1);
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
 }
 
 #[test]
@@ -231,7 +236,8 @@ fn quitting_clears_a_copied_password_at_once() {
 
     h.workspace.clear_clipboard_now(&mut h.clipboard);
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
     assert_eq!(h.workspace.clipboard_clears_in(), None);
 }
 
@@ -290,7 +296,8 @@ fn a_copied_totp_code_is_cleared_like_a_password() {
 
     h.wait(30);
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
 }
 
 #[test]
@@ -327,7 +334,8 @@ fn a_copied_custom_field_is_cleared_like_a_password() {
 
     h.wait(30);
 
-    assert_eq!(h.clipboard.text(), Some(""));
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
 }
 
 #[test]
@@ -343,4 +351,208 @@ fn a_custom_field_the_entry_does_not_have_is_not_copied() {
 
     assert_eq!(result, Err(CopyError::Empty));
     assert_eq!(h.clipboard.text(), None);
+}
+
+#[test]
+fn copying_a_password_asks_the_os_to_keep_it_out_of_clipboard_history() {
+    let mut h = harness();
+
+    h.copy(CopyField::Password);
+
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+}
+
+#[test]
+fn copying_a_totp_code_asks_the_os_to_keep_it_out_of_clipboard_history() {
+    let mut h = harness();
+    let totp = Totp::new("JBSWY3DPEHPK3PXP", TotpAlgorithm::Sha1, 6, 30).unwrap();
+    h.workspace
+        .set_totp(h.vault, h.github, Some(&totp))
+        .unwrap();
+
+    h.copy(CopyField::TotpCode);
+
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+}
+
+#[test]
+fn copying_a_username_or_url_lets_clipboard_history_keep_it() {
+    let mut h = harness();
+
+    h.copy(CopyField::Username);
+    assert_eq!(h.clipboard.sensitive(), Some(false));
+
+    h.copy(CopyField::Url);
+    assert_eq!(h.clipboard.sensitive(), Some(false));
+}
+
+#[test]
+fn protected_custom_fields_and_card_fields_are_kept_out_of_clipboard_history_and_others_are_not() {
+    let mut h = harness();
+    let mut fields = EntryFields::from(h.workspace.entry(h.vault, h.github).unwrap());
+    let custom = |name: &str, value: &str, protected| CustomField {
+        name: name.to_owned(),
+        value: value.to_owned().into(),
+        protected,
+    };
+    fields.custom_fields = vec![
+        custom("Card number", "4111 1111 1111 1111", true),
+        custom("Cardholder", "ADA LOVELACE", false),
+        custom("Expiry", "08/31", false),
+        custom("CVV", "737", true),
+        custom("PIN", "8271", true),
+        custom("Account note", "primary", false),
+    ];
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+
+    for (index, expected_sensitive) in [
+        (0, true),
+        (1, false),
+        (2, false),
+        (3, true),
+        (4, true),
+        (5, false),
+    ] {
+        h.copy(CopyField::CustomField(index));
+        assert_eq!(h.clipboard.sensitive(), Some(expected_sensitive));
+    }
+}
+
+#[test]
+fn clearing_empties_the_clipboard_rather_than_copying_an_empty_string() {
+    let mut h = harness();
+    h.copy(CopyField::Password);
+
+    h.workspace.clear_clipboard_now(&mut h.clipboard);
+
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
+    // The password was the only thing written: no empty string for clipboard history.
+    assert_eq!(h.clipboard.writes(), [true]);
+}
+
+#[test]
+fn clearing_now_leaves_a_copy_alone_when_clearing_is_turned_off() {
+    let mut h = harness_with(AppConfig {
+        clipboard_clear_after: None,
+        ..AppConfig::default()
+    });
+    h.copy(CopyField::Password);
+
+    h.workspace.clear_clipboard_now(&mut h.clipboard);
+
+    assert_eq!(h.clipboard.text(), Some(h.github_password().as_str()));
+    assert_eq!(h.clipboard.clears(), 0);
+}
+
+#[test]
+fn a_copied_pairing_token_is_sensitive_and_cleared_like_a_password() {
+    let mut h = harness();
+
+    h.workspace
+        .copy_text(&mut h.clipboard, "kfa_pairing-token", true)
+        .unwrap();
+    assert_eq!(h.clipboard.text(), Some("kfa_pairing-token"));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+    assert_eq!(
+        h.workspace.clipboard_clears_in(),
+        Some(Duration::from_secs(30))
+    );
+
+    h.wait(30);
+    assert_eq!(h.clipboard.text(), None);
+    assert_eq!(h.clipboard.clears(), 1);
+}
+
+#[test]
+fn empty_text_is_not_copied() {
+    let mut h = harness();
+    h.clipboard.copy_elsewhere("a shopping list");
+
+    let result = h.workspace.copy_text(&mut h.clipboard, "", true);
+
+    assert_eq!(result, Err(CopyError::Empty));
+    assert_eq!(h.clipboard.text(), Some("a shopping list"));
+    assert_eq!(h.workspace.clipboard_clears_in(), None);
+}
+
+#[test]
+fn copying_the_notes_keeps_them_out_of_clipboard_history_and_clears_them() {
+    let mut h = harness();
+    let mut fields = EntryFields::from(h.workspace.entry(h.vault, h.github).unwrap());
+    fields.notes = "Recovery codes: 1234 5678".to_owned();
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+
+    h.copy(CopyField::Notes);
+    assert_eq!(h.clipboard.text(), Some("Recovery codes: 1234 5678"));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+
+    h.wait(30);
+    assert_eq!(h.clipboard.text(), None);
+}
+
+#[test]
+fn copying_another_url_copies_that_one() {
+    let mut h = harness();
+    let mut fields = EntryFields::from(h.workspace.entry(h.vault, h.github).unwrap());
+    fields.custom_fields = vec![
+        CustomField {
+            name: "KP2A_URL".to_owned(),
+            value: "https://gist.github.com".to_owned().into(),
+            protected: false,
+        },
+        CustomField {
+            name: "KP2A_URL_1".to_owned(),
+            value: "https://api.github.com".to_owned().into(),
+            protected: false,
+        },
+    ];
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+
+    h.copy(CopyField::AdditionalUrl(1));
+    assert_eq!(h.clipboard.text(), Some("https://api.github.com"));
+    assert_eq!(h.clipboard.sensitive(), Some(false));
+
+    // One kept in a protected field is copied as that field is: out of clipboard history.
+    fields.custom_fields[1].protected = true;
+    h.workspace
+        .update_entry(h.vault, h.github, &fields)
+        .unwrap();
+    h.copy(CopyField::AdditionalUrl(1));
+    assert_eq!(h.clipboard.text(), Some("https://api.github.com"));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+
+    let missing = h.workspace.copy_field(
+        &mut h.clipboard,
+        h.vault,
+        h.github,
+        CopyField::AdditionalUrl(2),
+    );
+    assert_eq!(missing, Err(CopyError::Empty));
+}
+
+#[test]
+fn the_next_totp_code_is_copied_as_sensitive_as_the_one_now() {
+    let mut h = harness();
+    let totp = Totp::new("JBSWY3DPEHPK3PXP", TotpAlgorithm::Sha1, 6, 30).unwrap();
+    h.workspace
+        .set_totp(h.vault, h.github, Some(&totp))
+        .unwrap();
+    let code = h.workspace.totp_code(h.vault, h.github).unwrap().unwrap();
+    assert_ne!(code.next(), code.code());
+
+    h.copy(CopyField::NextTotpCode);
+
+    assert_eq!(h.clipboard.text(), Some(code.next()));
+    assert_eq!(h.clipboard.sensitive(), Some(true));
+    assert_eq!(
+        h.workspace.clipboard_clears_in(),
+        Some(Duration::from_secs(30))
+    );
 }

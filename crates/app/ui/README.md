@@ -59,9 +59,9 @@ no component, so they find no facets.
 
 - Any master password unlocks except `wrong`, which fails as a wrong master key does.
 - File dialogs answer with made-up paths; copying uses the browser's clipboard and "clears" it
-  after the configured wait; Dropbox shows the prototype's folder tree, and connecting it
-  "succeeds in the browser" after 4 s unless stopped. A new Vault can't go where a Vault file the
-  mock knows is (`~/Vaults/Family.kdbx`).
+  after the configured wait, or at once with Clear now; Dropbox shows the prototype's folder
+  tree, and connecting it "succeeds in the browser" after 4 s unless stopped. A new Vault can't
+  go where a Vault file the mock knows is (`~/Vaults/Family.kdbx`).
 - States a screen must show, from the console, agent-browser's `eval`, or the URL:
 
   ```js
@@ -69,6 +69,7 @@ no component, so they find no facets.
   __keefastMock.simulate("access")      // github.com asking for an Entry
   __keefastMock.simulate("login")       // a captured login to save
   __keefastMock.simulate("lockUnsaved") // a Vault locking with unsaved changes
+  __keefastMock.simulate("quitUnsaved") // quitting with unsaved changes
   __keefastMock.simulate("merge")       // a Merge notice
   __keefastMock.simulate("saveFailed")  // a failed save
   __keefastMock.simulate("unlocked-none") // every Vault locked: Open a Vault
@@ -222,7 +223,7 @@ const password = await api.revealPassword(vault, entry); // only when the user a
 
 - **Snapshot and events.** `getWorkspace()` returns the shell's state: Vaults (unlocked, locking,
   locked), the view, the save status, recent Vault files, tags, and what waits for an answer
-  (`pendingLock`, `pendingPairing`, `pendingAccess`, `pendingLogin`). After every change, also a
+  (`pendingLock`, `pendingQuit`, `pendingPairing`, `pendingAccess`, `pendingLogin`). After every change, also a
   background one (saves, syncs, Merges, idle and OS locks, browser requests), the backend emits
   `workspaceChanged` with a higher revision, and `useBackendEvents` refetches every query. Other
   events: `mergeNotice`, `browserRequest` (keefast also came to the front), `clipboardCleared`,

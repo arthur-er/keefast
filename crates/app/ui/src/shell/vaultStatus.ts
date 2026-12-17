@@ -44,6 +44,14 @@ export function toolbarStatus(vaults: readonly VaultSummary[], shown: VaultSumma
   return statuses.find((status) => status.tone !== "ok") ?? { tone: "ok", text: "All changes saved", short: "Saved" };
 }
 
+/** The Dropbox Vaults whose Sync status the Toolbar tells in full: the Vault shown, or with none
+ * shown (All Entries, a tag, a colour) each one unlocked. One whose save or sync failed is always
+ * among them: why it failed, and Reconnect, are nowhere else. */
+export function syncDetails(vaults: readonly VaultSummary[], shown: VaultSummary | undefined): VaultSummary[] {
+  const dropbox = vaults.filter((vault) => vault.state === "unlocked" && vault.syncStatus);
+  return shown ? dropbox.filter((vault) => vault.id === shown.id || vault.trouble) : dropbox;
+}
+
 /** What the Vault switcher says under a Vault's name: "Local · Saved", "Dropbox · Synced",
  * "Dropbox · Locked"; a locked local Vault is just "Locked". */
 export function storageLine(vault: VaultSummary): string {

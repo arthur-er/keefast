@@ -763,6 +763,7 @@ impl From<GeneratorParams> for PasswordRecipe {
                     digits: params.digits.unwrap_or(default.digits),
                     symbols: params.symbols.unwrap_or(default.symbols),
                     exclude_lookalikes: params.exclude_lookalikes,
+                    ..default
                 })
             }
             GeneratorKind::Passphrase => {
@@ -770,6 +771,7 @@ impl From<GeneratorParams> for PasswordRecipe {
                 Self::Passphrase(PassphraseRecipe {
                     words: params.words.unwrap_or(default.words),
                     separator: params.separator.unwrap_or(default.separator),
+                    ..PassphraseRecipe::default()
                 })
             }
         }

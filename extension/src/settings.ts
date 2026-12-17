@@ -11,6 +11,34 @@ export const hiddenSites = storage.defineItem<string[]>("local:hiddenSites", { f
 
 /** Whether filling an Entry found by the palette's search adds the site to the Entry's URLs. */
 export const addSiteOnPick = storage.defineItem<boolean>("local:addSiteOnPick", {
+  fallback: true,
+});
+
+/** Each site origin's Main Entry, by Entry UUID: machine-local, holding no secrets (ADR 0007). */
+export const siteDefaults = storage.defineItem<Record<string, string>>("local:siteDefaults", {
+  fallback: {},
+});
+
+/** Whether picking an Entry on a site with several automatically makes it the site's Main Entry. */
+export const autoSetMainOnPick = storage.defineItem<boolean>("local:autoSetMainOnPick", {
+  fallback: true,
+});
+
+/**
+ * Whether a Field icon shows only while the user is in its field, rather than in every field
+ * keefast fills: for pages where it would cover the site's own icons.
+ */
+export const fieldIconsOnFocus = storage.defineItem<boolean>("local:fieldIconsOnFocus", {
+  fallback: false,
+});
+
+/**
+ * Whether keefast copies an Entry's TOTP code right after filling its login on a page with no
+ * 2FA field yet, for the site's next step. Off until the user turns it on: it replaces what the
+ * user had on the clipboard, unasked. keefast copies it itself, clears it after its wait and keeps
+ * it out of clipboard history (ADR 0004).
+ */
+export const copyTotpOnFill = storage.defineItem<boolean>("local:copyTotpOnFill", {
   fallback: false,
 });
 
