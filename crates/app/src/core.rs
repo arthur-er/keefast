@@ -17,8 +17,8 @@ use std::time::Duration;
 use keefast_agent::AgentSettingsExt;
 use keefast_plugins::{PluginHost, PluginStore};
 use keefast_workspace::{
-    Clipboard, FormFill, Outgoing, PendingFavicon, PendingSave, UnlockedVault, VaultId,
-    VaultLocation, Workspace,
+    Clipboard, FormFill, Outgoing, PendingFavicon, PendingSave, UnlockedVault, UnsavedLock,
+    VaultId, VaultLocation, Workspace,
 };
 
 use crate::agent_hosts::AgentHosts;
@@ -446,6 +446,21 @@ impl AppCore {
         added
     }
 
+    /// Answers whether to save the Vault's unsaved changes before it locks, and runs the save if
+    /// asked to. A Vault kept open by Cancel had no migration after a Merge made while it waited
+    /// to lock, since it was shut to Agents and edits then: it is migrated now.
+    pub fn answer_lock(self: &Arc<Self>, vault: VaultId, answer: UnsavedLock) {
+        let (save, migrated) = self.update(|workspace| {
+            let save = workspace.answer_lock(vault, answer);
+            let migrated = answer == UnsavedLock::Cancel && migrate_always_allow(workspace, vault);
+            (save, migrated)
+        });
+        self.run_saves(save.into_iter().collect(), Failures::Announce);
+        if migrated {
+            self.autosave();
+        }
+    }
+
     /// Runs an edit, then autosaves if it went through.
     pub fn edit<T, E>(
         self: &Arc<Self>,
@@ -538,7 +553,8 @@ impl AppCore {
 }
 
 /// Migrates the Vault's Default agent policy of always allow, which an older keefast stored, to
-/// Standing approvals, if it has one: when the Vault is unlocked, and after each Merge. Whether it
+/// Standing approvals, if it has one: when the Vault is unlocked, after each Merge, and when a
+/// lock it waited on is cancelled. Whether it
 /// changed the Vault, which autosave then saves. Until it is saved, the Vault in memory decides
 /// uses by the migrated settings, and always allow never allows by itself anyway.
 fn migrate_always_allow(workspace: &mut Workspace, vault: VaultId) -> bool {

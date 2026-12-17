@@ -390,8 +390,7 @@ pub async fn answer_lock(core: Core<'_>, vault: VaultId, answer: LockAnswer) -> 
         LockAnswer::Discard => UnsavedLock::Discard,
         LockAnswer::Cancel => UnsavedLock::Cancel,
     };
-    let save = core.update(|workspace| workspace.answer_lock(vault, answer));
-    core.run_saves(save.into_iter().collect(), Failures::Announce);
+    core.answer_lock(vault, answer);
     Ok(())
 }
 
