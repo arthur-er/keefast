@@ -291,7 +291,7 @@ pub async fn unlock_vault(
         Err(error) => return Err(error.into()),
     };
     let unlocked = blocking(move || pending.unlock()).await??;
-    let added = core.update(|workspace| workspace.add_unlocked(unlocked));
+    let added = core.add_unlocked(unlocked);
     let unwatched = added.and_then(|id| core.read(|workspace| workspace.vault(id)?.watch_error()));
     if let Some(error) = unwatched {
         // Its own words, never the OS's, which may hold the Vault file's path.

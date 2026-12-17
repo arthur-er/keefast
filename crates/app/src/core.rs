@@ -3,6 +3,10 @@
 //! of, sends the browsers what the Workspace has for them, starts favicon downloads, tells the UI
 //! about Merges and browser requests, and emits `WorkspaceChanged` with a new revision. Saves and
 //! other slow work run on threads of their own, never holding the Workspace while they wait.
+//!
+//! A Merge can bring in a Default agent policy of always allow from a copy of the Vault an older
+//! keefast saved, so each Merged Vault is migrated to Standing approvals at once (ADR 0016), and
+//! the migration autosaved with the Merge.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,9 +14,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::Duration;
 
+use keefast_agent::AgentSettingsExt;
 use keefast_plugins::{PluginHost, PluginStore};
 use keefast_workspace::{
-    Clipboard, FormFill, Outgoing, PendingFavicon, PendingSave, VaultId, VaultLocation, Workspace,
+    Clipboard, FormFill, Outgoing, PendingFavicon, PendingSave, UnlockedVault, VaultId,
+    VaultLocation, Workspace,
 };
 
 use crate::agent_hosts::AgentHosts;
@@ -355,8 +361,11 @@ impl AppCore {
     }
 
     fn aftermath(workspace: &mut Workspace, had_copy: bool) -> Aftermath {
-        let merges = workspace
-            .take_merges()
+        let merges = workspace.take_merges();
+        for merge in &merges {
+            migrate_always_allow(workspace, merge.vault);
+        }
+        let merges = merges
             .into_iter()
             .map(|merge| {
                 // The Vault may have locked since it was Merged.
@@ -421,6 +430,20 @@ impl AppCore {
     /// Hands favicon downloads to the download threads from now on.
     pub(crate) fn queue_favicons_to(&self, queue: std::sync::mpsc::Sender<PendingFavicon>) {
         *self.favicons.lock().unwrap_or_else(PoisonError::into_inner) = Some(queue);
+    }
+
+    /// Adds a Vault just unlocked, as [`Workspace::add_unlocked`] does, and migrates a Default
+    /// agent policy of always allow it holds before any Agent can use it, autosaving the change.
+    pub fn add_unlocked(self: &Arc<Self>, unlocked: UnlockedVault) -> Option<VaultId> {
+        let (added, migrated) = self.update(|workspace| {
+            let added = workspace.add_unlocked(unlocked);
+            let migrated = added.is_some_and(|vault| migrate_always_allow(workspace, vault));
+            (added, migrated)
+        });
+        if migrated {
+            self.autosave();
+        }
+        added
     }
 
     /// Runs an edit, then autosaves if it went through.
@@ -512,6 +535,15 @@ impl AppCore {
     pub fn stop_clipboard_timer(&self) {
         self.clipboard_timer.stop();
     }
+}
+
+/// Migrates the Vault's Default agent policy of always allow, which an older keefast stored, to
+/// Standing approvals, if it has one: when the Vault is unlocked, and after each Merge. Whether it
+/// changed the Vault, which autosave then saves. Until it is saved, the Vault in memory decides
+/// uses by the migrated settings, and always allow never allows by itself anyway.
+fn migrate_always_allow(workspace: &mut Workspace, vault: VaultId) -> bool {
+    // A Vault locked since, or never unlocked, has nothing to migrate until it is.
+    workspace.migrate_always_allow(vault).unwrap_or(false)
 }
 
 /// What a Vault is called, unlocked or locked; empty once it is gone.
