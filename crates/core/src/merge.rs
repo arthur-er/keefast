@@ -7,6 +7,10 @@
 //! - The most recent move of an Entry or Group (its `LocationChanged`) decides where it ends up.
 //! - `DeletedObjects` deletes what the other version deleted, unless it was modified after the
 //!   deletion. A deleted Group that still holds anything is kept.
+//! - When both versions have a Recycle Bin, as two copies that each deleted something before
+//!   they first Merged do, one is kept: the one whose copy set its Recycle Bin last, as
+//!   `RecycleBinChanged` records, or on a tie the one with the lower UUID. What the other holds
+//!   moves into it, and the other is deleted.
 //!
 //! There is no conflict to resolve by hand. Like edits, a Merge changes the Vault's XML document
 //! in place and keeps everything keefast doesn't model (ADR 0002).
@@ -119,6 +123,7 @@ impl Vault {
         merge.group_properties(other.root_group(), root);
         merge.group(other.root_group(), root);
         merge.deletions();
+        merge.recycle_bins();
         merge.meta();
         let mut summary = merge.summary;
         attachment::drop_unused(&mut self.file.document, &mut self.file.binaries);
@@ -418,8 +423,91 @@ impl Merge<'_> {
         }
     }
 
-    /// Adds the source's custom icons and Vault custom data the target doesn't have, and its
-    /// Recycle Bin if the target has none.
+    /// Leaves the target with one Recycle Bin. With only the source's, the target takes it. When
+    /// both versions have one, the one kept doesn't depend on which way round the Merge runs:
+    /// the one whose version set its Recycle Bin last, as `RecycleBinChanged` records (KeePass
+    /// times the Recycle Bin's UUID and whether it is on together), or on a tie the one with the
+    /// lower UUID. Copies Merging either way, and Merging the results again, keep the same one.
+    /// [`Self::meta`] then takes the later `RecycleBinChanged` with the Recycle Bin setting.
+    fn recycle_bins(&mut self) {
+        let exists = |bin: &Uuid| self.group_path(*bin).is_some();
+        let ours = self.target.recycle_bin_uuid().filter(exists);
+        let theirs = self.source.recycle_bin_uuid().filter(exists);
+        let kept = match (ours, theirs) {
+            (_, None) => return,
+            (Some(ours), Some(theirs)) if ours == theirs => return,
+            (None, Some(theirs)) => theirs,
+            (Some(ours), Some(theirs)) => {
+                let ours_set_last = recycle_bin_changed(self.target)
+                    .cmp(&recycle_bin_changed(self.source))
+                    .then(theirs.cmp(&ours))
+                    .is_gt();
+                let (kept, other) = if ours_set_last {
+                    (ours, theirs)
+                } else {
+                    (theirs, ours)
+                };
+                self.empty_into(other, kept);
+                kept
+            }
+        };
+        if self.target.recycle_bin_uuid() != Some(kept) {
+            let meta = child_or_insert(&mut self.target.file.document, "Meta", &[]);
+            child_or_insert(meta, "RecycleBinUUID", &["RecycleBinEnabled"])
+                .set_text(encode_uuid(kept));
+        }
+    }
+
+    /// Moves what the Recycle Bin `other` holds into the Recycle Bin `kept`, and deletes
+    /// `other`, recording the deletion so that a version that still has it lets it go too once
+    /// it is empty there. What moves keeps its times: the two were one Recycle Bin all along,
+    /// and a move timed now would undo a restore made since on a version that hasn't Merged
+    /// yet. The deletion is timed by what both versions hold, so either way round records the
+    /// same.
+    fn empty_into(&mut self, other: Uuid, kept: Uuid) {
+        let (Some(from), Some(to)) = (self.group_path(other), self.group_path(kept)) else {
+            return;
+        };
+        // A Recycle Bin moved into the other can't take in what holds it. No copy of a Vault
+        // has two Recycle Bins after a Merge, so nothing could have moved one into the other.
+        if to.starts_with(&from) {
+            return;
+        }
+        let mut bin = self.target.take(&from);
+        let to = self
+            .group_path(kept)
+            .expect("the Recycle Bin kept is outside the other");
+        let (items, properties): (Vec<Node>, Vec<Node>) = bin.children.drain(..).partition(is_item);
+        bin.children = properties;
+        for item in items {
+            let Node::Element(item) = item else {
+                continue;
+            };
+            let moved = id(&item).is_none_or(|id| !self.added.contains(&id));
+            if item.name == "Entry" {
+                insert_entry(self.target.at_mut(&to), item);
+                self.summary.entries_moved += usize::from(moved);
+            } else {
+                push(self.target.at_mut(&to), item);
+                self.summary.groups_moved += usize::from(moved);
+            }
+        }
+        let deleted = [
+            recycle_bin_changed(self.target),
+            recycle_bin_changed(self.source),
+            modified(&bin),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        if let Some(deleted) = deleted {
+            self.target.record_deletion(&bin, deleted);
+        }
+        self.count_deletion(other, Kind::Group);
+    }
+
+    /// Adds the source's custom icons and Vault custom data the target doesn't have, and takes
+    /// the settings it changed later.
     fn meta(&mut self) {
         let Some(source) = self.source.meta() else {
             return;
@@ -461,15 +549,6 @@ impl Merge<'_> {
             })
             .collect();
 
-        let bin = (self.target.recycle_bin_uuid().is_none())
-            .then(|| self.source.recycle_bin_uuid())
-            .flatten()
-            .filter(|bin| self.target.path_to(Kind::Group, *bin).is_ok())
-            .map(|bin| {
-                let changed = source.child("RecycleBinChanged").map(Element::text);
-                (bin, changed)
-            });
-
         // The settings the source changed later, as KeePass Merges them.
         let changed = |meta: Option<&Element>, name: &str| {
             meta.and_then(|meta| meta.child(name))
@@ -506,13 +585,6 @@ impl Merge<'_> {
                     Some(known) => *known = item,
                     None => push(data, item),
                 }
-            }
-        }
-        if let Some((bin, changed)) = bin {
-            child_or_insert(meta, "RecycleBinUUID", &["RecycleBinEnabled"])
-                .set_text(encode_uuid(bin));
-            if let Some(changed) = changed {
-                child_or_insert(meta, "RecycleBinChanged", &["RecycleBinUUID"]).set_text(changed);
             }
         }
     }
@@ -602,6 +674,11 @@ fn set_location(element: &mut Element, location: Option<Timestamp>) {
     {
         set_time(element, "LocationChanged", location);
     }
+}
+
+/// When the Vault's Recycle Bin was last set: which Group it is, or whether it is on.
+fn recycle_bin_changed(vault: &Vault) -> Option<Timestamp> {
+    Timestamp::decode(&vault.meta()?.child("RecycleBinChanged")?.text())
 }
 
 fn item_key(item: &Element) -> Option<String> {
