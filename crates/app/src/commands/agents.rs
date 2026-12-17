@@ -1,8 +1,8 @@
 //! A Vault's Agent settings (ADR 0012, ADR 0016), kept in its Vault file: the Agent group, which
 //! holds each pairing's own subgroup, the Default agent policy, ask or always deny, and the Agent
-//! and Gateway pairings with their Pairing scopes, any Groups of the Vault up to the whole Vault. A pairing's token is shown once, in the
-//! reply to the command that creates it; the Vault keeps only its hash, and no other command
-//! returns it.
+//! and Gateway pairings with their Pairing scopes, any Groups of the Vault up to the whole Vault.
+//! A pairing's token is shown once, in the reply to the command that creates it; the Vault keeps
+//! only its hash, and no other command returns it.
 //!
 //! The Entry editor's Agents section shows and changes the Agent access decisions remembered
 //! for an Entry, by program (`keefast-agent run`) or host (`http_request`), whether allowed
@@ -572,7 +572,7 @@ mod tests {
     use keefast_agent::AgentSettingsExt;
     use keefast_workspace::{LocalStorage, UnlockSecrets, VaultLocation, Workspace};
 
-    use super::view;
+    use super::{AgentPolicy, view};
 
     /// A Vault whose Agent group `Agents` has the subgroup `shared`, with the Agent pairing
     /// `claude` and the Gateway pairing `agentes`, which reads `shared` and writes.
@@ -664,5 +664,30 @@ mod tests {
             "{:?}",
             shown.groups
         );
+    }
+
+    #[test]
+    fn the_default_agent_policy_set_is_the_one_stored_and_shown() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let shown = |workspace: &Workspace| {
+            view(workspace.readable_vault(vault).unwrap().vault()).default_agent_policy
+        };
+        assert_eq!(shown(&workspace), AgentPolicy::Ask);
+
+        for (policy, stored) in [
+            (
+                AgentPolicy::AlwaysDeny,
+                keefast_agent::DefaultAgentPolicy::Deny,
+            ),
+            (AgentPolicy::Ask, keefast_agent::DefaultAgentPolicy::Ask),
+        ] {
+            workspace
+                .set_default_agent_policy(vault, policy.into())
+                .unwrap();
+
+            let settings = workspace.agent_settings(vault).unwrap();
+            assert_eq!(settings.default_agent_policy(), stored);
+            assert_eq!(shown(&workspace), policy);
+        }
     }
 }
