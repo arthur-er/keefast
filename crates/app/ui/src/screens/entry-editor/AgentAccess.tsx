@@ -119,7 +119,8 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
       </div>
       <div className="ee-agent-note">
         Agents use this Entry with <code>keefast-agent run</code>, or ask keefast to send it in an HTTP request, only to the
-        hosts above. Shells and interpreters, such as bash or python, are never remembered: they ask every time.
+        hosts above. Shells, interpreters and programs that run others, such as bash, python, cargo or vim, are never remembered:
+        they ask every time.
       </div>
     </div>
   );

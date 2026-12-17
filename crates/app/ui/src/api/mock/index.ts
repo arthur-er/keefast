@@ -83,6 +83,7 @@ import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene }
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
 
 import { parseQuery, type Searchable, searchEntry } from "./search";
+import { isShellOrInterpreter, programName } from "./programs";
 import { facetsOf, facetTemplates, formatOwned, listLabel, shortcutsOf, validateOwned } from "./plugins";
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: ApiError };
@@ -2108,10 +2109,10 @@ export function createMockBackend(): Backend & {
       if (!v.agentPairings?.some((p) => p.id === pairingId)) throw new MockError("invalid", "This Agent pairing was revoked.");
       let name: string;
       if (kind === "program") {
-        name = given.trim().split(/[\\/]/).pop()!.replace(/\.exe$/i, "");
+        name = programName(given.trim());
         if (!name) throw new MockError("invalid", "Name the program, such as gh.");
-        if (/^(sh|bash|zsh|fish|dash|pwsh|powershell|cmd|node|deno|bun|ruby|perl|php|env|xargs|python.*)$/i.test(name)) {
-          throw new MockError("invalid", `${name} is a shell or interpreter, which can run anything, so keefast asks every time it is used and never remembers an answer.`);
+        if (isShellOrInterpreter(name)) {
+          throw new MockError("invalid", `${name} can run any program, as a shell or interpreter does, so keefast asks every time it is used and never remembers an answer.`);
         }
       } else {
         const host = mockHost(given);
@@ -2464,7 +2465,7 @@ export function createMockBackend(): Backend & {
       reference: `claude/${reference}`,
       program,
       command,
-      canRemember: !["bash", "sh", "zsh", "python3", "node", "reveal_secret"].includes(program),
+      canRemember: !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
       expires: Date.now() / 1000 + 60,

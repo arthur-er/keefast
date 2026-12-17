@@ -120,7 +120,7 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
                  for its subdomains, or an IP address, without a port."
             )),
             AgentSettingsError::NeverRemembered(program) => Self::invalid(format!(
-                "{program} is a shell or interpreter, which can run anything, so keefast asks \
+                "{program} can run any program, as a shell or interpreter does, so keefast asks \
                  every time it is used and never remembers an answer."
             )),
         }
