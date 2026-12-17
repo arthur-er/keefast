@@ -87,6 +87,20 @@ which runs `keefast-agent` from the tool's own `PATH`.
 are read from keefast's own environment. keefast started from your desktop may not have ones you
 set in a shell profile: start it from that shell, or set them for your session.
 
+**On an Agent host instead.** When this desktop is an [Approver](headless-host.md#approvers)
+for a Headless host, the dialog asks first where to connect the tool: **This computer**, or the
+host. With a host, keefast asks it for a pairing as
+[`keefast-agent connect`](headless-host.md#connecting-a-tool-from-another-machine) does, and shows
+a code. The request comes to keefast's own Approver dialog, with the same code: there you choose
+the Pairing scope, Unattended and, with it, "also shells and interpreters". Once approved, keefast
+writes the tool's config to reach the host, with `KEEFAST_AGENT_URL` and, for a host with its own
+certificate, `KEEFAST_AGENT_CA`. Denied or not approved within a minute, nothing is written;
+Cancel while it waits denies the request. Claude Desktop can't reach a host elsewhere, so it is
+offered only this computer.
+
+On a machine without the desktop app, run `keefast-agent connect` there: see
+[Connecting a tool from another machine](headless-host.md#connecting-a-tool-from-another-machine).
+
 ## By hand
 
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:

@@ -100,6 +100,55 @@ The Agent then sees, through `list_secrets`, the Entries in its scope: titles, u
 tags, field names and Secret references, and the last four characters of a long password. Never
 values, never notes, and nothing outside its scope.
 
+### Connecting a tool from another machine
+
+On the machine where the AI tool runs, `keefast-agent connect` asks the host for an Agent
+pairing and writes the tool's MCP config with its token, so nobody copies a token by hand. It
+needs only the `keefast-agent` command there, no keefast desktop and no Vault:
+
+```sh
+keefast-agent connect claude-code --host https://agents.example.com
+keefast-agent connect codex --host https://agents.example.com --ca /path/to/host-cert.pem --name "codex on the laptop"
+```
+
+The tools are `claude-code`, `codex`, `cursor`, `vscode` and `gemini-cli`. Claude Desktop starts
+its servers without the variables a host elsewhere needs, so it can only be connected to a Vault
+on its own computer. `--host` defaults to `KEEFAST_AGENT_URL` and `--ca` to `KEEFAST_AGENT_CA`;
+the address must be HTTPS unless the host is on the same machine, since the token comes back
+over it.
+
+1. `connect` first checks the tool's config: that it can be read, and changed as Connect changes
+   it. A config it couldn't write is refused before the host is asked anything.
+2. It asks the host for a pairing and prints a code, `Code: ABCD-EFGH`. The host offers the
+   request to its [Approvers](#approvers), which show the same code, the tool, the name asked
+   for and the address the request came from. The tool, the name and the address are what the
+   request says: the Approver checks the code matches before approving.
+3. The Approver answers Connect's three questions: the **Pairing scope** (by default no Groups
+   beyond the pairing's own subgroup; or chosen Groups; or the Whole Vault), **Unattended** (off by
+   default; on, a Standing approval with no end date on each chosen Group, on the root Group for
+   the Whole Vault, or on the own subgroup when no Group is chosen), and, with Unattended,
+   **also shells and interpreters** (unticked by default). It may rename the pairing. A
+   pairing made this way can't create Entries.
+4. Once approved, the host makes the pairing and hands its token to `connect`, once, and
+   `connect` writes the tool's config as the desktop's Connect does, backing it up first. If
+   the write fails, `connect` asks the host to revoke the pairing; if it can't, it says to
+   revoke it by hand (`keefast-agent pairing revoke <name>`).
+
+Nothing is stored on the host, and no pairing exists, until an Approver approves. Denied,
+expired at the Approver timeout (60 seconds, as a prompt), refused
+because no Approver is online, or the Vault locked: `connect` says which, exits non-zero, and
+writes nothing.
+
+The request is bound to a secret `connect` makes and never shows: only the SHA-256 of it is sent
+with the request, and the token is handed only to whoever proves it has the secret, once; a
+second ask gets nothing. The tool, the name and the request's other fields can't widen what the
+Approver grants. The host keeps at most four requests waiting, one per source address, and
+forgets each at the Approver timeout; a token nobody takes in time has its pairing revoked.
+The request endpoints are `POST /connect/requests`, `/connect/requests/<id>/wait` and
+`/connect/requests/<id>/undo`, on the address Agents use; they need no token.
+
+`pairing add`, on the host, still makes a pairing without asking anyone.
+
 ### Pairing by OAuth
 
 MCP clients that only sign in with OAuth, or that take just a URL (Executor, claude.ai
@@ -322,7 +371,18 @@ roots, unless you paste the host's own certificate under **Certificate** when ad
 [Self-signed certificates](#self-signed-certificates)).
 
 Approvers also see MCP clients asking to pair [by OAuth](#pairing-by-oauth), and approve them
-by typing the code the client's consent page shows.
+by typing the code the client's consent page shows, and tools on other machines asking to pair
+with [`keefast-agent connect`](#connecting-a-tool-from-another-machine), which they approve if
+the request shows the same code as the requester; they answer at
+`POST /approver/pairing-requests/<id>`. An Approver older than this ignores such a request, which
+then expires.
+
+A desktop that is an Approver for the host can also connect an AI tool on its own computer to
+the host: in **Vault settings → Agents → AI tools → Connect…**, choose the host under
+**Connect to**. It asks the host as `keefast-agent connect` does, shows the code, and the request
+comes to that desktop's own Approver dialog with the others. The host's certificate, when you
+gave one, is kept beside `agent-hosts.json` as `agent-host-<id>.pem`, for the tool's config to
+point `KEEFAST_AGENT_CA` at.
 
 Revoking an Approver stops its token at once for answers and new streams; a stream it holds open
 keeps showing prompts, which it can no longer answer, until it reconnects (within five minutes).
@@ -335,7 +395,11 @@ field stored or revealed), whether it was allowed and what decided it (a prompt'
 remembered decision, a Standing approval, the Default agent policy), never a value, in `audit.log`
 in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
-writes are recorded too, with whom the gateway said they were for, marked unverified. The log is
+writes are recorded too, with whom the gateway said they were for, marked unverified. So is
+each [pairing request](#connecting-a-tool-from-another-machine): asked (`pairing_request`, with
+the tool and the address it came from, marked unverified), approved or denied (`pair`, with the
+Approver that answered, or `nobody approved it in time`), and a pairing revoked because its
+requester couldn't use it (`revoke`), never the token. The log is
 append-only and readable only by the host's user. Read it over the admin socket:
 
 ```sh
