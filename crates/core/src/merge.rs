@@ -11,6 +11,8 @@
 //!   they first Merged do, one is kept: the one whose copy set its Recycle Bin last, as
 //!   `RecycleBinChanged` records, or on a tie the one with the lower UUID. What the other holds
 //!   moves into it, and the other is deleted.
+//! - An Entry or Group moved at the same time in both versions, to different Groups, goes where
+//!   it is in a Recycle Bin: the two Groups were one Recycle Bin, kept on one side only.
 //!
 //! There is no conflict to resolve by hand. Like edits, a Merge changes the Vault's XML document
 //! in place and keeps everything keefast doesn't model (ADR 0002).
@@ -118,12 +120,15 @@ impl Vault {
             source: other,
             binaries: HashMap::new(),
             added: HashSet::new(),
+            chosen: None,
             summary: MergeSummary::default(),
         };
         merge.group_properties(other.root_group(), root);
         merge.group(other.root_group(), root);
-        merge.deletions();
+        // Before deletions: a Recycle Bin chosen over another stays even if a version recorded
+        // it deleted when it lost an earlier Merge, so that copies choosing apart converge.
         merge.recycle_bins();
+        merge.deletions();
         merge.meta();
         let mut summary = merge.summary;
         attachment::drop_unused(&mut self.file.document, &mut self.file.binaries);
@@ -147,6 +152,8 @@ struct Merge<'a> {
     binaries: HashMap<usize, usize>,
     /// The Entries and Groups this Merge added, so deleting one again isn't counted twice.
     added: HashSet<Uuid>,
+    /// The Recycle Bin this Merge chose over another, which a deletion record doesn't delete.
+    chosen: Option<Uuid>,
     summary: MergeSummary,
 }
 
@@ -301,10 +308,28 @@ impl Merge<'_> {
     }
 
     /// Whether the source has the element at `path` in another Group, `parent`, and moved it
-    /// there after the target last moved it.
+    /// there after the target last moved it. Moved at the same time, it goes where it is in a
+    /// Recycle Bin: a Merge moves what one Recycle Bin held into the other without timing it,
+    /// so a version that hasn't Merged since, or that an older keefast left holding the other
+    /// Recycle Bin as an ordinary Group, holds it elsewhere with the same time.
     fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid) -> bool {
-        self.target.parent_of(path) != Some(parent)
-            && time(source, "LocationChanged") > time(self.target.at(path), "LocationChanged")
+        if self.target.parent_of(path) == Some(parent) {
+            return false;
+        }
+        let (theirs, ours) = (
+            time(source, "LocationChanged"),
+            time(self.target.at(path), "LocationChanged"),
+        );
+        if theirs != ours {
+            return theirs > ours;
+        }
+        let theirs_binned = self.source.recycle_bin_path().is_some_and(|bin| {
+            self.source
+                .path_to(Kind::Group, parent)
+                .is_ok_and(|group| group.starts_with(&bin))
+        });
+        let ours_binned = self.target.in_recycle_bin(path);
+        theirs_binned && !ours_binned
     }
 
     /// Where the target's Group `id` is. Groups are merged before what they hold, so it is
@@ -374,6 +399,10 @@ impl Merge<'_> {
                 }
                 self.target.take(&path);
                 self.count_deletion(id, Kind::Entry);
+            } else if self.chosen == Some(id) {
+                // The Recycle Bin kept, which another Merge recorded deleted when it lost
+                // there: the record of a deletion that didn't happen is dropped.
+                continue;
             } else if let Ok(path) = self.target.path_to(Kind::Group, id)
                 && !path.is_empty()
             {
@@ -425,12 +454,12 @@ impl Merge<'_> {
 
     /// Leaves the target with one Recycle Bin. With only the source's, the target takes it. When
     /// both versions have one, the one kept doesn't depend on which way round the Merge runs:
-    /// the one whose version set its Recycle Bin last, as `RecycleBinChanged` records (KeePass
+    /// the one whose version set its Recycle Bin last, as `RecycleBinChanged` records (KDBX
     /// times the Recycle Bin's UUID and whether it is on together), or on a tie the one with the
-    /// lower UUID. Copies Merging either way, and Merging the results again, keep the same one.
-    /// [`Self::meta`] then takes the later `RecycleBinChanged` with the Recycle Bin setting.
+    /// lower UUID. [`Self::meta`] then takes the later `RecycleBinChanged` with the Recycle Bin
+    /// setting, and a further Merge chooses the same.
     fn recycle_bins(&mut self) {
-        let exists = |bin: &Uuid| self.group_path(*bin).is_some();
+        let exists = |bin: &Uuid| self.group_path(*bin).is_some_and(|path| !path.is_empty());
         let ours = self.target.recycle_bin_uuid().filter(exists);
         let theirs = self.source.recycle_bin_uuid().filter(exists);
         let kept = match (ours, theirs) {
@@ -448,6 +477,7 @@ impl Merge<'_> {
                     (theirs, ours)
                 };
                 self.empty_into(other, kept);
+                self.chosen = Some(kept);
                 kept
             }
         };
@@ -462,17 +492,23 @@ impl Merge<'_> {
     /// `other`, recording the deletion so that a version that still has it lets it go too once
     /// it is empty there. What moves keeps its times: the two were one Recycle Bin all along,
     /// and a move timed now would undo a restore made since on a version that hasn't Merged
-    /// yet. The deletion is timed by what both versions hold, so either way round records the
-    /// same.
+    /// yet; a Merge with such a version brings it in by [`Self::moved_later`]'s tie. The
+    /// deletion is timed by what both versions hold, so either way round records the same.
+    ///
+    /// None of it is something the user did, so the summary doesn't count the moves, and a
+    /// Recycle Bin this Merge added in place of the target's, or added only to go, counts as
+    /// neither added nor deleted. When both were already here, one of two Groups the user
+    /// could see goes, and counts as deleted.
     fn empty_into(&mut self, other: Uuid, kept: Uuid) {
         let (Some(from), Some(to)) = (self.group_path(other), self.group_path(kept)) else {
             return;
         };
-        // A Recycle Bin moved into the other can't take in what holds it. No copy of a Vault
-        // has two Recycle Bins after a Merge, so nothing could have moved one into the other.
         if to.starts_with(&from) {
-            return;
+            self.lift(kept, &from);
         }
+        let from = self
+            .group_path(other)
+            .expect("the other Recycle Bin is still there");
         let mut bin = self.target.take(&from);
         let to = self
             .group_path(kept)
@@ -483,13 +519,10 @@ impl Merge<'_> {
             let Node::Element(item) = item else {
                 continue;
             };
-            let moved = id(&item).is_none_or(|id| !self.added.contains(&id));
             if item.name == "Entry" {
                 insert_entry(self.target.at_mut(&to), item);
-                self.summary.entries_moved += usize::from(moved);
             } else {
                 push(self.target.at_mut(&to), item);
-                self.summary.groups_moved += usize::from(moved);
             }
         }
         let deleted = [
@@ -503,7 +536,35 @@ impl Merge<'_> {
         if let Some(deleted) = deleted {
             self.target.record_deletion(&bin, deleted);
         }
-        self.count_deletion(other, Kind::Group);
+        if self.added.remove(&other) || self.added.remove(&kept) {
+            self.summary.groups_added -= 1;
+        } else {
+            self.summary.groups_deleted += 1;
+        }
+    }
+
+    /// Moves the Recycle Bin `kept`, which a user moved into the other Recycle Bin at `other`
+    /// or into a Group in it, to where the other is, so that it can take in what the other
+    /// holds. The move is timed a second after the later of when either was last moved, so
+    /// that a version where it is still inside follows; both ways round time it alike.
+    fn lift(&mut self, kept: Uuid, other: &[usize]) {
+        let Some(path) = self.group_path(kept) else {
+            return;
+        };
+        let moved = time(self.target.at(&path), "LocationChanged")
+            .max(time(self.target.at(other), "LocationChanged"))
+            .map(|time| time.plus_seconds(1));
+        let mut bin = self.target.take(&path);
+        if let Some(moved) = moved {
+            set_time(&mut bin, "LocationChanged", moved);
+        }
+        let (_, parent) = other
+            .split_last()
+            .expect("a Recycle Bin is never the root Group");
+        push(self.target.at_mut(parent), bin);
+        if !self.added.contains(&kept) {
+            self.summary.groups_moved += 1;
+        }
     }
 
     /// Adds the source's custom icons and Vault custom data the target doesn't have, and takes
@@ -697,3 +758,6 @@ fn item_value(item: &Element) -> String {
 fn modified_item(item: &Element) -> Option<Timestamp> {
     Timestamp::decode(&item.child("LastModificationTime")?.text())
 }
+
+#[cfg(test)]
+mod tests;

@@ -1102,3 +1102,85 @@ fn the_vault_name_and_recycle_bin_set_with_a_clock_behind_win_against_what_they_
         assert!(vault.recycle_bin_enabled());
     }
 }
+
+/// The counts a Merge notice shows, in its order.
+fn counts(summary: &MergeSummary) -> [usize; 8] {
+    [
+        summary.entries_added,
+        summary.entries_updated,
+        summary.entries_moved,
+        summary.entries_deleted,
+        summary.groups_added,
+        summary.groups_updated,
+        summary.groups_moved,
+        summary.groups_deleted,
+    ]
+}
+
+#[test]
+fn a_merge_that_keeps_one_recycle_bin_reports_what_moved_to_it_once() {
+    let (mut ours, mut theirs) = two_copies_without_a_recycle_bin();
+    ours.delete_entry(entry_id(&ours, "Email"), at(1)).unwrap();
+    theirs
+        .delete_entry(entry_id(&theirs, "Bank"), at(2))
+        .unwrap();
+    theirs
+        .delete_group(group_id(&theirs, "Old"), at(2))
+        .unwrap();
+    let (ours_before, theirs_before) = (ours.clone(), theirs.clone());
+
+    let ours_summary = ours.merge(&theirs_before);
+    let theirs_summary = theirs.merge(&ours_before);
+
+    // Bank and Old went to the Recycle Bin elsewhere; Email did. The Recycle Bin replaced is
+    // neither added nor deleted.
+    assert_eq!(counts(&ours_summary), [0, 0, 1, 0, 0, 0, 1, 0]);
+    assert_eq!(counts(&theirs_summary), [0, 0, 1, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_recycle_bin_moved_into_a_group_the_other_copy_deleted_is_the_one_kept() {
+    let (mut ours, mut theirs) = two_copies_without_a_recycle_bin();
+    let email = entry_id(&ours, "Email");
+    let bank = entry_id(&ours, "Bank");
+    let old = group_id(&ours, "Old");
+    theirs.delete_entry(bank, at(1)).unwrap();
+    ours.delete_entry(email, at(2)).unwrap();
+    let bin = ours.recycle_bin().unwrap();
+    // A user can move the Recycle Bin, here into the Group the other copy deletes.
+    ours.move_group(bin, old, at(3)).unwrap();
+    theirs.delete_group(old, at(4)).unwrap();
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    for vault in [&ours, &theirs] {
+        assert_one_recycle_bin(vault, bin);
+        assert_eq!(parent_of(vault, bin), vault.root().id());
+        assert_eq!(group_of(vault, email), bin);
+        assert_eq!(group_of(vault, bank), bin);
+        assert_eq!(parent_of(vault, old), bin);
+    }
+    assert!(!ours.clone().merge(&theirs).changed());
+    assert!(!theirs.clone().merge(&ours).changed());
+}
+
+#[test]
+fn a_recycle_bin_deleted_for_good_on_one_copy_leaves_the_other_copys() {
+    let (mut ours, mut theirs) = two_copies_without_a_recycle_bin();
+    let email = entry_id(&ours, "Email");
+    ours.delete_entry(email, at(1)).unwrap();
+    let bin = ours.recycle_bin().unwrap();
+    theirs
+        .delete_entry(entry_id(&theirs, "Bank"), at(2))
+        .unwrap();
+    let theirs_bin = theirs.recycle_bin().unwrap();
+    theirs.delete_group(theirs_bin, at(3)).unwrap();
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    for vault in [&ours, &theirs] {
+        assert_one_recycle_bin(vault, bin);
+        assert_eq!(group_of(vault, email), bin);
+        assert_eq!(entries_titled(vault, "Bank"), 0);
+    }
+}
