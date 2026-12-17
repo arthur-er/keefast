@@ -9,9 +9,11 @@
 //!   over it, so a tool reading meanwhile sees the old file or the new one, never half of one.
 //!   Just before the rename the file is read again: if a tool changed it since Connect read it,
 //!   nothing is written and Connect says so, rather than undoing the tool's change.
-//! - **Only the user reads what Connect creates**, on unix: a new file is `0600`, and new
-//!   directories are `0700`. A file that was there keeps its mode, even a read-only one: the
-//!   user chose it.
+//! - **Only the user reads a token**, on unix: a new file is `0600`, and new directories are
+//!   `0700`. A file that was there and that Connect puts a token in loses its group's and
+//!   others' bits and keeps the user's, so `0644` becomes `0600` and a read-only `0444`
+//!   becomes `0400`: it is still replaced, through the rename, as its directory is writable. A
+//!   write that only takes a token out, as Disconnect's, keeps the file's mode.
 //! - **Its line endings and BOM stay.** A file whose every line ends in CRLF, as an editor on
 //!   Windows saves one, is edited as if it ended in LF and written back with CRLF; a byte order
 //!   mark at its start is kept. Callers see [`ConfigFile::text`] without either.
@@ -34,8 +36,14 @@ pub const KEPT_BACKUPS: usize = 5;
 pub(super) struct ConfigFile {
     /// The path the tool reads.
     pub named: PathBuf,
-    /// Where that path leads, through any links inside the boundary.
+    /// Where that path leads, through any links inside the boundary, in the operating system's
+    /// resolved form: on Windows one starting with `\\?\`.
     pub real: PathBuf,
+    /// Whether the file, or a directory on the way to it below the boundary, is a symbolic link
+    /// (or a junction, on Windows). `real` differs from `named` without one too, as when the home
+    /// directory is reached through a link, or on Windows, so this is what says the tool's file is
+    /// elsewhere.
+    pub linked: bool,
     /// Its text, without a byte order mark, with LF line endings if they were all CRLF; `None`
     /// when there is no such file yet.
     pub text: Option<String>,
@@ -88,6 +96,7 @@ impl Style {
 /// Reads the config file at `path`, which must lead to somewhere inside `boundary`.
 pub(super) fn open(path: &Path, boundary: &Path) -> Result<ConfigFile, ConnectError> {
     let real = resolve(path, boundary)?;
+    let linked = through_link(path, boundary);
     let raw = match fs::read(&real) {
         Ok(bytes) => Some(
             String::from_utf8(bytes).map_err(|_| ConnectError::Unparseable {
@@ -108,6 +117,7 @@ pub(super) fn open(path: &Path, boundary: &Path) -> Result<ConfigFile, ConnectEr
     Ok(ConfigFile {
         named: path.to_owned(),
         real,
+        linked,
         text,
         raw,
         style,
@@ -149,6 +159,39 @@ fn resolve(path: &Path, boundary: &Path) -> Result<PathBuf, ConnectError> {
     } else {
         Err(outside())
     }
+}
+
+/// Whether `path`, or a directory on the way to it below `boundary`, is a link. `path` is under
+/// `boundary` as written; were it not, every directory on the way is looked at.
+fn through_link(path: &Path, boundary: &Path) -> bool {
+    path.ancestors()
+        .take_while(|step| *step != boundary)
+        .any(|step| {
+            fs::symlink_metadata(step).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        })
+}
+
+/// `path` as a person reads and types it: on Windows, without the `\\?\` that
+/// [`fs::canonicalize`] puts before it. Elsewhere `path` itself.
+pub(super) fn readable(path: &Path) -> PathBuf {
+    if cfg!(windows)
+        && let Some(plain) = path.to_str().and_then(without_verbatim_prefix)
+    {
+        return PathBuf::from(plain);
+    }
+    path.to_owned()
+}
+
+/// A Windows path without its verbatim prefix: `\\?\C:\…` as `C:\…`, and `\\?\UNC\server\…` as
+/// `\\server\…`. `None` for any other path, kept as it is.
+fn without_verbatim_prefix(path: &str) -> Option<String> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let rest = path.strip_prefix(r"\\?\")?;
+    let drive = rest.as_bytes();
+    (drive.len() >= 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':')
+        .then(|| rest.to_owned())
 }
 
 /// Where backups of one tool's files go.
@@ -235,11 +278,13 @@ fn stamp_order(path: &Path) -> (String, u32) {
 
 /// Writes `text` to `file`, in the file's own line endings and with its byte order mark, after
 /// backing up what it held. A new file is readable by the user only, on unix; one that was there
-/// keeps its mode. Returns the backup, if the file was there.
+/// keeps its mode, less its group's and others' bits when `private`, as when `text` holds a
+/// token. Returns the backup, if the file was there.
 pub(super) fn write(
     file: &ConfigFile,
     text: &str,
     backups: &Backups,
+    private: bool,
 ) -> Result<Option<PathBuf>, ConnectError> {
     let text = file.style.apply(text);
     let dir = file
@@ -252,7 +297,7 @@ pub(super) fn write(
         Some(old) => Some(backups.keep(file, old)?),
         None => None,
     };
-    let mode = mode_for(&file.real);
+    let mode = mode_for(&file.real, private);
     let mut staged_name = file.real.file_name().unwrap_or_default().to_os_string();
     staged_name.push(format!(".keefast-{}.tmp", random_suffix()));
     let staged = dir.join(staged_name);
@@ -307,7 +352,9 @@ fn create_private_dirs(dir: &Path) -> Result<(), ConnectError> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir).map_err(|error| io_error(dir, error))
+    builder
+        .create(dir)
+        .map_err(|error| io_error(&readable(dir), error))
 }
 
 /// Creates the new file `path`, readable and writable by the user only on unix.
@@ -322,18 +369,22 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-/// The mode the rewritten file gets: a new one `0600`; an existing one its own.
+/// The mode the rewritten file gets: a new one `0600`; an existing one its own, with only the
+/// user's bits when `private`.
 #[cfg(unix)]
-fn mode_for(path: &Path) -> u32 {
+fn mode_for(path: &Path, private: bool) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     match fs::metadata(path) {
-        Ok(metadata) => metadata.permissions().mode() & 0o7777,
+        Ok(metadata) => {
+            let mode = metadata.permissions().mode() & 0o7777;
+            if private { mode & 0o700 } else { mode }
+        }
         Err(_) => 0o600,
     }
 }
 
 #[cfg(not(unix))]
-fn mode_for(_: &Path) -> u32 {
+fn mode_for(_: &Path, _: bool) -> u32 {
     0
 }
 
@@ -385,6 +436,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_windows_path_is_shown_without_its_verbatim_prefix() {
+        assert_eq!(
+            without_verbatim_prefix(r"\\?\C:\Users\me\.cursor\mcp.json").as_deref(),
+            Some(r"C:\Users\me\.cursor\mcp.json")
+        );
+        assert_eq!(
+            without_verbatim_prefix(r"\\?\UNC\server\share\me\mcp.json").as_deref(),
+            Some(r"\\server\share\me\mcp.json")
+        );
+        assert_eq!(without_verbatim_prefix(r"C:\Users\me\mcp.json"), None);
+        assert_eq!(without_verbatim_prefix(r"\\?\Volume{1234}\mcp.json"), None);
+        assert_eq!(without_verbatim_prefix("/home/me/.cursor/mcp.json"), None);
+    }
 
     #[test]
     fn a_backup_is_stamped_with_the_utc_time_it_was_made() {

@@ -415,7 +415,8 @@ pub enum ConnectError {
 pub struct Connected {
     /// The tool's config, which now has the `keefast` server.
     pub config: PathBuf,
-    /// Where it was written: the config, or where the config's link leads.
+    /// Where it was written: `config` itself, unless the config, or a directory on the way to it,
+    /// is a link, when it is where the link leads, as a person would type it.
     pub written: PathBuf,
     /// The backups of the files it changed that were there before.
     pub backups: Vec<PathBuf>,
@@ -727,7 +728,7 @@ pub fn connect(
         return Err(ConnectError::NotEditable { path: place.path });
     }
     let mut backups = Vec::new();
-    backups.extend(files::write(&file, &text, &home.backups_of(tool))?);
+    backups.extend(files::write(&file, &text, &home.backups_of(tool), true)?);
     if let Some(shell_place) = tool.shell_place(home) {
         match give_shell(home, tool, &shell_place, &variables) {
             Ok(backup) => {
@@ -750,9 +751,14 @@ pub fn connect(
             ca.display()
         ));
     }
+    let written = if file.linked {
+        files::readable(&file.real)
+    } else {
+        place.path.clone()
+    };
     Ok(Connected {
         config: place.path,
-        written: file.real,
+        written,
         backups,
         replaced,
         shell,
@@ -790,7 +796,7 @@ fn give_shell(
             path: place.path.clone(),
         });
     }
-    files::write(&file, &text, &home.backups_of(tool))
+    files::write(&file, &text, &home.backups_of(tool), true)
 }
 
 /// Takes the `keefast` server out of `tool`'s config under `home`, and the token and the other
@@ -899,7 +905,7 @@ fn remove_from_json(
                 path: place.path.clone(),
             });
         }
-        let backup = files::write(&file, &text, &home.backups_of(tool))?;
+        let backup = files::write(&file, &text, &home.backups_of(tool), false)?;
         Ok(Removal::Removed {
             file: place.path.clone(),
             backup,
@@ -984,7 +990,7 @@ fn disconnect_codex(
             shell: Some(outcome(shell_ours, &None)),
         };
     }
-    match files::write(&file, &document.to_string(), &home.backups_of(tool)) {
+    match files::write(&file, &document.to_string(), &home.backups_of(tool), false) {
         Ok(backup) => Disconnected {
             config: outcome(server_ours, &backup),
             shell: Some(outcome(shell_ours, &backup)),

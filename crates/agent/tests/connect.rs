@@ -882,6 +882,25 @@ fn disconnect_never_says_it_took_out_a_keefast_server_still_there() {
 }
 
 #[test]
+fn a_config_that_is_no_link_is_said_to_be_written_where_the_tool_reads_it() {
+    for tool in Tool::ALL {
+        for there in [false, true] {
+            let home = temp_home();
+            if there {
+                install(&home.home, tool, &config_fixture(tool));
+            }
+
+            let connected = connect::connect(&home.home, tool, &local(&home), TOKEN).unwrap();
+
+            assert_eq!(
+                connected.written, connected.config,
+                "{tool:?}, there: {there}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_command_that_isnt_there_is_never_written_into_a_config() {
     let home = temp_home();
     let target = Target::InAppHost {
@@ -984,8 +1003,13 @@ mod unix {
     }
 
     #[test]
-    fn a_config_that_was_there_keeps_its_mode_even_read_only() {
-        for before in [0o644, 0o640, 0o444, 0o600] {
+    fn a_config_given_a_token_is_left_to_its_user_alone_even_read_only() {
+        for (before, after) in [
+            (0o644, 0o600),
+            (0o640, 0o600),
+            (0o444, 0o400),
+            (0o600, 0o600),
+        ] {
             let home = temp_home();
             let path = install(
                 &home.home,
@@ -995,11 +1019,37 @@ mod unix {
             fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
 
             connect::connect(&home.home, Tool::GeminiCli, &local(&home), TOKEN).unwrap();
-            assert_eq!(mode(&path), before, "{before:o}");
-            assert!(keefast_server(Tool::GeminiCli, &path).is_some());
 
-            connect::disconnect(&home.home, Tool::GeminiCli, &ours(TOKEN));
-            assert_eq!(mode(&path), before, "{before:o}");
+            assert_eq!(mode(&path), after, "{before:o}");
+            assert!(keefast_server(Tool::GeminiCli, &path).is_some());
+        }
+    }
+
+    #[test]
+    fn the_settings_that_give_a_shell_its_token_are_left_to_its_user_alone() {
+        let home = temp_home();
+        let settings = claude_settings(&home);
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, fixture("claude-code.settings.json")).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).unwrap();
+
+        connect::connect(&home.home, Tool::ClaudeCode, &local(&home), TOKEN).unwrap();
+
+        assert_eq!(mode(&settings), 0o600);
+    }
+
+    #[test]
+    fn disconnect_leaves_a_config_the_mode_it_finds() {
+        for found in [0o644, 0o640, 0o444, 0o600] {
+            let home = temp_home();
+            let path = install(&home.home, Tool::Codex, &config_fixture(Tool::Codex));
+            connect::connect(&home.home, Tool::Codex, &local(&home), TOKEN).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(found)).unwrap();
+
+            connect::disconnect(&home.home, Tool::Codex, &ours(TOKEN));
+
+            assert_eq!(mode(&path), found, "{found:o}");
+            assert!(keefast_server(Tool::Codex, &path).is_none());
         }
     }
 
@@ -1025,6 +1075,21 @@ mod unix {
                 .is_symlink()
         );
         assert!(keefast_server(Tool::Cursor, &real).is_some());
+    }
+
+    #[test]
+    fn a_home_directory_reached_through_a_link_makes_no_link_of_its_config() {
+        let home = temp_home();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let linked = elsewhere.path().join("home");
+        symlink(home.dir.path(), &linked).unwrap();
+        let through = Home::at(&linked);
+        install(&through, Tool::Cursor, &config_fixture(Tool::Cursor));
+
+        let connected = connect::connect(&through, Tool::Cursor, &local(&home), TOKEN).unwrap();
+
+        assert_eq!(connected.written, connected.config);
+        assert!(keefast_server(Tool::Cursor, &connected.config).is_some());
     }
 
     #[test]

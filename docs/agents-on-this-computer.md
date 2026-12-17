@@ -22,10 +22,12 @@ the AI tools. The dialog asks three things:
 keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
 taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`
 with the token in `KEEFAST_AGENT_TOKEN`. keefast backs the config up first and changes nothing
-else in it, its line endings and byte order mark included. A config keefast creates is readable
-only by you on Linux and macOS; one that was there keeps its permissions, so check that a config
-others can read is one you want to hold a token. Restart the tool, or reload its MCP servers, for
-it to see keefast. Where the tool lets keefast, its shell gets the token too, so
+else in it, its line endings and byte order mark included. On Linux and macOS a config it puts
+the token in is left readable by you only: one it creates is `0600`, and one that was there loses
+its group's and others' permissions, so `0644` becomes `0600`. A read-only config is still
+replaced, as its directory is writable, and stays read-only for you (`0444` becomes `0400`).
+Disconnect leaves the permissions it finds. Restart the tool, or reload its MCP servers, for it to
+see keefast. Where the tool lets keefast, its shell gets the token too, so
 `keefast-agent run` and `store` work from it.
 
 | Tool | Config keefast writes | Its shell's token |
