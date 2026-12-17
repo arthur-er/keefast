@@ -176,14 +176,16 @@ impl std::fmt::Debug for PairingRequestState {
 }
 
 /// What a requester sends to confirm it wrote the token: its verifier, the token itself, which
-/// shows it holds it, and the token the tool's config held before, if any, so that the host can
-/// name the pairing it belongs to.
+/// shows it holds it, and, if the tool's config held another token before, that token's SHA-256
+/// in hex, as a Vault keeps it ([`crate::token_hash`]), so that the host can name its pairing if
+/// it is one of its own. The token held before is never sent: it may be another host's, or a
+/// Vault's on the requester's machine.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PairingConfirmation {
     pub verifier: Zeroizing<String>,
     pub token: Zeroizing<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaced: Option<Zeroizing<String>>,
+    pub replaced_hash: Option<String>,
 }
 
 impl std::fmt::Debug for PairingConfirmation {

@@ -242,6 +242,19 @@ impl AgentCredential {
         Self::TokenHash(token_hash(token))
     }
 
+    /// Whether `hash`, a [`token_hash`], is this credential's token's.
+    pub fn has_token_hash(&self, hash: &str) -> bool {
+        match self {
+            Self::TokenHash(held) => hash
+                .trim()
+                .to_ascii_lowercase()
+                .as_bytes()
+                .ct_eq(held.as_bytes())
+                .into(),
+            Self::OAuthClient(_) => false,
+        }
+    }
+
     /// Whether `token` is this credential's token.
     pub fn accepts_token(&self, token: &str) -> bool {
         match self {
@@ -251,7 +264,9 @@ impl AgentCredential {
     }
 }
 
-fn token_hash(token: &str) -> String {
+/// The SHA-256 of `token`, in hex, as the Vault keeps an Agent pairing's token: what a
+/// requester sends to name a token without sending it.
+pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -636,6 +651,13 @@ impl AgentSettings {
         self.pairings
             .iter()
             .find(|pairing| pairing.credential().accepts_token(token))
+    }
+
+    /// The pairing whose token's [`token_hash`] is `hash`, if one is.
+    pub fn pairing_with_token_hash(&self, hash: &str) -> Option<&AgentPairing> {
+        self.pairings
+            .iter()
+            .find(|pairing| pairing.credential().has_token_hash(hash))
     }
 
     /// The Agent pairing an OAuth client registered with a Headless host pairs as, if one does.

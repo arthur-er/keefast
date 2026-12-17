@@ -183,7 +183,7 @@ async fn confirm(
             &id,
             &confirmation.verifier,
             &confirmation.token,
-            confirmation.replaced.as_deref().map(String::as_str),
+            confirmation.replaced_hash.as_deref(),
         )
     })
     .await;

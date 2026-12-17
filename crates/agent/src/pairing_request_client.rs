@@ -15,7 +15,12 @@
 //! 4. The tool's config is written through the Connect module, then the host is told so, and
 //!    only then makes the pairing with that token. If the config can't be written, nothing is
 //!    confirmed and nothing was made. If the host refuses the confirmation, the token opens
-//!    nothing, and the `keefast` server is taken back out of the config.
+//!    nothing, and the `keefast` server the config held before is put back, or none. If no answer
+//!    is keefast's own, as when a proxy fails, whether the pairing was made isn't known: the config
+//!    is left as written, and the user is told how to check on the host.
+//!
+//! The token the config held before never leaves the machine: it may be another host's, or a
+//! Vault's here. The confirmation names it only by its SHA-256, as a Vault keeps it.
 //!
 //! It uses plain blocking HTTP (`ureq`), as `keefast-agent run` does, over HTTPS with the public
 //! roots or the host's own CA, and follows no redirect: the token comes back only from the
@@ -318,9 +323,13 @@ impl PairingRequest {
     }
 
     /// Tells the host the tool's config now holds `approved`'s token, so that it makes the
-    /// pairing.
-    /// `replaced` is the token the config held before, if any, for the host to name its pairing.
-    /// Asked again a few times if the host can't be reached: a confirmation is safe to repeat.
+    /// pairing. `replaced` is the token the config held before, if any: only its
+    /// [`crate::token_hash`] is sent, for the host to name the pairing it belongs to if it is one
+    /// of its own.
+    ///
+    /// Only keefast's own refusal (`{"error": …}`) is taken as one. Anything else, as a proxy's
+    /// 502 or a dropped connection, says nothing of whether the pairing was made: the
+    /// confirmation is asked again, which is safe, a few times.
     pub fn confirm(
         &self,
         approved: &Approved,
@@ -329,38 +338,48 @@ impl PairingRequest {
         let confirmation = PairingConfirmation {
             verifier: self.verifier.clone(),
             token: approved.token.clone(),
-            replaced: replaced.map(|token| Zeroizing::new(token.to_owned())),
+            replaced_hash: replaced.map(crate::token_hash),
         };
         let body = Zeroizing::new(
             serde_json::to_string(&confirmation).expect("a confirmation is plain JSON"),
         );
         let path = format!("{PAIRING_REQUESTS_PATH}/{}/confirm", self.id);
         let mut last = String::new();
-        for attempt in 0..4 {
+        for attempt in 0..CONFIRM_ATTEMPTS {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_secs(2));
             }
             match self.host.post(&path, &body, Duration::from_secs(30)) {
-                Ok((200, text)) => {
-                    return serde_json::from_str(&text).map_err(|error| {
-                        ConfirmError::Unknown(format!("keefast's answer couldn't be read: {error}"))
-                    });
-                }
+                Ok((200, text)) => match serde_json::from_str(&text) {
+                    Ok(done) => return Ok(done),
+                    Err(error) => last = format!("keefast's answer couldn't be read: {error}"),
+                },
                 // Another confirmation of this request is making it: ask again.
                 Ok((409, _)) => last = "keefast was still making the pairing".to_owned(),
-                Ok((status, text)) => {
-                    let refused = serde_json::from_str::<Refused>(&text).ok();
-                    return Err(ConfirmError::Refused(match refused {
-                        Some(refused) if !refused.message.is_empty() => refused.message,
-                        _ => format!("keefast at {} answered {status}", self.host.base()),
-                    }));
-                }
+                Ok((status, text)) => match serde_json::from_str::<Refused>(&text) {
+                    Ok(refused) if !refused.error.is_empty() => {
+                        return Err(ConfirmError::Refused(if refused.message.is_empty() {
+                            format!("keefast at {} answered {status}", self.host.base())
+                        } else {
+                            refused.message
+                        }));
+                    }
+                    _ => {
+                        last = format!(
+                            "{} answered {status}, which isn't keefast's own answer",
+                            self.host.base()
+                        );
+                    }
+                },
                 Err(why) => last = why,
             }
         }
         Err(ConfirmError::Unknown(last))
     }
 }
+
+/// How many times a confirmation is asked before its outcome is left unknown.
+const CONFIRM_ATTEMPTS: usize = 4;
 
 /// Why a confirmation made no pairing, as far as the requester can tell.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -384,6 +403,21 @@ pub struct RemoteConnected {
     pub connected: Connected,
 }
 
+/// What became of the tool's config when the host refused a confirmation: the token in it
+/// opens nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutBack {
+    /// The `keefast` server it held before is back, as it was.
+    Restored,
+    /// It held none: the `keefast` server is out of it again.
+    Removed,
+    /// Neither could be done: why, and the backup of the config as it was, if there is one.
+    Failed {
+        why: String,
+        backup: Option<PathBuf>,
+    },
+}
+
 /// Why [`connect_tool`] connected nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteConnectError {
@@ -396,18 +430,61 @@ pub enum RemoteConnectError {
     /// pairing.
     #[error("{0}")]
     Write(ConnectError),
-    /// The config was written, but the host refused the confirmation and made no pairing; its
-    /// token opens nothing. `removed` says whether the `keefast` server was taken back out of
-    /// the config.
-    #[error("{error}")]
+    /// The config was written, but the host refused the confirmation and made no pairing; what
+    /// the config held before was put back, if it could be.
+    #[error("{}", unconfirmed_text(error, put_back, tool))]
     Unconfirmed {
         error: String,
-        removed: Result<(), String>,
+        put_back: PutBack,
+        tool: Tool,
     },
-    /// The config was written, but the host couldn't be reached to confirm it, so whether it made
-    /// the pairing isn't known. The config is left as written.
-    #[error("{0}")]
-    Unknown(String),
+    /// The config was written, but the host's answer to the confirmation was never keefast's,
+    /// so whether it made the pairing isn't known. The config is left as written.
+    #[error("{}", unknown_text(why, host, pairing, config))]
+    Unknown {
+        why: String,
+        /// The host's address.
+        host: String,
+        /// The pairing the host makes if it took the confirmation, by the name approved.
+        pairing: String,
+        config: PathBuf,
+    },
+}
+
+fn unconfirmed_text(error: &str, put_back: &PutBack, tool: &Tool) -> String {
+    let error = error.trim_end_matches('.');
+    let tool = tool.name();
+    let after = match put_back {
+        PutBack::Restored => format!(
+            "keefast put back the keefast server {tool}'s config held before, so it reaches what \
+             it reached before."
+        ),
+        PutBack::Removed => {
+            format!("keefast took its keefast server back out of {tool}'s config.")
+        }
+        PutBack::Failed { why, backup } => {
+            let backup = match backup {
+                Some(backup) => format!(" {tool}'s config as it was is in {}.", backup.display()),
+                None => String::new(),
+            };
+            format!(
+                "keefast couldn't put {tool}'s config back as it was ({why}): its keefast server \
+                 holds a token that opens nothing.{backup}"
+            )
+        }
+    };
+    format!("The host made no pairing: {error}. {after}")
+}
+
+fn unknown_text(why: &str, host: &str, pairing: &str, config: &std::path::Path) -> String {
+    format!(
+        "keefast wrote {}, but {host} never gave keefast's answer to the confirmation ({why}), so \
+         the pairing may or may not exist. On the host, `keefast-agent pairing list` shows it if it \
+         does, as “{pairing}” or a name like it; if it is there and you don't want it, \
+         `keefast-agent pairing revoke \"{pairing}\"`. If it isn't, the token in the config opens \
+         nothing: connect again.",
+        config.display()
+    )
 }
 
 /// Connects `tool`, under `home`, to the Headless host `host` (whose CA, if it has its own, is
@@ -430,30 +507,81 @@ pub fn connect_tool(
     let request = request_pairing(host, tool, name).map_err(RemoteConnectError::Request)?;
     show_code(&request);
     let approved = request.wait().map_err(RemoteConnectError::Request)?;
-    let connected = connect::connect(home, tool, &target, &approved.token)
-        .map_err(RemoteConnectError::Write)?;
+    write_and_confirm(home, tool, &target, &request, &approved)
+}
+
+/// Writes `tool`'s config under `home` with `approved`'s token, reaching `target`, then confirms
+/// `request` to the host, which only then makes the pairing. A config that can't be written is
+/// never confirmed. A confirmation the host refuses puts back what the config held before.
+pub fn write_and_confirm(
+    home: &Home,
+    tool: Tool,
+    target: &Target,
+    request: &PairingRequest,
+    approved: &Approved,
+) -> Result<RemoteConnected, RemoteConnectError> {
+    let connected =
+        connect::connect(home, tool, target, &approved.token).map_err(RemoteConnectError::Write)?;
     let replaced = match &connected.replaced {
         connect::Replaced::Token(token) => Some(token.as_str()),
         _ => None,
     };
-    match request.confirm(&approved, replaced) {
+    match request.confirm(approved, replaced) {
         Ok(done) => Ok(RemoteConnected {
             pairing: done.pairing,
             replaced: done.replaced,
             connected,
         }),
         Err(ConfirmError::Refused(error)) => {
-            let token = approved.token;
-            let removed = connect::disconnect(home, tool, &|held| held == token.as_str());
-            let removed = match removed.config {
-                connect::Removal::Removed { .. } | connect::Removal::NotThere { .. } => Ok(()),
-                connect::Removal::Elsewhere { file } => {
-                    Err(format!("{} was changed meanwhile", file.display()))
-                }
-                connect::Removal::Failed(error) => Err(error.to_string()),
+            let put = connect::put_back(home, tool, &connected, &approved.token);
+            let backup = || {
+                let name = connected
+                    .config
+                    .file_name()
+                    .map(|name| name.to_string_lossy());
+                connected
+                    .backups
+                    .iter()
+                    .find(|backup| {
+                        let backup = backup.file_name().map(|name| name.to_string_lossy());
+                        matches!((&name, backup), (Some(name), Some(backup)) if backup.starts_with(name.as_ref()))
+                    })
+                    .cloned()
             };
-            Err(RemoteConnectError::Unconfirmed { error, removed })
+            let put_back = match put.config {
+                connect::Removal::Removed { .. } => match connected.replaced {
+                    connect::Replaced::Nothing => PutBack::Removed,
+                    _ => PutBack::Restored,
+                },
+                connect::Removal::NotThere { .. }
+                    if matches!(connected.replaced, connect::Replaced::Nothing) =>
+                {
+                    PutBack::Removed
+                }
+                connect::Removal::NotThere { file } => PutBack::Failed {
+                    why: format!("{} has no keefast server any more", file.display()),
+                    backup: backup(),
+                },
+                connect::Removal::Elsewhere { file } => PutBack::Failed {
+                    why: format!("{} was changed meanwhile", file.display()),
+                    backup: backup(),
+                },
+                connect::Removal::Failed(error) => PutBack::Failed {
+                    why: error.to_string(),
+                    backup: backup(),
+                },
+            };
+            Err(RemoteConnectError::Unconfirmed {
+                error,
+                put_back,
+                tool,
+            })
         }
-        Err(ConfirmError::Unknown(why)) => Err(RemoteConnectError::Unknown(why)),
+        Err(ConfirmError::Unknown(why)) => Err(RemoteConnectError::Unknown {
+            why,
+            host: request.host.base().to_owned(),
+            pairing: approved.pairing.clone(),
+            config: connected.config.clone(),
+        }),
     }
 }

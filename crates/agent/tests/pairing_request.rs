@@ -20,7 +20,7 @@ use keefast_agent::listen::Listen;
 use keefast_agent::oauth::OAuthServer;
 use keefast_agent::pairing_request::{PairingRequestAnswer, challenge_of};
 use keefast_agent::pairing_request_client::{
-    Refusal, RemoteConnectError, RemoteConnected, RemoteHost, RequestError, connect_tool,
+    PutBack, Refusal, RemoteConnectError, RemoteConnected, RemoteHost, RequestError, connect_tool,
 };
 use keefast_agent::serve::McpEndpoint;
 use keefast_agent::{
@@ -743,11 +743,14 @@ async fn a_vault_locked_before_the_requester_confirms_leaves_no_pairing_and_no_s
     .unwrap();
 
     let error = outcome.unwrap_err();
-    let RemoteConnectError::Unconfirmed { error, removed } = &error else {
+    let RemoteConnectError::Unconfirmed {
+        error, put_back, ..
+    } = &error
+    else {
         panic!("expected the confirmation to be refused, got {error:?}");
     };
     assert!(error.contains("locked"), "{error}");
-    assert_eq!(removed, &Ok(()));
+    assert_eq!(put_back, &PutBack::Removed);
     assert!(cursor_server(served.home.path()).is_none());
     assert!(served.pairing("locked out").is_none());
     assert!(served.records(AuditAction::Pair).is_empty());
@@ -777,10 +780,10 @@ async fn a_pairing_that_cant_be_saved_at_confirmation_is_taken_back_and_the_conf
     std::fs::set_permissions(&vault_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let error = outcome.unwrap_err();
-    let RemoteConnectError::Unconfirmed { removed, .. } = &error else {
+    let RemoteConnectError::Unconfirmed { put_back, .. } = &error else {
         panic!("expected the confirmation to fail, got {error:?}");
     };
-    assert_eq!(removed, &Ok(()));
+    assert_eq!(put_back, &PutBack::Removed);
     assert!(cursor_server(served.home.path()).is_none());
     assert!(
         served.pairing("unsaved").is_none(),
@@ -1696,4 +1699,214 @@ fn the_connect_command_refuses_what_it_cant_do_before_asking_anything() {
     assert!(cleartext.contains("HTTPS"), "{cleartext}");
     assert!(desktop.contains("can't reach a Headless host"), "{desktop}");
     assert!(desktop.contains("Nothing was asked"), "{desktop}");
+}
+
+/// A Headless host on loopback that only plays its part in one request: it takes the request,
+/// has it approved at once with the token `kfa_the-new-token`, and answers the confirmations
+/// with `confirms` in turn, the last again after that. It keeps each request's path and body.
+struct ScriptedHost {
+    url: String,
+    seen: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+const NEW_TOKEN: &str = "kfa_the-new-token";
+/// The token of another host's pairing, which the tool's config held before.
+const OTHER_HOSTS_TOKEN: &str = "kfa_LIVE-token-of-ANOTHER-host";
+
+impl ScriptedHost {
+    fn start(confirms: &[(u16, &str, &str)]) -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let confirms: Vec<(u16, String, String)> = confirms
+            .iter()
+            .map(|(status, kind, body)| (*status, (*kind).to_owned(), (*body).to_owned()))
+            .collect();
+        std::thread::spawn(move || {
+            let mut confirmed = 0;
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = request.as_reader().read_to_string(&mut body);
+                let path = request.url().to_owned();
+                log.lock().unwrap().push((path.clone(), body));
+                let (status, kind, answer) = match path.as_str() {
+                    "/connect/requests" => (
+                        201,
+                        "application/json".to_owned(),
+                        r#"{"id":"r1","code":"ABCD-EFGH","seconds_left":60}"#.to_owned(),
+                    ),
+                    "/connect/requests/r1/wait" => (
+                        200,
+                        "application/json".to_owned(),
+                        format!(
+                            r#"{{"state":"approved","token":"{NEW_TOKEN}","pairing":"Cursor"}}"#
+                        ),
+                    ),
+                    "/connect/requests/r1/confirm" => {
+                        let answer = confirms[confirmed.min(confirms.len() - 1)].clone();
+                        confirmed += 1;
+                        answer
+                    }
+                    _ => (404, "text/plain".to_owned(), String::new()),
+                };
+                let header =
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], kind.as_bytes()).unwrap();
+                let _ = request.respond(
+                    tiny_http::Response::from_string(answer)
+                        .with_status_code(status)
+                        .with_header(header),
+                );
+            }
+        });
+        Self { url, seen }
+    }
+
+    fn confirmations(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/confirm"))
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+const CONFIRMED: (u16, &str, &str) = (200, "application/json", r#"{"pairing":"Cursor"}"#);
+const PROXY_ERROR: (u16, &str, &str) = (502, "text/html", "<html>502 Bad Gateway</html>");
+
+/// A temporary home whose Cursor config reaches another Headless host with that host's token.
+fn connected_elsewhere() -> (tempfile::TempDir, Home, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path());
+    let config = Tool::Cursor.config_path(&home);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let held = format!(
+        r#"{{
+  "mcpServers": {{
+    "keefast": {{
+      "url": "https://another-host.example.net/mcp",
+      "headers": {{ "Authorization": "Bearer {OTHER_HOSTS_TOKEN}" }}
+    }}
+  }}
+}}
+"#
+    );
+    std::fs::write(&config, &held).unwrap();
+    (dir, home, held)
+}
+
+fn connect_scripted(
+    host: &ScriptedHost,
+    home: &Home,
+) -> Result<RemoteConnected, RemoteConnectError> {
+    connect_tool(
+        home,
+        Tool::Cursor,
+        &RemoteHost::at(&host.url).unwrap(),
+        None,
+        "",
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn the_confirmation_names_the_token_the_config_held_only_by_its_hash() {
+    let host = ScriptedHost::start(&[CONFIRMED]);
+    let (_dir, home, _) = connected_elsewhere();
+
+    connect_scripted(&host, &home).unwrap();
+
+    for body in host.bodies() {
+        assert!(
+            !body.contains(OTHER_HOSTS_TOKEN),
+            "another host's live token left this machine: {body}"
+        );
+    }
+    let confirmation: Value = serde_json::from_str(&host.confirmations()[0]).unwrap();
+    assert_eq!(
+        confirmation["replaced_hash"],
+        json!(keefast_agent::token_hash(OTHER_HOSTS_TOKEN))
+    );
+}
+
+#[test]
+fn a_confirmation_keefast_refuses_puts_back_the_server_the_config_held() {
+    let host = ScriptedHost::start(&[(
+        503,
+        "application/json",
+        r#"{"error":"locked","message":"the Vault on this keefast host is locked"}"#,
+    )]);
+    let (_dir, home, held) = connected_elsewhere();
+
+    let error = connect_scripted(&host, &home).unwrap_err();
+
+    assert!(
+        matches!(&error, RemoteConnectError::Unconfirmed { .. }),
+        "{error:?}"
+    );
+    let said = error.to_string();
+    assert!(
+        said.contains("made no pairing") && said.contains("locked"),
+        "{said}"
+    );
+    assert!(said.contains("put back"), "{said}");
+    // As the tool reads it: the server it held, whole.
+    let read = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+    assert_eq!(
+        read(&std::fs::read_to_string(Tool::Cursor.config_path(&home)).unwrap()),
+        read(&held)
+    );
+    assert_eq!(host.confirmations().len(), 1, "a refusal is final");
+}
+
+#[test]
+fn a_proxy_error_on_confirming_is_asked_again() {
+    let host = ScriptedHost::start(&[PROXY_ERROR, CONFIRMED]);
+    let (_dir, home, _) = connected_elsewhere();
+
+    let connected = connect_scripted(&host, &home).unwrap();
+
+    assert_eq!(connected.pairing, "Cursor");
+    assert_eq!(host.confirmations().len(), 2);
+    let found = keefast_agent::connect::found(&home, Tool::Cursor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.token.as_deref().map(String::as_str), Some(NEW_TOKEN));
+}
+
+#[test]
+fn a_confirmation_never_answered_leaves_the_config_written_and_says_the_pairing_may_exist() {
+    let host = ScriptedHost::start(&[PROXY_ERROR]);
+    let (_dir, home, _) = connected_elsewhere();
+
+    let error = connect_scripted(&host, &home).unwrap_err();
+
+    assert!(
+        matches!(&error, RemoteConnectError::Unknown { .. }),
+        "{error:?}"
+    );
+    let said = error.to_string();
+    assert!(said.contains("may or may not"), "{said}");
+    assert!(said.contains("keefast-agent pairing list"), "{said}");
+    assert!(
+        said.contains("keefast-agent pairing revoke \"Cursor\""),
+        "{said}"
+    );
+    assert!(!said.contains("made no pairing"), "{said}");
+    assert!(host.confirmations().len() > 1, "asked again");
+    let found = keefast_agent::connect::found(&home, Tool::Cursor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.token.as_deref().map(String::as_str), Some(NEW_TOKEN));
 }

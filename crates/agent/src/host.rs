@@ -742,14 +742,15 @@ impl HeadlessHost {
 
     /// The requester holding `verifier` wrote `token`, the token of the request `id`, into its
     /// tool's config: makes the Agent pairing with that token, as the Approver chose, never creating
-    /// Entries. Safe to repeat. `replaced`, the token the config held before, names the Agent
-    /// pairing of this host it belonged to, which is left as it is.
+    /// Entries. Safe to repeat. `replaced_hash`, the [`crate::token_hash`] of the token the
+    /// config held before, names the Agent pairing of this host it belongs to, if one, which is
+    /// left as it is.
     pub fn confirm_pairing_request(
         &self,
         id: &str,
         verifier: &str,
         token: &str,
-        replaced: Option<&str>,
+        replaced_hash: Option<&str>,
     ) -> Result<ConfirmedPairing, PairingConfirmError> {
         self.sweep_pairing_requests();
         let (request, approval, credential) =
@@ -765,9 +766,9 @@ impl HeadlessHost {
             };
         let made = self.edit(|workspace, vault| {
             let pairing = make_requested_pairing(workspace, vault, &approval, credential)?;
-            let replaced = replaced.and_then(|token| {
+            let replaced = replaced_hash.and_then(|hash| {
                 let settings = workspace.agent_settings(vault)?;
-                let held = settings.pairing_with_token(token)?;
+                let held = settings.pairing_with_token_hash(hash)?;
                 (held.kind() == PairingKind::Agent && held.id() != pairing.id())
                     .then(|| held.name().to_owned())
             });

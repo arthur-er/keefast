@@ -19,9 +19,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use keefast_agent::connect::{self, Home, Removal, Replaced, Target};
+use keefast_agent::connect::{self, Home, Replaced, Target};
 use keefast_agent::pairing_request::PairingRequestAnswer;
-use keefast_agent::pairing_request_client::{ConfirmError, Refusal, RequestError, request_pairing};
+use keefast_agent::pairing_request_client::{
+    Refusal, RemoteConnectError, RequestError, request_pairing, write_and_confirm,
+};
 use serde::Serialize;
 use specta::Type;
 
@@ -147,6 +149,9 @@ pub fn request(
         request: Arc::new(request),
         asked: Instant::now(),
     });
+    // The host offers the request to its Approvers before it answers here, so the UI may have
+    // read it as a stranger's: tell it to read again.
+    core.agent_hosts_changed(false);
     Ok(begun)
 }
 
@@ -180,56 +185,32 @@ pub fn finish(core: &Arc<AppCore>, home: &Home, id: &str) -> ApiResult<Connected
             "Connecting was stopped. Nothing was written, and the host made no pairing.",
         ));
     }
-    let connected = connect::connect(home, tool, &target, &approved.token).map_err(|error| {
-        let failed = connect_error(error);
-        ApiError::new(
-            failed.kind,
-            format!(
-                "{} The host makes the pairing only once the config holds its token, so it made \
-                 none.",
-                failed.message
-            ),
-        )
-    })?;
-    let replaced_token = match &connected.replaced {
-        Replaced::Token(token) => Some(token.as_str()),
-        _ => None,
-    };
-    let done = match request.confirm(&approved, replaced_token) {
+    let done = match write_and_confirm(home, tool, &target, &request, &approved) {
         Ok(done) => done,
-        Err(ConfirmError::Refused(why)) => {
-            let removed =
-                connect::disconnect(home, tool, &|held| held == approved.token.as_str()).config;
-            let left = match removed {
-                Removal::Removed { .. } | Removal::NotThere { .. } => {
-                    "keefast took its keefast server back out of the config.".to_owned()
-                }
-                Removal::Elsewhere { .. } | Removal::Failed(_) => format!(
-                    "Its keefast server is still in {}, with a token that opens nothing: remove it, \
-                     or connect again.",
-                    connected.config.display()
-                ),
-            };
+        Err(RemoteConnectError::Write(error)) => {
+            let failed = connect_error(error);
             return Err(ApiError::new(
-                ErrorKind::Unavailable,
+                failed.kind,
                 format!(
-                    "{host_name} made no pairing: {}. {left}",
-                    why.trim_end_matches('.')
+                    "{} The host makes the pairing only once the config holds its token, so it \
+                     made none.",
+                    failed.message
                 ),
             ));
         }
-        Err(ConfirmError::Unknown(why)) => {
+        Err(error @ RemoteConnectError::Unconfirmed { .. }) => {
             return Err(ApiError::new(
                 ErrorKind::Unavailable,
-                format!(
-                    "keefast wrote the config, but couldn't tell {host_name}, so it doesn't know \
-                     whether the pairing was made. If it wasn't, the tool's token opens nothing: \
-                     connect again."
-                ),
-            )
-            .with_detail(why));
+                format!("{host_name}: {error}"),
+            ));
         }
+        Err(error @ RemoteConnectError::Unknown { .. }) => {
+            return Err(ApiError::new(ErrorKind::Unavailable, error.to_string()));
+        }
+        Err(RemoteConnectError::Config(error)) => return Err(connect_error(error)),
+        Err(RemoteConnectError::Request(error)) => return Err(request_error(error)),
     };
+    let connected = done.connected;
     let mut notes = Vec::new();
     match (&connected.replaced, &done.replaced) {
         (Replaced::Token(_), Some(old)) => notes.push(format!(
@@ -335,24 +316,44 @@ mod tests {
     use super::*;
     use crate::core::tests::core;
 
-    /// A Headless host on this machine that answers a wait with `wait` and a confirmation with
-    /// `confirm`, and keeps the paths asked of it.
+    /// A Headless host on this machine that answers a wait with `wait` and the confirmations with
+    /// `confirms` in turn, the last again after that, and keeps the paths asked of it and the
+    /// bodies sent.
     struct FakeHost {
         url: String,
         asked: Arc<Mutex<Vec<String>>>,
+        bodies: Arc<Mutex<Vec<String>>>,
     }
+
+    const CONFIRMED: (&str, &str) = ("200 OK", r#"{"pairing":"Cursor"}"#);
+    const PROXY_ERROR: (&str, &str) = ("502 Bad Gateway", "<html>502 Bad Gateway</html>");
+    const LOCKED: (&str, &str) = (
+        "503 Service Unavailable",
+        r#"{"error":"locked","message":"the Vault is locked, and Agent pairings are kept in it: unlock it first"}"#,
+    );
 
     impl FakeHost {
         fn answering(wait: &'static str) -> Self {
-            Self::confirming(wait, ("200 OK", r#"{"pairing":"Cursor"}"#))
+            Self::confirming(wait, CONFIRMED)
         }
 
         fn confirming(wait: &'static str, confirm: (&'static str, &'static str)) -> Self {
+            Self::confirming_in_turn(wait, &[confirm])
+        }
+
+        fn confirming_in_turn(
+            wait: &'static str,
+            confirms: &[(&'static str, &'static str)],
+        ) -> Self {
+            let confirms = confirms.to_vec();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let asked = Arc::new(Mutex::new(Vec::new()));
             let log = Arc::clone(&asked);
+            let bodies = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::clone(&bodies);
             std::thread::spawn(move || {
+                let mut confirmed = 0;
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -380,10 +381,16 @@ mod tests {
                             r#"{"id":"r1","code":"ABCD-EFGH","seconds_left":60}"#,
                         ),
                         "/connect/requests/r1/wait" => ("200 OK", wait),
-                        "/connect/requests/r1/confirm" => confirm,
+                        "/connect/requests/r1/confirm" => {
+                            confirmed += 1;
+                            confirms[(confirmed - 1).min(confirms.len() - 1)]
+                        }
                         _ => ("404 Not Found", ""),
                     };
                     log.lock().unwrap().push(path);
+                    sent.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
                     let _ = write!(
                         stream,
                         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
@@ -392,7 +399,14 @@ mod tests {
                     );
                 }
             });
-            Self { url, asked }
+            Self { url, asked, bodies }
+        }
+
+        fn confirmations(&self) -> usize {
+            self.asked()
+                .iter()
+                .filter(|path| *path == "/connect/requests/r1/confirm")
+                .count()
         }
 
         fn asked(&self) -> Vec<String> {
@@ -556,6 +570,147 @@ mod tests {
         assert!(error.message.contains("locked"), "{}", error.message);
         assert!(error.message.contains("back out"), "{}", error.message);
         assert_eq!(keefast_token(&home), None);
+    }
+
+    /// The token of another host's pairing, which the tool's config held before.
+    const OTHER_HOSTS_TOKEN: &str = "kfa_LIVE-token-of-ANOTHER-host";
+
+    /// Cursor's config under `home` reaches another Headless host with that host's token.
+    fn connected_elsewhere(home: &Home) {
+        let elsewhere = Target::HeadlessHost {
+            url: "https://another-host.example.net".to_owned(),
+            ca: None,
+        };
+        connect::connect(home, Tool::Cursor, &elsewhere, OTHER_HOSTS_TOKEN).unwrap();
+    }
+
+    #[test]
+    fn the_confirmation_names_the_token_the_config_held_only_by_its_hash() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        connected_elsewhere(&home);
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        finish(&core, &home, &begun.request).unwrap();
+
+        let bodies = host.bodies.lock().unwrap().clone();
+        assert!(host.confirmed());
+        for body in &bodies {
+            assert!(!body.contains(OTHER_HOSTS_TOKEN), "{body}");
+        }
+        assert!(
+            bodies
+                .iter()
+                .any(|body| body.contains(&keefast_agent::token_hash(OTHER_HOSTS_TOKEN))),
+            "{bodies:?}"
+        );
+    }
+
+    #[test]
+    fn a_confirmation_the_host_refuses_puts_back_the_server_the_config_held() {
+        let (core, _) = core();
+        let host = FakeHost::confirming(APPROVED, LOCKED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        connected_elsewhere(&home);
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let error = finish(&core, &home, &begun.request).unwrap_err();
+
+        assert!(
+            error.message.contains("made no pairing"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("put back"), "{}", error.message);
+        assert_eq!(keefast_token(&home).as_deref(), Some(OTHER_HOSTS_TOKEN));
+        assert_eq!(host.confirmations(), 1, "a refusal is final");
+    }
+
+    #[test]
+    fn a_proxy_error_on_confirming_is_asked_again() {
+        let (core, _) = core();
+        let host = FakeHost::confirming_in_turn(APPROVED, &[PROXY_ERROR, CONFIRMED]);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let connected = finish(&core, &home, &begun.request).unwrap();
+
+        assert_eq!(connected.pairing_name, "Cursor");
+        assert_eq!(host.confirmations(), 2);
+        assert_eq!(keefast_token(&home).as_deref(), Some("kfa_test-token"));
+    }
+
+    #[test]
+    fn a_confirmation_never_answered_leaves_the_config_written_and_says_the_pairing_may_exist() {
+        let (core, _) = core();
+        let host = FakeHost::confirming(APPROVED, PROXY_ERROR);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        connected_elsewhere(&home);
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let error = finish(&core, &home, &begun.request).unwrap_err();
+
+        assert!(
+            error.message.contains("may or may not"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("pairing revoke"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("made no pairing"),
+            "{}",
+            error.message
+        );
+        assert!(host.confirmations() > 1, "asked again");
+        assert_eq!(keefast_token(&home).as_deref(), Some("kfa_test-token"));
+    }
+
+    #[test]
+    fn a_request_made_here_is_marked_even_when_the_host_offered_it_before_answering() {
+        let (core, recorder) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        // The host tells its Approvers before it answers the requester: the offer is here first.
+        agent_hosts::heard(
+            &core,
+            &id,
+            ApproverClientEvent::PairingRequest {
+                id: "r1".to_owned(),
+                seconds_left: 60,
+                request: PairingRequestPrompt {
+                    code: "ABCD-EFGH".to_owned(),
+                    tool: "cursor".to_owned(),
+                    tool_name: "Cursor".to_owned(),
+                    name: "Cursor".to_owned(),
+                    source: None,
+                    groups: Vec::new(),
+                    agent_group: None,
+                },
+            },
+        );
+        let told = recorder.events.lock().unwrap().len();
+
+        request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+
+        // The UI may have read the request as a stranger's in between: it is told to read again.
+        assert!(recorder.events.lock().unwrap().len() > told);
+        let hosts = core.agent_hosts();
+        assert!(hosts.started_here(hosts.front_pairing_request().unwrap()));
     }
 
     #[test]

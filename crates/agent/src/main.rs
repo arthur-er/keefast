@@ -327,28 +327,10 @@ fn connect_tool(args: &[String]) -> Result<(), String> {
                  config holds its token, so none was made. {NOTHING}"
             ));
         }
-        Err(RemoteConnectError::Unconfirmed { error, removed }) => {
-            return Err(match removed {
-                Ok(()) => format!(
-                    "The host made no pairing: {error}. keefast took its keefast server back out \
-                     of {}'s config. Connect again.",
-                    tool.name()
-                ),
-                Err(why) => format!(
-                    "The host made no pairing: {error}. keefast couldn't take its keefast server \
-                     back out of {}'s config ({why}): its token opens nothing, so remove the \
-                     keefast server yourself, or connect again.",
-                    tool.name()
-                ),
-            });
-        }
-        Err(RemoteConnectError::Unknown(why)) => {
-            return Err(format!(
-                "keefast wrote {}'s config, but couldn't tell the host ({why}), so it doesn't \
-                 know whether the pairing was made. If it was, the tool works; if not, its token \
-                 opens nothing: connect again.",
-                tool.name()
-            ));
+        Err(
+            error @ (RemoteConnectError::Unconfirmed { .. } | RemoteConnectError::Unknown { .. }),
+        ) => {
+            return Err(error.to_string());
         }
     };
     let written = &connected.connected;
