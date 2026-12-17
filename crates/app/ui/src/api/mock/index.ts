@@ -24,7 +24,9 @@
 
 import type {
   AiTool,
+  AiToolConnection,
   AiToolView,
+  HeldBy,
   AgentActivityRecord,
   AgentHostView,
   ApiError,
@@ -2146,12 +2148,13 @@ export function createMockBackend(): Backend & {
     getAiTools: command((id) => {
       const v = vault(id);
       return AI_TOOLS.map((tool) => {
-        const held = state.aiTools.get(tool.tool);
-        const pairing = held?.vault === v.id ? v.agentPairings?.find((p) => p.id === held.pairing && !p.gateway) : undefined;
-        return {
-          ...tool,
-          connection: !held ? { kind: "none" } : pairing ? { kind: "here", pairing: pairing.id, pairingName: pairing.name } : { kind: "elsewhere" },
-        } satisfies AiToolView;
+        const held = heldBy(tool.tool);
+        const connection: AiToolConnection = !state.aiTools.has(tool.tool)
+          ? { kind: "none" }
+          : held && held.vault === v.id && !held.gateway
+            ? { kind: "here", pairing: held.pairing, pairingName: held.pairingName }
+            : { kind: "elsewhere", heldBy: held, hasToken: true };
+        return { ...tool, connection };
       });
     }),
     connectAiTool: command((id, tool, name, scope, unattended) => {
@@ -2161,15 +2164,26 @@ export function createMockBackend(): Backend & {
       const approve = (pairing: MockAgentPairing) => {
         pairing.standingApprovals = unattended ? (scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false })) : [];
       };
-      if (known?.shellNotGiven) notes.push(`Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`);
-      const held = state.aiTools.get(tool);
-      const again = held?.vault === v.id ? v.agentPairings?.find((p) => p.id === held.pairing && !p.gateway) : undefined;
-      if (known && again) {
+      const shellNote = known?.shellNotGiven
+        ? `Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`
+        : null;
+      const written = (pairing: MockAgentPairing, configPath: string) => ({
+        pairing: pairingView(pairing),
+        configPath,
+        linkTarget: null,
+        backups: [`/home/you/.local/share/keefast/connect-backups/${tool.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}/${configPath.split("/").at(-1)}.20261216T120000Z`],
+        snippet: null,
+        shellFile: known?.shellNotGiven ? null : (SHELL_FILES[tool] ?? null),
+        notes: [...notes, ...(shellNote ? [shellNote] : [])],
+      });
+      const held = known ? heldBy(tool) : null;
+      if (known && held && held.vault === v.id && !held.gateway) {
+        const again = agentPairing(v, held.pairing);
         again.scope = [...new Set(scope)];
         approve(again);
         edited(v);
-        notes.unshift(`It was connected to this Vault already: its pairing “${again.name}” now has what you chose.`);
-        return { pairing: pairingView(again), configPath: known.configPath, snippet: null, shellFile: known.shellNotGiven ? null : SHELL_FILES[tool] ?? null, notes };
+        notes.push(`It was connected to this Vault already: its pairing “${again.name}” now has what you chose.`);
+        return written(again, known.configPath);
       }
       const taken = new Set((v.agentPairings ?? []).map((p) => p.name));
       let pairingName = known ? known.name : (name ?? "").trim();
@@ -2182,23 +2196,30 @@ export function createMockBackend(): Backend & {
         return {
           pairing: pairingView(pairing),
           configPath: null,
+          linkTarget: null,
+          backups: [],
           snippet: JSON.stringify({ mcpServers: { keefast: { command: "/usr/bin/keefast-agent", args: ["mcp"], env: { KEEFAST_AGENT_TOKEN: created.token } } } }, null, 2),
           shellFile: null,
           notes: [`Give the tool's shell KEEFAST_AGENT_TOKEN=${created.token} too, so keefast-agent run and store reach keefast.`],
         };
       }
-      if (held) {
-        const before = vault(held.vault);
-        const old = before.agentPairings?.find((p) => p.id === held.pairing);
-        if (old) {
-          before.agentPairings = before.agentPairings?.filter((p) => p !== old);
+      // The pairing whose token the config held is revoked as the real one is: an Agent
+      // pairing only, said the same way.
+      if (state.aiTools.has(tool)) {
+        if (!held) {
+          notes.push("It replaced a keefast server whose token no unlocked Vault has: if a locked Vault has its pairing, revoke it there.");
+        } else if (held.gateway) {
+          notes.push(`Its config held the token of the Gateway pairing “${held.pairingName}” of ${held.vaultName}: the config no longer has it, and the Gateway is still paired.`);
+        } else {
+          const before = vault(held.vault);
+          before.agentPairings = before.agentPairings?.filter((p) => p.id !== held.pairing);
           edited(before);
-          notes.unshift(`It was connected through the pairing “${old.name}” of ${before.name}: that pairing is revoked.`);
+          notes.push(`It replaced the Agent pairing “${held.pairingName}” of ${held.vaultName}, which is revoked.`);
         }
       }
       state.aiTools.set(tool, { vault: v.id, pairing: pairing.id });
       edited(v);
-      return { pairing: pairingView(pairing), configPath: known.configPath, snippet: null, shellFile: known.shellNotGiven ? null : SHELL_FILES[tool] ?? null, notes };
+      return written(pairing, known.configPath);
     }),
     disconnectAiTool: command((id, tool, pairingId) => {
       const v = vault(id);
@@ -2536,6 +2557,14 @@ export function createMockBackend(): Backend & {
     edited(v);
     const token = `kfa_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
     return { pairing: pairingView(pairing), token };
+  }
+
+  /** The pairing, in an unlocked Vault, whose token `tool`'s config "holds", if any. */
+  function heldBy(tool: AiTool): HeldBy | null {
+    const held = state.aiTools.get(tool);
+    const owner = held && state.vaults.find((candidate) => candidate.id === held.vault && !candidate.locked);
+    const pairing = owner?.agentPairings?.find((p) => p.id === held?.pairing);
+    return owner && pairing ? { vault: owner.id, vaultName: owner.name, pairing: pairing.id, pairingName: pairing.name, gateway: pairing.gateway ?? false } : null;
   }
 
   /** The Agent pairing `pairingId`, still paired. */

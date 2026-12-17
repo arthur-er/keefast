@@ -32,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use keefast_agent::connect::{
-    self, ConnectError, Home, Removal, Shell, ShellSupport, Target, Tool,
+    self, ConnectError, Home, Removal, Replaced, Shell, ShellSupport, Target, Tool,
 };
-use keefast_agent::installed::AgentCommand;
+use keefast_agent::installed::{AGENT_BINARY, AgentCommand, NoLastingCommand};
 use keefast_agent::{
     AgentCredential, AgentSettings, AgentSettingsExt, PairingKind, StandingApproval,
     StandingApprovalsExt,
@@ -42,7 +42,6 @@ use keefast_agent::{
 use keefast_workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use zeroize::Zeroizing;
 
 use super::Core;
 use super::agents::AgentPairingView;
@@ -101,11 +100,28 @@ pub enum AiToolConnection {
         pairing: String,
         pairing_name: String,
     },
-    /// A `keefast` server whose token no pairing of this Vault has: another Vault's, a revoked
-    /// pairing's, or one written by hand.
-    Elsewhere,
+    /// A `keefast` server that isn't one of this Vault's Agent pairings': `held_by` is the
+    /// pairing whose token it holds, when an unlocked Vault has it, a Gateway pairing's
+    /// included; `has_token` is false for one with no token, as one written by hand may be.
+    #[serde(rename_all = "camelCase")]
+    Elsewhere {
+        held_by: Option<HeldBy>,
+        has_token: bool,
+    },
     /// Its config can't be read, or leads outside the home directory; `message` says which.
     Unreadable { message: String },
+}
+
+/// The pairing whose token a tool's config holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldBy {
+    pub vault: VaultId,
+    pub vault_name: String,
+    pub pairing: String,
+    pub pairing_name: String,
+    /// A Gateway pairing, which Connect never revokes.
+    pub gateway: bool,
 }
 
 /// A tool Connect supports, and whether it is connected to the Vault.
@@ -131,6 +147,10 @@ pub struct ConnectedAiTool {
     pub config_path: Option<String>,
     /// For another tool, the config to add by hand, with the token: the only time it is shown.
     pub snippet: Option<String>,
+    /// Where the config's link leads, when it is one: the file the token was written to.
+    pub link_target: Option<String>,
+    /// The backups of the files keefast changed, as they were before.
+    pub backups: Vec<String>,
     /// The file its shell gets the token from, if it does.
     pub shell_file: Option<String>,
     /// What the user should know: why its shell doesn't get the token, the pairing it replaced,
@@ -149,10 +169,10 @@ pub struct DisconnectedAiTool {
 fn connect_error(error: ConnectError) -> ApiError {
     let kind = match error {
         ConnectError::Io { .. } | ConnectError::ChangedMeanwhile { .. } => ErrorKind::Io,
-        ConnectError::NoHeadlessHost(_) => ErrorKind::Unavailable,
+        ConnectError::NoHeadlessHost(_) | ConnectError::NoCommand { .. } => ErrorKind::Unavailable,
         ConnectError::Unparseable { .. }
         | ConnectError::OutsideHome { .. }
-        | ConnectError::NotAsWritten { .. } => ErrorKind::Invalid,
+        | ConnectError::NotEditable { .. } => ErrorKind::Invalid,
     };
     let message = format!("{}.", upper_first(&error.to_string()));
     ApiError::new(kind, message)
@@ -167,9 +187,12 @@ fn upper_first(text: &str) -> String {
 }
 
 /// The In-app host, as a tool's `keefast-agent mcp` reaches it: the command the app installs,
-/// and its endpoint only when the app was started on another than the user's usual one.
-fn in_app_host() -> ApiResult<Target> {
-    let command = AgentCommand::for_current_user().ok_or_else(|| {
+/// or for a Nix install the profile's on `PATH` (`AgentCommand::for_tools`), and its endpoint
+/// only when the app was started on another than the user's usual one. With the second, why
+/// no config can be written: the target's command is then the bare `keefast-agent`, for a
+/// snippet.
+fn in_app_host() -> ApiResult<(Target, Option<String>)> {
+    let shipped = AgentCommand::for_current_user().ok_or_else(|| {
         ApiError::new(
             ErrorKind::Unavailable,
             "keefast can't find the keefast-agent command it ships with.",
@@ -178,10 +201,21 @@ fn in_app_host() -> ApiResult<Target> {
     let endpoint = std::env::var_os(keefast_agent::local::ENDPOINT_ENV)
         .filter(|endpoint| !endpoint.is_empty())
         .map(PathBuf::from);
-    Ok(Target::InAppHost {
-        command: command.path().to_path_buf(),
-        endpoint,
-    })
+    let search = std::env::var_os("PATH");
+    let (command, unwritable) = match shipped.for_tools(search.as_deref()) {
+        Ok(command) => (command, None),
+        Err(NoLastingCommand::OnlyInNixStore) => (
+            PathBuf::from(AGENT_BINARY),
+            Some(NoLastingCommand::OnlyInNixStore.to_string()),
+        ),
+        Err(missing) => {
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                format!("{}.", upper_first(&missing.to_string())),
+            ));
+        }
+    };
+    Ok((Target::InAppHost { command, endpoint }, unwritable))
 }
 
 fn home() -> ApiResult<Home> {
@@ -205,6 +239,21 @@ fn pairing_with_token(
         .then(|| (pairing.id().as_str().to_owned(), pairing.name().to_owned()))
 }
 
+/// The pairing, of any unlocked Vault and of either kind, whose token `token` is.
+fn held_by(workspace: &Workspace, token: &str) -> Option<HeldBy> {
+    workspace.readable_vaults().find_map(|open| {
+        let settings = AgentSettings::of(open.vault());
+        let pairing = settings.pairing_with_token(token)?;
+        Some(HeldBy {
+            vault: open.id().into(),
+            vault_name: open.display_name(),
+            pairing: pairing.id().as_str().to_owned(),
+            pairing_name: pairing.name().to_owned(),
+            gateway: pairing.kind() == PairingKind::Gateway,
+        })
+    })
+}
+
 /// Each supported tool, and whether its config connects it to `vault`.
 pub fn tools(core: &AppCore, home: &Home, vault: VaultId) -> ApiResult<Vec<AiToolView>> {
     core.read(|workspace| {
@@ -214,15 +263,24 @@ pub fn tools(core: &AppCore, home: &Home, vault: VaultId) -> ApiResult<Vec<AiToo
             .map(|tool| {
                 let connection = match connect::found(home, tool) {
                     Ok(None) => AiToolConnection::None,
-                    Ok(Some(found)) => found
-                        .token
-                        .and_then(|token| pairing_with_token(workspace, vault, &token))
-                        .map_or(AiToolConnection::Elsewhere, |(pairing, pairing_name)| {
-                            AiToolConnection::Here {
-                                pairing,
-                                pairing_name,
+                    Ok(Some(found)) => match found.token {
+                        None => AiToolConnection::Elsewhere {
+                            held_by: None,
+                            has_token: false,
+                        },
+                        Some(token) => match held_by(workspace, &token) {
+                            Some(held) if held.vault == vault.into() && !held.gateway => {
+                                AiToolConnection::Here {
+                                    pairing: held.pairing,
+                                    pairing_name: held.pairing_name,
+                                }
                             }
-                        }),
+                            held_by => AiToolConnection::Elsewhere {
+                                held_by,
+                                has_token: true,
+                            },
+                        },
+                    },
                     Err(error) => AiToolConnection::Unreadable {
                         message: connect_error(error).message,
                     },
@@ -273,14 +331,19 @@ pub struct Choice {
 }
 
 /// Connects a tool to `vault`: see the module's notes for the order of steps.
+///
+/// With `unwritable`, why no config can name `target`'s command, a supported tool gets its
+/// snippet as another tool does, and no file is written.
 pub fn connect(
     core: &Arc<AppCore>,
     home: &Home,
     target: &Target,
+    unwritable: Option<&str>,
     vault: VaultId,
     choice: Choice,
 ) -> ApiResult<ConnectedAiTool> {
-    let tool = choice.tool.tool();
+    let named = choice.tool.tool();
+    let tool = named.filter(|_| unwritable.is_none());
     let vault = core.read(|workspace| vault.resolve_open(workspace))?;
     if let Some(tool) = tool {
         let found = connect::check(home, tool, target).map_err(connect_error)?;
@@ -292,7 +355,7 @@ pub fn connect(
             return reconnect(core, home, target, vault, tool, &choice, &pairing, &token);
         }
     }
-    let name = match (tool, &choice.name) {
+    let name = match (named, &choice.name) {
         (Some(tool), _) => tool.name().to_owned(),
         (None, Some(name)) if !name.trim().is_empty() => name.trim().to_owned(),
         (None, _) => return Err(ApiError::invalid("Give this Agent a name.")),
@@ -301,7 +364,7 @@ pub fn connect(
         let settings = workspace
             .agent_settings(vault)
             .ok_or_else(ApiError::vault_not_found)?;
-        let name = if tool.is_some() {
+        let name = if named.is_some() {
             free_name(&settings, &name)
         } else {
             name
@@ -331,17 +394,28 @@ pub fn connect(
     let pairing = AgentPairingView::of(&created.pairing);
     let Some(tool) = tool else {
         core.autosave();
-        let snippet = connect::snippet(None, target, &created.token).map_err(connect_error)?;
+        let snippet = connect::snippet(named, target, &created.token).map_err(connect_error)?;
+        let mut notes = Vec::new();
+        if let (Some(named), Some(reason)) = (named, unwritable) {
+            notes.push(format!(
+                "keefast didn't write {}'s config: {reason}. Meanwhile, add this to it by hand: \
+                 it runs the keefast-agent on the tool's PATH.",
+                named.name()
+            ));
+        }
+        notes.push(format!(
+            "Give the tool's shell {}={} too, so keefast-agent run and store reach keefast.",
+            connect::TOKEN_VARIABLE,
+            created.token.as_str()
+        ));
         return Ok(ConnectedAiTool {
             pairing,
             config_path: None,
+            link_target: None,
+            backups: Vec::new(),
             snippet: Some(snippet),
             shell_file: None,
-            notes: vec![format!(
-                "Give the tool's shell {}={} too, so keefast-agent run and store reach keefast.",
-                connect::TOKEN_VARIABLE,
-                created.token.as_str()
-            )],
+            notes,
         });
     };
     let connected = match connect::connect(home, tool, target, &created.token) {
@@ -353,19 +427,15 @@ pub fn connect(
         }
     };
     let mut notes = Vec::new();
+    notes.extend(revoke_replaced(
+        core,
+        &connected.replaced,
+        created.pairing.id().as_str(),
+    ));
     let shell_file = shell_outcome(&connected.shell, &mut notes);
-    if let Some(old) = &connected.replaced {
-        notes.extend(revoke_replaced(core, old, created.pairing.id().as_str()));
-    }
-    notes.extend(connected.notes);
+    notes.extend(connected.notes.iter().cloned());
     core.autosave();
-    Ok(ConnectedAiTool {
-        pairing,
-        config_path: Some(connected.config.display().to_string()),
-        snippet: None,
-        shell_file,
-        notes,
-    })
+    Ok(written(pairing, &connected, shell_file, notes))
 }
 
 /// Connects `tool` again to the Vault whose Agent pairing `pairing` its config holds the token
@@ -426,14 +496,36 @@ fn reconnect(
         paired.name()
     )];
     let shell_file = shell_outcome(&connected.shell, &mut notes);
-    notes.extend(connected.notes);
-    Ok(ConnectedAiTool {
-        pairing: AgentPairingView::of(&paired),
+    notes.extend(connected.notes.iter().cloned());
+    Ok(written(
+        AgentPairingView::of(&paired),
+        &connected,
+        shell_file,
+        notes,
+    ))
+}
+
+/// What the app says of a tool whose config it wrote.
+fn written(
+    pairing: AgentPairingView,
+    connected: &connect::Connected,
+    shell_file: Option<String>,
+    notes: Vec<String>,
+) -> ConnectedAiTool {
+    ConnectedAiTool {
+        pairing,
         config_path: Some(connected.config.display().to_string()),
+        link_target: (connected.written != connected.config)
+            .then(|| connected.written.display().to_string()),
+        backups: connected
+            .backups
+            .iter()
+            .map(|backup| backup.display().to_string())
+            .collect(),
         snippet: None,
         shell_file,
         notes,
-    })
+    }
 }
 
 /// Gives `pairing` a Standing approval, with no end date and the shells box unticked, on each
@@ -479,32 +571,61 @@ fn shell_outcome(shell: &Shell, notes: &mut Vec<String>) -> Option<String> {
     }
 }
 
-/// Revokes the pairing, in any unlocked Vault, whose token `old` is: the one a tool's config held
-/// before Connect replaced it. Says what it did.
-fn revoke_replaced(core: &AppCore, old: &Zeroizing<String>, new: &str) -> Option<String> {
+/// Revokes the Agent pairing, in any unlocked Vault, whose token the `keefast` server Connect
+/// replaced held, unless it is the new one. A Gateway pairing's is left: the user connected a
+/// tool, not a Gateway. Says what it did.
+fn revoke_replaced(core: &AppCore, replaced: &Replaced, new: &str) -> Option<String> {
+    let old = match replaced {
+        Replaced::Nothing => return None,
+        Replaced::WithoutToken => {
+            return Some(
+                "Its config had a keefast server with no token, as one written by hand: it is \
+                 replaced."
+                    .to_owned(),
+            );
+        }
+        Replaced::Token(old) => old,
+    };
     core.update(|workspace| {
-        let held = workspace.readable_vaults().find_map(|open| {
-            let settings = AgentSettings::of(open.vault());
-            let pairing = settings.pairing_with_token(old)?;
-            (pairing.id().as_str() != new)
-                .then(|| (open.id(), pairing.id().clone(), pairing.name().to_owned()))
-        });
-        match held {
-            Some((vault, pairing, name)) => match workspace.revoke_agent_pairing(vault, &pairing) {
-                Ok(()) => Some(format!(
-                    "It replaced the Agent pairing “{name}”, which is revoked."
-                )),
-                Err(_) => Some(format!(
-                    "It replaced the Agent pairing “{name}”, which couldn't be revoked: revoke \
-                     it in its Vault's settings."
-                )),
-            },
-            None => Some(
+        let Some(held) = held_by(workspace, old) else {
+            return Some(
                 "It replaced a keefast server whose token no unlocked Vault has: if a locked \
                  Vault has its pairing, revoke it there."
                     .to_owned(),
-            ),
+            );
+        };
+        if held.pairing == new {
+            return None;
         }
+        let HeldBy {
+            vault,
+            vault_name,
+            pairing_name,
+            gateway,
+            ..
+        } = held;
+        if gateway {
+            return Some(format!(
+                "Its config held the token of the Gateway pairing “{pairing_name}” of \
+                 {vault_name}: the config no longer has it, and the Gateway is still paired."
+            ));
+        }
+        let revoked = vault.resolve_open(workspace).ok().is_some_and(|vault| {
+            let id = workspace
+                .agent_settings(vault)
+                .and_then(|settings| settings.pairing_with_token(old).map(|p| p.id().clone()));
+            id.is_some_and(|id| workspace.revoke_agent_pairing(vault, &id).is_ok())
+        });
+        Some(if revoked {
+            format!(
+                "It replaced the Agent pairing “{pairing_name}” of {vault_name}, which is revoked."
+            )
+        } else {
+            format!(
+                "It replaced the Agent pairing “{pairing_name}” of {vault_name}, which couldn't \
+                 be revoked: revoke it in its Vault's settings."
+            )
+        })
     })
 }
 
@@ -593,13 +714,14 @@ pub async fn connect_ai_tool(
         .map(GroupId::resolve)
         .collect::<ApiResult<Vec<_>>>()?;
     let home = home()?;
-    let target = in_app_host()?;
+    let (target, unwritable) = in_app_host()?;
     let core = Arc::clone(&core);
     super::blocking(move || {
         connect(
             &core,
             &home,
             &target,
+            unwritable.as_deref(),
             vault,
             Choice {
                 tool,
@@ -630,6 +752,7 @@ pub async fn disconnect_ai_tool(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::{Duration, Instant};
 
     use keefast_agent::{AgentError, AgentRequest, UseSecrets};
     use keefast_core::EntryFields;
@@ -694,6 +817,8 @@ mod tests {
         in_app_agents::connect_prompts(&core);
         let home_dir = dir.path().join("home");
         fs::create_dir_all(&home_dir).unwrap();
+        // The keefast-agent a config names is there: Connect never names one that isn't.
+        fs::write(dir.path().join("keefast-agent"), "keefast-agent").unwrap();
         App {
             core,
             vault: vault.into(),
@@ -738,6 +863,7 @@ mod tests {
                 &self.core,
                 &self.home,
                 &self.target,
+                None,
                 self.vault,
                 Choice {
                     tool,
@@ -813,16 +939,42 @@ mod tests {
             .collect()
     }
 
+    /// How long a test waits for an answer that should come at once.
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// Waits for `running` to finish, failing the test after [`PATIENCE`].
+    fn finished<T>(running: std::thread::JoinHandle<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        while !running.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "still waiting after {PATIENCE:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        running.join().unwrap()
+    }
+
+    /// The Agent's use of `Dev/GitHub` with `gh`, on a thread of its own.
+    fn using(app: &App, token: &str) -> std::thread::JoinHandle<Result<String, AgentError>> {
+        let core = Arc::clone(&app.core);
+        let token = token.to_owned();
+        std::thread::spawn(move || {
+            in_app_agents::handle(
+                &core,
+                &token,
+                AgentRequest::UseSecrets(UseSecrets {
+                    references: vec!["Dev/GitHub#password".to_owned()],
+                    command: vec!["gh".to_owned(), "auth".to_owned(), "status".to_owned()],
+                }),
+            )
+            .map(|reply| reply.into_values()[0].value().to_owned())
+        })
+    }
+
+    /// The Agent's use of `Dev/GitHub`, which must be answered without a prompt.
     fn used(app: &App, token: &str) -> Result<String, AgentError> {
-        in_app_agents::handle(
-            &app.core,
-            token,
-            AgentRequest::UseSecrets(UseSecrets {
-                references: vec!["Dev/GitHub#password".to_owned()],
-                command: vec!["gh".to_owned(), "auth".to_owned(), "status".to_owned()],
-            }),
-        )
-        .map(|reply| reply.into_values()[0].value().to_owned())
+        finished(using(app, token))
     }
 
     #[test]
@@ -906,23 +1058,15 @@ mod tests {
 
         let token = app.claude_code_token();
         assert_eq!(listed(&app, &token), ["Dev/GitHub"]);
-        let core = Arc::clone(&app.core);
-        let asking = token.clone();
-        let using = std::thread::spawn(move || {
-            in_app_agents::handle(
-                &core,
-                &asking,
-                AgentRequest::UseSecrets(UseSecrets {
-                    references: vec!["Dev/GitHub#password".to_owned()],
-                    command: vec!["gh".to_owned(), "auth".to_owned(), "status".to_owned()],
-                }),
-            )
-        });
+        let using = using(&app, &token);
+        let deadline = Instant::now() + PATIENCE;
         let prompt = loop {
             if let Some(prompt) = app.core.agent_hosts().front().cloned() {
                 break prompt;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(!using.is_finished(), "the use was answered without asking");
+            assert!(Instant::now() < deadline, "no prompt after {PATIENCE:?}");
+            std::thread::sleep(Duration::from_millis(10));
         };
         crate::agent_hosts::answer(
             &app.core,
@@ -932,7 +1076,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(using.join().unwrap().is_err(), "the user said no");
+        assert!(finished(using).is_err(), "the user said no");
     }
 
     #[test]
@@ -962,7 +1106,10 @@ mod tests {
         );
         assert_eq!(
             of(AiTool::GeminiCli).connection,
-            AiToolConnection::Elsewhere
+            AiToolConnection::Elsewhere {
+                held_by: None,
+                has_token: true
+            }
         );
         assert!(matches!(
             of(AiTool::ClaudeDesktop).connection,
@@ -1172,6 +1319,7 @@ mod tests {
             &app.core,
             &app.home,
             &app.target,
+            None,
             other.into(),
             Choice {
                 tool: AiTool::ClaudeCode,
@@ -1208,6 +1356,7 @@ mod tests {
             &app.core,
             &app.home,
             &app.target,
+            None,
             app.vault,
             Choice {
                 tool: AiTool::Other,
@@ -1231,5 +1380,226 @@ mod tests {
             fs::read_dir(app.home.path()).unwrap().next().is_none(),
             "no file is written"
         );
+    }
+
+    /// A config for `tool` with a `keefast` server holding `token`, or none, as one written by
+    /// hand.
+    fn written_by_hand(app: &App, tool: Tool, token: Option<&str>) -> PathBuf {
+        let path = tool.config_path(&app.home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let env = token.map_or(String::new(), |token| {
+            format!(r#", "env": {{"KEEFAST_AGENT_TOKEN": "{token}"}}"#)
+        });
+        fs::write(
+            &path,
+            format!(r#"{{"mcpServers": {{"keefast": {{"command": "keefast-agent", "args": ["mcp"]{env}}}}}}}"#),
+        )
+        .unwrap();
+        path
+    }
+
+    /// A Gateway pairing of the app's Vault, and its token.
+    fn gateway(app: &App) -> String {
+        let vault = app.vault_id();
+        app.core
+            .update(|workspace| {
+                workspace.create_gateway_pairing(vault, "agentes", Vec::new(), false)
+            })
+            .unwrap()
+            .token
+            .to_string()
+    }
+
+    #[test]
+    fn the_tools_list_says_whose_token_a_config_holds_before_it_is_replaced() {
+        let app = app();
+        let other = open_copy(&app.core, &app.dir.path().join("other.kdbx"), true);
+        connect(
+            &app.core,
+            &app.home,
+            &app.target,
+            None,
+            other.into(),
+            Choice {
+                tool: AiTool::Cursor,
+                name: None,
+                scope: Vec::new(),
+                unattended: false,
+            },
+        )
+        .unwrap();
+        written_by_hand(&app, Tool::GeminiCli, None);
+        let gateway = gateway(&app);
+        written_by_hand(&app, Tool::ClaudeDesktop, Some(&gateway));
+
+        let shown = tools(&app.core, &app.home, app.vault).unwrap();
+
+        let of = |tool: AiTool| {
+            shown
+                .iter()
+                .find(|view| view.tool == tool)
+                .unwrap()
+                .connection
+                .clone()
+        };
+        let AiToolConnection::Elsewhere {
+            held_by: Some(cursor),
+            has_token: true,
+        } = of(AiTool::Cursor)
+        else {
+            panic!("{:?}", of(AiTool::Cursor))
+        };
+        assert_eq!(
+            (cursor.vault, cursor.pairing_name.as_str(), cursor.gateway),
+            (other.into(), "Cursor", false)
+        );
+        assert_eq!(
+            of(AiTool::GeminiCli),
+            AiToolConnection::Elsewhere {
+                held_by: None,
+                has_token: false
+            }
+        );
+        let AiToolConnection::Elsewhere {
+            held_by: Some(desktop),
+            has_token: true,
+        } = of(AiTool::ClaudeDesktop)
+        else {
+            panic!("{:?}", of(AiTool::ClaudeDesktop))
+        };
+        assert_eq!(
+            (
+                desktop.vault,
+                desktop.pairing_name.as_str(),
+                desktop.gateway
+            ),
+            (app.vault, "agentes", true)
+        );
+    }
+
+    #[test]
+    fn connecting_over_a_gateways_token_leaves_the_gateway_paired_and_says_so() {
+        let app = app();
+        let gateway = gateway(&app);
+        written_by_hand(&app, Tool::Cursor, Some(&gateway));
+
+        let connected = app.connect(AiTool::Cursor, Vec::new(), false).unwrap();
+
+        assert!(
+            app.names().contains(&"agentes".to_owned()),
+            "{:?}",
+            app.names()
+        );
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("Gateway pairing “agentes”")
+                    && note.contains("still paired")),
+            "{:?}",
+            connected.notes
+        );
+    }
+
+    #[test]
+    fn connecting_over_a_keefast_server_with_no_token_says_it_replaced_it() {
+        let app = app();
+        written_by_hand(&app, Tool::GeminiCli, None);
+
+        let connected = app.connect(AiTool::GeminiCli, Vec::new(), false).unwrap();
+
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("no token") && note.contains("replaced")),
+            "{:?}",
+            connected.notes
+        );
+    }
+
+    #[test]
+    fn the_result_names_the_backups_keefast_made() {
+        let app = app();
+        let path = written_by_hand(&app, Tool::ClaudeCode, None);
+
+        let connected = app.connect(AiTool::ClaudeCode, Vec::new(), false).unwrap();
+
+        assert_eq!(connected.backups.len(), 1, "{:?}", connected.backups);
+        let backup = PathBuf::from(&connected.backups[0]);
+        assert!(backup.starts_with(app.home.backups(Tool::ClaudeCode)));
+        assert!(
+            fs::read_to_string(backup)
+                .unwrap()
+                .contains("keefast-agent")
+        );
+        assert!(connected.link_target.is_none());
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains(&app.claude_code_token())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_is_a_link_is_named_with_where_it_leads() {
+        let app = app();
+        let dotfiles = app.home.path().join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        let real = dotfiles.join("mcp.json");
+        fs::write(&real, "{}\n").unwrap();
+        let path = Tool::Cursor.config_path(&app.home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+
+        let connected = app.connect(AiTool::Cursor, Vec::new(), false).unwrap();
+
+        assert_eq!(connected.config_path, Some(path.display().to_string()));
+        assert_eq!(
+            connected.link_target,
+            Some(fs::canonicalize(&real).unwrap().display().to_string())
+        );
+    }
+
+    #[test]
+    fn with_no_lasting_keefast_agent_a_tool_gets_its_snippet_and_no_config() {
+        let app = app();
+        let unnamed = Target::InAppHost {
+            command: PathBuf::from("keefast-agent"),
+            endpoint: None,
+        };
+
+        let connected = connect(
+            &app.core,
+            &app.home,
+            &unnamed,
+            Some("keefast runs from the Nix store"),
+            app.vault,
+            Choice {
+                tool: AiTool::Codex,
+                name: None,
+                scope: Vec::new(),
+                unattended: false,
+            },
+        )
+        .unwrap();
+
+        assert!(connected.config_path.is_none());
+        let snippet = connected.snippet.as_deref().unwrap();
+        assert!(snippet.starts_with("[mcp_servers.keefast]"), "{snippet}");
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("keefast runs from the Nix store")),
+            "{:?}",
+            connected.notes
+        );
+        assert!(
+            !Tool::Codex.config_path(&app.home).exists(),
+            "no config is written"
+        );
+        assert_eq!(app.names(), ["Codex"]);
     }
 }

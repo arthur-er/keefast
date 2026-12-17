@@ -18,7 +18,7 @@ vi.mock("@/api", () => ({
   onEvent: vi.fn(),
 }));
 
-const { AiToolRows, ConnectDialog, connectionText, reachesText, unattendedText } = await import("./ConnectAiTool");
+const { AiToolRows, ConnectDialog, connectionText, reachesText, replacingText, unattendedText } = await import("./ConnectAiTool");
 const { api } = await import("@/api");
 
 const settings: AgentSettingsView = {
@@ -50,6 +50,8 @@ const connected: ConnectedAiTool = {
   pairing: { id: "p1", name: "Claude Code", group: "cc", scope: [], canCreate: false },
   configPath: "/home/you/.claude.json",
   snippet: null,
+  linkTarget: null,
+  backups: ["/home/you/.local/share/keefast/connect-backups/claude-code/.claude.json.20261216T120000Z"],
   shellFile: "/home/you/.claude/settings.json",
   notes: [],
 };
@@ -88,17 +90,53 @@ describe("the Connect dialog", () => {
     expect(screen.getByText("Paired with Work as “Claude Code”. It reaches its own subgroup only.")).toBeTruthy();
     expect(screen.getByText("/home/you/.claude.json")).toBeTruthy();
     expect(screen.getByText("/home/you/.claude/settings.json")).toBeTruthy();
+    expect(screen.getByText("/home/you/.local/share/keefast/connect-backups/claude-code/.claude.json.20261216T120000Z")).toBeTruthy();
   });
 
-  it("says the shells box isn't in the dialog, and where Unattended puts the Standing approval", async () => {
+  it("says what each state of Unattended does, and warns of the Whole Vault unattended", async () => {
     withQueries(<ConnectDialog vault={1} tool="codex" toolName="Codex" onClose={() => {}} />);
     await connectButton();
 
-    expect(screen.getByText(/Shells and interpreters still ask/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
-    expect(screen.getByText(/A Standing approval on its own subgroup, with no end date/)).toBeTruthy();
+    expect(screen.getByText(/^Off: each use of a secret asks you first/)).toBeTruthy();
+    expect(screen.queryByText(/without asking/)).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", { name: "Whole Vault" }));
-    expect(screen.getByText(/A Standing approval on the Whole Vault, with no end date/)).toBeTruthy();
+    expect(screen.queryByText(/without asking/)).toBeNull();
+    expect(screen.queryByRole("note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+    const warning = screen.getByRole("note");
+    expect(warning.className).toContain("warn");
+    expect(warning.textContent).toMatch(/^A Standing approval on the Whole Vault, with no end date/);
+    expect(warning.textContent).toMatch(/Shells and interpreters still ask/);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole Vault" }));
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.getByText(/^A Standing approval on its own subgroup, with no end date/)).toBeTruthy();
+  });
+
+  it("says before connecting which pairing its config's token belongs to, and what becomes of it", async () => {
+    withQueries(
+      <ConnectDialog
+        vault={1}
+        tool="cursor"
+        toolName="Cursor"
+        connection={{ kind: "elsewhere", hasToken: true, heldBy: { vault: 2, vaultName: "Home", pairing: "p9", pairingName: "Cursor", gateway: false } }}
+        onClose={() => {}}
+      />,
+    );
+    await connectButton();
+
+    expect(screen.getByRole("note").textContent).toBe("It is connected to Home as “Cursor”: keefast revokes that pairing once the new one is written.");
+  });
+
+  it("names a link's target and each backup in the result", async () => {
+    vi.mocked(api.connectAiTool).mockResolvedValue({ ...connected, linkTarget: "/home/you/dotfiles/claude.json" });
+    withQueries(<ConnectDialog vault={1} tool="claudeCode" toolName="Claude Code" onClose={() => {}} />);
+
+    fireEvent.click(await connectButton());
+
+    expect(await screen.findByText("/home/you/dotfiles/claude.json")).toBeTruthy();
+    expect(screen.getByText(/where the token now is/)).toBeTruthy();
   });
 
   it("connects to the Whole Vault, unattended", async () => {
@@ -165,7 +203,13 @@ describe("the AI tools rows", () => {
     expect(connectionText(tool({ connection: { kind: "here", pairing: "p1", pairingName: "Claude Code 2" } }))).toBe(
       "Connected as “Claude Code 2” · /home/you/.claude.json",
     );
-    expect(connectionText(tool({ connection: { kind: "elsewhere" } }))).toMatch(/^Its config reaches another Vault/);
+    const held = { vault: 2, vaultName: "Home", pairing: "p9", pairingName: "Cursor", gateway: false };
+    expect(connectionText(tool({ connection: { kind: "elsewhere", hasToken: true, heldBy: held } }))).toBe("Connected to Home as “Cursor” · /home/you/.claude.json");
+    expect(connectionText(tool({ connection: { kind: "elsewhere", hasToken: true, heldBy: { ...held, gateway: true, pairingName: "agentes" } } }))).toMatch(
+      /^Its keefast server holds the Gateway pairing “agentes”'s token/,
+    );
+    expect(connectionText(tool({ connection: { kind: "elsewhere", hasToken: true, heldBy: null } }))).toMatch(/^Its keefast server's token is no unlocked Vault's/);
+    expect(connectionText(tool({ connection: { kind: "elsewhere", hasToken: false, heldBy: null } }))).toMatch(/^Its keefast server has no token/);
     expect(connectionText(tool({ connection: { kind: "unreadable", message: "It can't be read." } }))).toBe("It can't be read.");
   });
 
@@ -199,5 +243,25 @@ describe("Unattended's Standing approvals", () => {
     expect(reachesText(settings, [])).toBe("It reaches its own subgroup only.");
     expect(reachesText(settings, ["github"])).toBe("It reaches its own subgroup and Dev/GitHub.");
     expect(reachesText(settings, ["root"])).toBe("It reaches the Whole Vault.");
+  });
+});
+
+describe("what Connect says of the keefast server a config holds", () => {
+  const held = { vault: 2, vaultName: "Home", pairing: "p9", pairingName: "Codex", gateway: false };
+  it("names the pairing it revokes, or keeps", () => {
+    expect(replacingText({ kind: "none" }, 1, "Work", 1)).toBeNull();
+    expect(replacingText({ kind: "here", pairing: "p1", pairingName: "Codex" }, 1, "Work", 1)).toMatch(/^It is connected to this Vault already, as “Codex”: that pairing keeps its token/);
+    expect(replacingText({ kind: "here", pairing: "p1", pairingName: "Codex" }, 1, "Work", 2)).toBe(
+      "It is connected to Work as “Codex”: keefast revokes that pairing once the new one is written.",
+    );
+    expect(replacingText({ kind: "elsewhere", hasToken: true, heldBy: held }, 1, "Work", 2)).toMatch(/^It is connected to this Vault already/);
+  });
+
+  it("leaves a Gateway paired, and says what it replaces when it can't name a pairing", () => {
+    expect(replacingText({ kind: "elsewhere", hasToken: true, heldBy: { ...held, gateway: true, pairingName: "agentes" } }, 1, "Work", 1)).toBe(
+      "Its config holds the token of the Gateway pairing “agentes” of Home: keefast replaces it in the config, and leaves the Gateway paired.",
+    );
+    expect(replacingText({ kind: "elsewhere", hasToken: true, heldBy: null }, 1, "Work", 1)).toMatch(/whose token is no unlocked Vault's: keefast replaces it/);
+    expect(replacingText({ kind: "elsewhere", hasToken: false, heldBy: null }, 1, "Work", 1)).toMatch(/no token, as one written by hand: keefast replaces it/);
   });
 });

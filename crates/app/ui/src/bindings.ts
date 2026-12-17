@@ -889,10 +889,11 @@ export type AiToolConnection =
 /**  Connected to this Vault, through the Agent pairing `pairing`. */
 { kind: "here"; pairing: string; pairingName: string } | 
 /**
- *  A `keefast` server whose token no pairing of this Vault has: another Vault's, a revoked
- *  pairing's, or one written by hand.
+ *  A `keefast` server that isn't one of this Vault's Agent pairings': `held_by` is the
+ *  pairing whose token it holds, when an unlocked Vault has it, a Gateway pairing's
+ *  included; `has_token` is false for one with no token, as one written by hand may be.
  */
-{ kind: "elsewhere" } | 
+{ kind: "elsewhere"; heldBy: HeldBy | null; hasToken: boolean } | 
 /**  Its config can't be read, or leads outside the home directory; `message` says which. */
 { kind: "unreadable"; message: string };
 
@@ -1041,6 +1042,10 @@ export type ConnectedAiTool = {
 	configPath: string | null,
 	/**  For another tool, the config to add by hand, with the token: the only time it is shown. */
 	snippet: string | null,
+	/**  Where the config's link leads, when it is one: the file the token was written to. */
+	linkTarget: string | null,
+	/**  The backups of the files keefast changed, as they were before. */
+	backups: string[],
 	/**  The file its shell gets the token from, if it does. */
 	shellFile: string | null,
 	/**
@@ -1550,6 +1555,16 @@ export type GroupNode = {
 	/**  Whether captured logins are saved here. */
 	isBrowserGroup: boolean,
 	children: GroupNode[],
+};
+
+/**  The pairing whose token a tool's config holds. */
+export type HeldBy = {
+	vault: VaultId,
+	vaultName: string,
+	pairing: string,
+	pairingName: string,
+	/**  A Gateway pairing, which Connect never revokes. */
+	gateway: boolean,
 };
 
 /**  An icon to give an Entry. */

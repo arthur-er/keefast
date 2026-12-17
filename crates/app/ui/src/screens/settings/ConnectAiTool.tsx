@@ -4,7 +4,9 @@
 // Pairing scope (nothing ticked: its own subgroup only) and Unattended, off by default: on, it
 // gives a Standing approval on each Group of the scope, or on its own subgroup, with no end date
 // and the shells box unticked. A tool keefast can't write the config of gets the snippet to add
-// by hand. Disconnect revokes the pairing and takes keefast out of the config.
+// by hand. Before the user confirms, the dialog says what happens to a keefast server the
+// config holds already, and whose pairing is revoked. Disconnect revokes the pairing and takes
+// keefast out of the config.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -12,7 +14,7 @@ import { Copy, Plug, PlugZap, TriangleAlert } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import { keys, useAgentSettings, useWorkspace } from "@/api/queries";
-import type { AgentSettingsView, AiTool, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
+import type { AgentSettingsView, AiTool, AiToolConnection, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
 import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Select, toast } from "@/kit";
 
 import { ConfirmPop } from "./ConfirmPop";
@@ -26,7 +28,8 @@ export const AI_TOOLS_NOTE =
   "Connect pairs an AI tool with a Vault and writes keefast into its MCP config, so its agent reaches the In-app host through keefast-agent mcp. keefast backs the config up first, and changes nothing else in it.";
 const OTHER_NOTE = "keefast pairs it and gives you the config to add to it by hand.";
 const UNATTENDED_LABEL = "Unattended";
-const UNATTENDED_NOTE = `, with no end date: it uses secrets there without asking, but never reveals one. Shells and interpreters still ask: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+const UNATTENDED_OFF = "Off: each use of a secret asks you first. You can give it Standing approvals later.";
+const UNATTENDED_ON = `, with no end date: it uses secrets there without asking you, but never reveals one. Shells and interpreters still ask: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
 
 /** Each AI tool Connect writes the config of, and whether it is connected to `vault`. Read
  * again each time it is shown: a config may have been edited by hand meanwhile. */
@@ -41,8 +44,17 @@ export function connectionText(tool: AiToolView): string {
       return `Not connected · ${tool.configPath}`;
     case "here":
       return `Connected as “${tool.connection.pairingName}” · ${tool.configPath}`;
-    case "elsewhere":
-      return `Its config reaches another Vault, or a pairing that was revoked: connecting replaces it · ${tool.configPath}`;
+    case "elsewhere": {
+      const held = tool.connection.heldBy;
+      const what = !tool.connection.hasToken
+        ? "Its keefast server has no token, as one written by hand"
+        : held === null
+          ? "Its keefast server's token is no unlocked Vault's"
+          : held.gateway
+            ? `Its keefast server holds the Gateway pairing “${held.pairingName}”'s token`
+            : `Connected to ${held.vaultName} as “${held.pairingName}”`;
+      return `${what} · ${tool.configPath}`;
+    }
     case "unreadable":
       return tool.connection.message;
   }
@@ -51,20 +63,44 @@ export function connectionText(tool: AiToolView): string {
 /** The rows of the AI tools card: each supported tool, then another tool. */
 export function AiToolRows({ vault }: { vault: VaultId }) {
   const tools = useAiTools(vault).data;
-  const [connecting, setConnecting] = useState<{ tool: AiTool; name: string } | null>(null);
+  const [connecting, setConnecting] = useState<{ tool: AiTool; name: string; connection: AiToolConnection } | null>(null);
   return (
     <>
       {tools?.map((tool) => (
-        <AiToolRow key={tool.tool} vault={vault} tool={tool} onConnect={() => setConnecting({ tool: tool.tool, name: tool.name })} />
+        <AiToolRow key={tool.tool} vault={vault} tool={tool} onConnect={() => setConnecting({ tool: tool.tool, name: tool.name, connection: tool.connection })} />
       ))}
       <SettingRow label="Another tool" desc={OTHER_NOTE}>
-        <Button size="sm" onClick={() => setConnecting({ tool: "other", name: "another tool" })}>
+        <Button size="sm" onClick={() => setConnecting({ tool: "other", name: "another tool", connection: { kind: "none" } })}>
           <Plug /> <Hl>Connect…</Hl>
         </Button>
       </SettingRow>
-      {connecting && <ConnectDialog vault={vault} tool={connecting.tool} toolName={connecting.name} onClose={() => setConnecting(null)} />}
+      {connecting && (
+        <ConnectDialog vault={vault} tool={connecting.tool} toolName={connecting.name} connection={connecting.connection} onClose={() => setConnecting(null)} />
+      )}
     </>
   );
+}
+
+/** What connecting to `chosen` does to the `keefast` server a tool's config holds, seen from
+ * Vault `vault`, `vaultName`, whose settings are open; null when it holds none. Said before the
+ * user confirms. */
+export function replacingText(connection: AiToolConnection, vault: VaultId, vaultName: string, chosen: VaultId): string | null {
+  const held =
+    connection.kind === "here"
+      ? { vault, vaultName, pairingName: connection.pairingName, gateway: false }
+      : connection.kind === "elsewhere"
+        ? connection.heldBy
+        : null;
+  if (connection.kind === "none" || connection.kind === "unreadable") return null;
+  if (connection.kind === "elsewhere" && !connection.hasToken)
+    return "Its config has a keefast server with no token, as one written by hand: keefast replaces it.";
+  if (held === null)
+    return "Its config has a keefast server whose token is no unlocked Vault's: keefast replaces it. If a locked Vault has its pairing, revoke it there.";
+  if (held.gateway)
+    return `Its config holds the token of the Gateway pairing “${held.pairingName}” of ${held.vaultName}: keefast replaces it in the config, and leaves the Gateway paired.`;
+  if (held.vault === chosen)
+    return `It is connected to this Vault already, as “${held.pairingName}”: that pairing keeps its token, and gets the scope chosen here. Its Standing approvals become what Unattended gives: none when it is off.`;
+  return `It is connected to ${held.vaultName} as “${held.pairingName}”: keefast revokes that pairing once the new one is written.`;
 }
 
 function AiToolRow({ vault, tool, onConnect }: { vault: VaultId; tool: AiToolView; onConnect: () => void }) {
@@ -133,7 +169,20 @@ export function reachesText(settings: AgentSettingsView, scope: GroupId[]): stri
 
 /** Asks for the Vault, the Pairing scope and Unattended, connects the tool, then says what
  * keefast wrote, or shows the snippet for another tool. */
-export function ConnectDialog({ vault, tool, toolName, onClose }: { vault: VaultId; tool: AiTool; toolName: string; onClose: () => void }) {
+export function ConnectDialog({
+  vault,
+  tool,
+  toolName,
+  connection = { kind: "none" },
+  onClose,
+}: {
+  vault: VaultId;
+  tool: AiTool;
+  toolName: string;
+  /** What its config holds now, seen from `vault`. */
+  connection?: AiToolConnection;
+  onClose: () => void;
+}) {
   const vaults = (useWorkspace().data?.vaults ?? []).filter((candidate) => candidate.state === "unlocked");
   const [chosen, setChosen] = useState<VaultId>(vault);
   const settings = useAgentSettings(chosen).data;
@@ -145,6 +194,8 @@ export function ConnectDialog({ vault, tool, toolName, onClose }: { vault: Vault
   const [connected, setConnected] = useState<ConnectedAiTool | null>(null);
   const other = tool === "other";
   const vaultName = vaults.find((candidate) => candidate.id === chosen)?.name ?? "the Vault";
+  const replacing = replacingText(connection, vault, vaults.find((candidate) => candidate.id === vault)?.name ?? "this Vault", chosen);
+  const wholeVault = settings !== undefined && scopePaths(settings, scope) === null;
   const ready = settings !== undefined && settings.agentGroup !== null && (!other || name.trim() !== "");
 
   const connect = async () => {
@@ -216,9 +267,22 @@ export function ConnectDialog({ vault, tool, toolName, onClose }: { vault: Vault
               <Check checked={unattended} onCheckedChange={setUnattended}>
                 {UNATTENDED_LABEL}
               </Check>
-              <div className="hint">{`${unattended ? unattendedText(settings, scope) : "A Standing approval on its Pairing scope"}${UNATTENDED_NOTE}`}</div>
+              {unattended && wholeVault ? (
+                <div className="set-note warn rounded-md" role="note">
+                  <TriangleAlert />
+                  <span>{`${unattendedText(settings, scope)}${UNATTENDED_ON}`}</span>
+                </div>
+              ) : (
+                <div className="hint">{unattended ? `${unattendedText(settings, scope)}${UNATTENDED_ON}` : UNATTENDED_OFF}</div>
+              )}
             </div>
           </>
+        )}
+        {replacing !== null && (
+          <div className="set-note warn rounded-md" role="note">
+            <TriangleAlert />
+            <span>{replacing}</span>
+          </div>
         )}
         {error !== null && (
           <div className="error-msg" role="alert">
@@ -260,7 +324,7 @@ function ConnectedDialog({
     <Dialog
       open
       onOpenChange={(next) => next || onClose()}
-      title={`${toolName} is connected`}
+      title={connected.configPath === null ? `${toolName} is paired` : `${toolName} is connected`}
       description={`Paired with ${vaultName} as “${connected.pairing.name}”.${reaches}`}
       footer={
         <Button variant="primary" autoFocus onClick={onClose}>
@@ -270,8 +334,26 @@ function ConnectedDialog({
     >
       <div className="flex flex-col gap-3">
         {connected.configPath !== null && (
-          <div className="hint">
-            keefast wrote its <code>keefast</code> server into <code>{connected.configPath}</code>. Restart {toolName}, or reload its MCP servers, for it to see keefast.
+          <div className="hint [overflow-wrap:anywhere]">
+            keefast wrote its <code>keefast</code> server into <code>{connected.configPath}</code>
+            {connected.linkTarget !== null && (
+              <>
+                , a link to <code>{connected.linkTarget}</code>, where the token now is
+              </>
+            )}
+            . Restart {toolName}, or reload its MCP servers, for it to see keefast.
+          </div>
+        )}
+        {connected.backups.length > 0 && (
+          <div className="hint [overflow-wrap:anywhere]">
+            {connected.backups.length === 1 ? "What the file held before is in " : "What the files held before is in "}
+            {connected.backups.map((backup, index) => (
+              <span key={backup}>
+                {index > 0 && ", "}
+                <code>{backup}</code>
+              </span>
+            ))}
+            .
           </div>
         )}
         {connected.shellFile !== null && (
