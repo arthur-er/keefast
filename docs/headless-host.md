@@ -170,8 +170,17 @@ effort: a program that encodes a value, or writes it to a file, gets past it.
 The host checks every use against the **Agent access decisions** for that pairing, Entry and
 program (by its executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`), then the
 Vault's **Default agent policy**. Approving `gh` doesn't approve `curl`. Shells and interpreters
-(`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can run anything, so no
-decision for them is ever remembered, and they always ask.
+can run anything, so no decision for them is ever remembered, and they always ask. That covers
+every program that allowing amounts to allowing any program, as part of its ordinary job: shells
+(`sh`, `bash`, `pwsh`, `cmd`, …), interpreters and their package runners (`python…`, `node`,
+`java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`,
+`nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners
+and build tools, which run what a project's files say (`make`, `npm`, `cargo`, `just`, `gradle`,
+…), and editors and terminal multiplexers (`vim`, `tmux`, …). A version of one, such as
+`ruby3.2` or `node-20`, is the same program. Programs with a narrow job that merely have an
+option to run another, such as `sed`, `rsync`, `curl`, `psql` or `openssl`, can be remembered;
+the prompt shows their whole command line. An allow remembered for a program before keefast
+knew it as one of these is ignored; a deny still denies.
 
 When neither answers, or the program is a shell or interpreter, the host asks its **Approvers**
 (below). With none connected, the use is denied at once, and `run` says why. A program can also
