@@ -129,23 +129,55 @@ over it.
    the Whole Vault, or on the own subgroup when no Group is chosen), and, with Unattended,
    **also shells and interpreters** (unticked by default). It may rename the pairing. A
    pairing made this way can't create Entries.
-4. Once approved, the host makes the pairing and hands its token to `connect`, once, and
-   `connect` writes the tool's config as the desktop's Connect does, backing it up first. If
-   the write fails, `connect` asks the host to revoke the pairing; if it can't, it says to
-   revoke it by hand (`keefast-agent pairing revoke <name>`).
+4. Once approved, the host hands a new token to `connect`, once, and keeps only its hash.
+   `connect` writes the tool's config as the desktop's Connect does, backing it up first, then
+   confirms to the host that it holds the token. Only then does the host make the pairing, as
+   the Approver chose. If the write fails, `connect` confirms nothing and no pairing is made. If
+   the host refuses the confirmation (its Vault was locked meanwhile, or the pairing couldn't be
+   saved), `connect` takes its keefast server back out of the config.
 
-Nothing is stored on the host, and no pairing exists, until an Approver approves. Denied,
-expired at the Approver timeout (60 seconds, as a prompt), refused
-because no Approver is online, or the Vault locked: `connect` says which, exits non-zero, and
-writes nothing.
+**A pairing is in the Vault only once its requester has confirmed it holds the token.** Until
+then the host keeps the request, and the Approver's answer, in memory alone: a requester killed
+after approval, a connection dropped while waiting, a token nobody collects, or a host restarted
+in between leaves no pairing behind, and nothing to revoke. A token handed over and never
+confirmed opens nothing, and is forgotten five minutes later.
+
+Denied, expired at the Approver timeout (60 seconds, as a prompt), refused because no Approver
+is online, or the Vault locked: `connect` says which, exits non-zero, and writes nothing. If
+the tool's config held another keefast server, `connect` says so: the Agent pairing of this
+host whose token it held is still there, beside the new one, its token now only in the config's
+backup, and `connect` says how to revoke it (`keefast-agent pairing revoke "<name>"`, or in the
+Vault's settings).
 
 The request is bound to a secret `connect` makes and never shows: only the SHA-256 of it is sent
-with the request, and the token is handed only to whoever proves it has the secret, once; a
-second ask gets nothing. The tool, the name and the request's other fields can't widen what the
-Approver grants. The host keeps at most four requests waiting, one per source address, and
-forgets each at the Approver timeout; a token nobody takes in time has its pairing revoked.
-The request endpoints are `POST /connect/requests`, `/connect/requests/<id>/wait` and
-`/connect/requests/<id>/undo`, on the address Agents use; they need no token.
+with the request. The token is handed, once, only to whoever proves it has the secret; a second
+ask gets nothing, and a newer wait for the same request replaces an older one. The confirmation
+needs the secret and the token both. The tool, the name and the request's other fields can't
+widen what the Approver grants. The name asked for is cut to 64 characters and stripped of
+anything that isn't printable text (bidirectional and zero-width characters, the rest of
+Unicode's format characters, controls) before an Approver sees it or it names a pairing; the
+host never repeats what a request sent in its answers.
+
+The host keeps at most four requests waiting, and one per source address; it forgets each that
+nobody answers at the Approver timeout. The source address is the peer's, or, when the peer is on
+loopback (a proxy such as `tailscale serve` on the same machine), the one its `X-Forwarded-For`
+names. Behind a proxy on another address, every requester shares that proxy's address, so only
+one request waits at a time; over IPv6 a requester can use many addresses, so only the total of
+four means anything. The request endpoints are `POST /connect/requests`,
+`/connect/requests/<id>/wait` and `/connect/requests/<id>/confirm`, on the address Agents use;
+they need no token, take only `application/json` bodies of at most 4 KiB, and follow no
+redirects (nor does `connect`, which also never goes from HTTPS to HTTP).
+
+Pairing requests are on by default. `keefast-agent serve --no-pairing-requests` turns them off:
+the endpoints answer as if they weren't there, and `connect` says the host doesn't take pairing
+requests.
+
+**An Approver's token is worth more with pairing requests on.** Whoever holds one can ask for a
+pairing, approve it and collect it, so it can make an Agent pairing over the Whole Vault,
+Unattended, with shells and interpreters, which outlives the Approver's revocation. Before,
+an Approver could only answer prompts, and approve OAuth clients into subgroups of the Agent
+group. Keep Approver tokens as you keep the Vault's Master key, revoke a lost one at once and
+check the pairings it may have made, or turn pairing requests off.
 
 `pairing add`, on the host, still makes a pairing without asking anyone.
 
@@ -374,15 +406,21 @@ Approvers also see MCP clients asking to pair [by OAuth](#pairing-by-oauth), and
 by typing the code the client's consent page shows, and tools on other machines asking to pair
 with [`keefast-agent connect`](#connecting-a-tool-from-another-machine), which they approve if
 the request shows the same code as the requester; they answer at
-`POST /approver/pairing-requests/<id>`. An Approver older than this ignores such a request, which
-then expires.
+`POST /approver/pairing-requests/<id>`. The desktop marks a request it started itself (from
+**Connect…**, below) and shows it first; any other is marked as not started there, with its
+code first, to compare with what `keefast-agent connect` printed, and it says when more wait.
+Approving one takes a click: Enter doesn't. An Approver older than this ignores such a request,
+so `connect` waits until it expires: with only older Approvers online, it always does.
 
 A desktop that is an Approver for the host can also connect an AI tool on its own computer to
 the host: in **Vault settings → Agents → AI tools → Connect…**, choose the host under
 **Connect to**. It asks the host as `keefast-agent connect` does, shows the code, and the request
-comes to that desktop's own Approver dialog with the others. The host's certificate, when you
-gave one, is kept beside `agent-hosts.json` as `agent-host-<id>.pem`, for the tool's config to
-point `KEEFAST_AGENT_CA` at.
+comes to that desktop's own Approver dialog with the others, marked as started there. It says
+before connecting what the tool's config holds, as Connect to a Vault does, and once connected
+revokes the Agent pairing of an unlocked Vault on that desktop whose token the config held,
+leaves a Gateway pairing's, and names a pairing of the host itself, which stays. The host's
+certificate, when you gave one, is kept beside `agent-hosts.json` as `agent-host-<id>.pem`, for
+the tool's config to point `KEEFAST_AGENT_CA` at, and removed with the host.
 
 Revoking an Approver stops its token at once for answers and new streams; a stream it holds open
 keeps showing prompts, which it can no longer answer, until it reconnects (within five minutes).
@@ -396,10 +434,13 @@ remembered decision, a Standing approval, the Default agent policy), never a val
 in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
 writes are recorded too, with whom the gateway said they were for, marked unverified. So is
-each [pairing request](#connecting-a-tool-from-another-machine): asked (`pairing_request`, with
-the tool and the address it came from, marked unverified), approved or denied (`pair`, with the
-Approver that answered, or `nobody approved it in time`), and a pairing revoked because its
-requester couldn't use it (`revoke`), never the token. The log is
+what became of each [pairing request](#connecting-a-tool-from-another-machine), never the token:
+an Approver's answer (`pairing_request`, approved or denied, with the Approver, and the tool and
+the address it came from, marked unverified), and the pairing made once its requester confirmed
+(`pair`). Requests refused at once (no Approver online, the Vault locked, too many waiting) and
+requests nobody answered aren't recorded one by one, as anyone who reaches the host could send
+them: they are counted, and written as one record at most once an hour
+(`N pairing requests refused or left unanswered`). The log is
 append-only and readable only by the host's user. Read it over the admin socket:
 
 ```sh
@@ -499,6 +540,7 @@ unlock` finds the host by itself.
 | `unattendedUnlock.keyFile` | `null` | Unlock at startup from this Key file, for a Vault whose Master key is the Key file alone. The Vault loses its protection at rest, and the host warns about it each time it starts. |
 | `auditLog.maxSize` | `"4M"` | The size the [audit log](#the-audit-log) is rotated at (`--log-max-size`). |
 | `auditLog.keep` | `4` | How many rotated audit log files are kept (`--log-keep`). |
+| `pairingRequests` | `true` | Takes [pairing requests](#connecting-a-tool-from-another-machine); off, `--no-pairing-requests`. |
 | `openFirewall` | `false` | Opens `listen`'s port. |
 | `extraArgs` | `[ ]` | More arguments for `keefast-agent serve`. |
 

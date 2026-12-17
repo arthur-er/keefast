@@ -91,11 +91,16 @@ set in a shell profile: start it from that shell, or set them for your session.
 for a Headless host, the dialog asks first where to connect the tool: **This computer**, or the
 host. With a host, keefast asks it for a pairing as
 [`keefast-agent connect`](headless-host.md#connecting-a-tool-from-another-machine) does, and shows
-a code. The request comes to keefast's own Approver dialog, with the same code: there you choose
-the Pairing scope, Unattended and, with it, "also shells and interpreters". Once approved, keefast
-writes the tool's config to reach the host, with `KEEFAST_AGENT_URL` and, for a host with its own
-certificate, `KEEFAST_AGENT_CA`. Denied or not approved within a minute, nothing is written;
-Cancel while it waits denies the request. Claude Desktop can't reach a host elsewhere, so it is
+a code. The request comes to keefast's own Approver dialog, marked as started from this keefast,
+with the same code: there you choose the Pairing scope, Unattended and, with it, "also shells and
+interpreters". Once approved, keefast writes the tool's config to reach the host, with
+`KEEFAST_AGENT_URL` and, for a host with its own certificate, `KEEFAST_AGENT_CA`, then tells the
+host, which makes the pairing only then. Denied or not approved within a minute, nothing is
+written; Cancel while it waits denies the request, and whatever is approved after is neither
+written nor paired. What the tool's config holds already is said before connecting, as for a
+Vault here: an Agent pairing of an unlocked Vault on this computer is revoked once the host has
+made the new one, a Gateway pairing is left, and a pairing of the host itself stays, named once
+connected, for you to revoke there. Claude Desktop can't reach a host elsewhere, so it is
 offered only this computer.
 
 On a machine without the desktop app, run `keefast-agent connect` there: see
