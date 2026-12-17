@@ -1227,7 +1227,7 @@ enum Outcome {
 
 /// What the Vault answers `pairing` using `entry` with a program or host: its Agent access decision, or
 /// else its Default agent policy. Shells and interpreters ask every time, whatever was
-/// remembered or the policy allows, unless the policy denies everything.
+/// remembered or the policy allows, unless a remembered deny or the policy denies them.
 fn decide(
     settings: &AgentSettings,
     entry: EntryId,
@@ -1238,8 +1238,10 @@ fn decide(
     if let AgentUse::Program(program) = agent_use
         && is_shell_or_interpreter(program)
     {
-        return match policy {
-            DefaultAgentPolicy::Deny => Outcome::Deny,
+        // No decision is remembered for one now, but a keefast that didn't yet know the program
+        // as one may have remembered it. Its allow is ignored; its deny still holds.
+        return match (settings.decision(entry, pairing, agent_use), policy) {
+            (Some(AgentDecision::Deny), _) | (_, DefaultAgentPolicy::Deny) => Outcome::Deny,
             _ => Outcome::Ask,
         };
     }
