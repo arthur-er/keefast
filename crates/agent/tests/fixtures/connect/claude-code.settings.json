@@ -1,0 +1,11 @@
+{
+  "env": {
+    "DISABLE_AUTO_COMPACT": "1",
+    "ANTHROPIC_BASE_URL": "https://proxy.example.com"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(npm test)"
+    ]
+  }
+}

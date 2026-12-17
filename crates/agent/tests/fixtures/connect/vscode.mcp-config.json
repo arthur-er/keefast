@@ -1,0 +1,20 @@
+{
+    // Servers every Copilot session gets, as VS Code's "Copilot Global" writes them.
+    "mcpServers": {
+        "playwright": {
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest"],
+            "tools": ["*"]
+        },
+        /* A remote one, with its key from the environment. */
+        "service": {
+            "type": "http",
+            "url": "https://api.example.com/mcp",
+            "headers": {
+                "Authorization": "Bearer ${SERVICE_API_KEY}"
+            },
+            "tools": ["*"],
+        },
+    },
+}

@@ -27,12 +27,14 @@
 //! - `run` and `programs`: `keefast-agent run`, and programs as decisions name them.
 //! - `store`: `keefast-agent store`.
 //! - `installed`: where the `keefast-agent` command is for Agents to run.
+//! - `connect`: writing keefast into an AI tool's MCP config, and taking it out (Connect).
 //! - `main.rs`: the `keefast-agent` command line.
 
 pub mod admin;
 pub mod approver;
 pub mod approver_client;
 pub mod audit;
+pub mod connect;
 mod decision;
 pub mod gateway;
 #[cfg(feature = "serve")]

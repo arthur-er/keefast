@@ -1,3 +1,5 @@
 *.kdbx binary
 # Key files are hashed byte for byte, so a checkout must never change their line endings.
 fixtures/** binary
+# Connect's fixtures are compared byte for byte after a round trip, on Windows too.
+crates/agent/tests/fixtures/connect/** -text
