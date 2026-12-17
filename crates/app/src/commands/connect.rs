@@ -64,7 +64,7 @@ pub enum AiTool {
 }
 
 impl AiTool {
-    fn tool(self) -> Option<Tool> {
+    pub(super) fn tool(self) -> Option<Tool> {
         Some(match self {
             Self::ClaudeCode => Tool::ClaudeCode,
             Self::Codex => Tool::Codex,
@@ -166,7 +166,7 @@ pub struct DisconnectedAiTool {
     pub left: Vec<String>,
 }
 
-fn connect_error(error: ConnectError) -> ApiError {
+pub(super) fn connect_error(error: ConnectError) -> ApiError {
     let kind = match error {
         ConnectError::Io { .. } | ConnectError::ChangedMeanwhile { .. } => ErrorKind::Io,
         ConnectError::NoHeadlessHost(_) | ConnectError::NoCommand { .. } => ErrorKind::Unavailable,
@@ -218,7 +218,7 @@ fn in_app_host() -> ApiResult<(Target, Option<String>)> {
     Ok((Target::InAppHost { command, endpoint }, unwritable))
 }
 
-fn home() -> ApiResult<Home> {
+pub(super) fn home() -> ApiResult<Home> {
     Home::for_current_user().ok_or_else(|| {
         ApiError::new(
             ErrorKind::Unavailable,
@@ -557,7 +557,7 @@ fn give_standing_approvals(
 }
 
 /// The file the shell got the token from, or a note on why it didn't.
-fn shell_outcome(shell: &Shell, notes: &mut Vec<String>) -> Option<String> {
+pub(super) fn shell_outcome(shell: &Shell, notes: &mut Vec<String>) -> Option<String> {
     match shell {
         Shell::Given { file } => Some(file.display().to_string()),
         Shell::NotGiven { reason } => {

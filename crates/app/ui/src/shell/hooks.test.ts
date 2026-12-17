@@ -12,6 +12,7 @@ const idle = {
   pendingLogin: null,
   pendingAgentPrompt: null,
   pendingAgentConsent: null,
+  pendingAgentPairingRequest: null,
 } as unknown as WorkspaceSnapshot;
 
 describe("hasPendingRequest", () => {
@@ -23,6 +24,11 @@ describe("hasPendingRequest", () => {
   it("holds the screens' keys behind an MCP client's OAuth consent", () => {
     const consent = { id: "c1", host: "h1", client: "Executor" } as unknown as WorkspaceSnapshot["pendingAgentConsent"];
     expect(hasPendingRequest({ ...idle, pendingAgentConsent: consent })).toBe(true);
+  });
+
+  it("holds the screens' keys behind a tool's pairing request", () => {
+    const request = { id: "r1", host: "h1", code: "ABCD-EFGH" } as unknown as WorkspaceSnapshot["pendingAgentPairingRequest"];
+    expect(hasPendingRequest({ ...idle, pendingAgentPairingRequest: request })).toBe(true);
   });
 
   it("holds the screens' keys behind quitting with unsaved changes", () => {

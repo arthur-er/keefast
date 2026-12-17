@@ -135,8 +135,9 @@ pub fn connect_prompts(core: &Arc<AppCore>) {
                 prompt,
             },
             ApproverEvent::Dismissed { id } => ApproverClientEvent::Dismissed { id },
-            // The in-app host has no OAuth: its Agents are on this machine, with a token.
-            ApproverEvent::Consent { .. } => return,
+            // The in-app host has no OAuth, and takes no pairing requests: its Agents are on
+            // this machine, paired in the app.
+            ApproverEvent::Consent { .. } | ApproverEvent::PairingRequest { .. } => return,
         };
         agent_hosts::heard(&core, LOCAL_HOST, event);
     });

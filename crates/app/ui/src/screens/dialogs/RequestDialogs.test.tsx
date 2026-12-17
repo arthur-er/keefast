@@ -10,6 +10,7 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerAgentPairingRequest: vi.fn(() => Promise.resolve(null)),
     answerLock: vi.fn(() => new Promise(() => {})),
     answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
@@ -47,6 +48,7 @@ function snapshot(pending: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     pendingLogin: null,
     pendingAgentPrompt: null,
     pendingAgentConsent: null,
+    pendingAgentPairingRequest: null,
     clipboardClearsIn: null,
     dropboxAvailable: false,
     configError: null,
@@ -105,6 +107,29 @@ const consent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentCon
     },
   });
 
+const pairingRequest = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]>> = {}) =>
+  snapshot({
+    pendingAgentPairingRequest: {
+      id: "r1",
+      host: "h1",
+      hostName: "Build server",
+      code: "ABCD-EFGH",
+      tool: "cursor",
+      toolName: "Cursor",
+      name: "Cursor",
+      source: "192.0.2.7",
+      groups: [
+        { id: "root", name: "Vault", path: "", depth: 0 },
+        { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+        { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+      ],
+      agentGroup: "agents",
+      expires: NOW / 1000 + 60,
+      more: 0,
+      ...changes,
+    },
+  });
+
 const pairing = snapshot({ pendingPairing: { id: 3, vault: 0, vaultName: "Personal" } });
 
 function show(shown: WorkspaceSnapshot) {
@@ -123,6 +148,7 @@ beforeEach(() => {
   vi.mocked(api.answerAccess).mockClear();
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
+  vi.mocked(api.answerAgentPairingRequest).mockClear();
   vi.mocked(api.approvePairing).mockClear();
   vi.mocked(api.saveLogin).mockClear();
   vi.mocked(api.denyPairing).mockClear();
@@ -477,6 +503,62 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     expect(screen.getByRole("alertdialog", { name: "Let “Executor” in again?" })).toBeTruthy();
     expect(screen.queryByLabelText("Agent pairing name")).toBeNull();
     expect(screen.getByText(/paired already as/)).toBeTruthy();
+  });
+});
+
+describe("a tool on another machine asking an Agent host for a pairing", () => {
+  it("shows the code to compare, and the tool, name and address as what the request claims", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("alertdialog", { name: "Pair “Cursor” as an Agent?" })).toBeTruthy();
+    expect(screen.getByText("ABCD-EFGH")).toBeTruthy();
+    expect(screen.getByText(/Approve only if the machine you are connecting shows this code/)).toBeTruthy();
+    expect(screen.getByText(/Says it is Cursor, from 192\.0\.2\.7/)).toBeTruthy();
+    expect(screen.getByText(/Build server/)).toBeTruthy();
+    expect(screen.getByText(/Expires in 1 min/)).toBeTruthy();
+  });
+
+  it("approves once armed with its own subgroup alone and Unattended off by default", () => {
+    show(pairingRequest());
+    expect(button(/^Approve/).disabled).toBe(true);
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    expect(screen.getByRole("checkbox", { name: "Unattended" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "Cursor", [], false, false);
+  });
+
+  it("offers the shells box only with Unattended, and approves with the scope, name and boxes chosen", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    expect(screen.queryByRole("checkbox", { name: /shells and interpreters/ })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Agent pairing name"), { target: { value: "cursor on the laptop" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dev" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+    const shells = screen.getByRole("checkbox", { name: /shells and interpreters/ });
+    expect(shells.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(shells);
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "cursor on the laptop", ["dev"], true, true);
+  });
+
+  it("denies with Escape", () => {
+    show(pairingRequest());
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", false, "", [], false, false);
+  });
+
+  it("can't be approved on a host whose Vault has no Agent group", () => {
+    show(pairingRequest({ agentGroup: null }));
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    expect(button(/^Approve/).disabled).toBe(true);
+    expect(screen.getByText(/has no Agent group/)).toBeTruthy();
   });
 });
 

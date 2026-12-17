@@ -47,6 +47,7 @@ function snapshot(clipboardClearsIn: number | null, revision = 1): WorkspaceSnap
     pendingLogin: null,
     pendingAgentPrompt: null,
     pendingAgentConsent: null,
+    pendingAgentPairingRequest: null,
     clipboardClearsIn,
     dropboxAvailable: false,
     configError: null,

@@ -20,6 +20,9 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     reason: null,
     decidedBy: null,
     claimedFor: null,
+    tool: null,
+    source: null,
+    approver: null,
     ...overrides,
   };
 }
@@ -49,6 +52,16 @@ describe("the Activity view", () => {
     expect(describeActivity(record({ ...gateway, action: "create_login" }))).toBe("Create the login “GitHub”");
     expect(describeActivity(record({ ...gateway, action: "update_login" }))).toBe("Change the login “GitHub”");
     expect(describeActivity(record({ ...gateway, action: "resolve", entryTitle: null, outcome: "denied", reason: "not found" }))).toBe("Resolve the value of an Entry");
+  });
+
+  it("says what became of a tool's pairing request, the tool and its address as the request claimed", () => {
+    const request = { pairing: "Cursor", entryUuid: null, entryTitle: null, program: null, tool: "cursor", source: "192.0.2.7" } as const;
+    expect(describeActivity(record({ ...request, action: "pairing_request" }))).toBe("Ask to pair cursor (claimed, unverified) from 192.0.2.7");
+    expect(describeActivity(record({ ...request, action: "pair", approver: "laptop" }))).toBe("Pair cursor (claimed, unverified) from 192.0.2.7, on the Approver laptop");
+    expect(describeActivity(record({ ...request, action: "pair", outcome: "denied", reason: "nobody approved it in time" }))).toBe(
+      "Pair cursor (claimed, unverified) from 192.0.2.7",
+    );
+    expect(describeActivity(record({ ...request, action: "revoke", source: null }))).toBe("Revoke the pairing made for cursor (claimed, unverified)");
   });
 
   it("marks whom a Gateway said it was for as its unverified claim", () => {

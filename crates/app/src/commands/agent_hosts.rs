@@ -5,9 +5,12 @@
 use serde::Serialize;
 use specta::Type;
 
-use super::agents::AgentPairingKind;
+use super::agents::{AgentPairingKind, ScopeGroup};
 use super::{Core, blocking};
-use crate::agent_hosts::{self, Connection, HostView, WaitingConsent, WaitingPrompt};
+use crate::agent_hosts::{
+    self, Connection, HostView, WaitingConsent, WaitingPairingRequest, WaitingPrompt,
+};
+use crate::dto::GroupId;
 use crate::error::ApiResult;
 
 /// How an Agent host's prompt stream stands.
@@ -143,6 +146,66 @@ impl PendingAgentConsent {
     }
 }
 
+/// A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
+/// connect`), which this Approver may approve if `code` is the one the requester shows: the
+/// oldest one waiting, once no prompt does. The tool, the name and the address are what the
+/// requester and the host say, unverified.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAgentPairingRequest {
+    pub id: String,
+    /// The Agent host asking, by its id and the name the user gave it.
+    pub host: String,
+    pub host_name: String,
+    /// The code the requester shows, as people read it: `ABCD-EFGH`.
+    pub code: String,
+    /// The tool, by its id and its name: the requester's claim.
+    pub tool: String,
+    pub tool_name: String,
+    /// The name the requester asked for: its claim, which the user may change.
+    pub name: String,
+    /// The address the request came from, as the host saw it.
+    pub source: Option<String>,
+    /// The Groups of the host's Vault a Pairing scope can hold, in tree order from the root
+    /// Group.
+    pub groups: Vec<ScopeGroup>,
+    /// The host's Agent group, if its Vault has one.
+    pub agent_group: Option<GroupId>,
+    /// When the host forgets it, in seconds since 1970 UTC.
+    pub expires: u32,
+    /// How many pairing requests wait besides this one.
+    pub more: u32,
+}
+
+impl PendingAgentPairingRequest {
+    pub fn of(waiting: &WaitingPairingRequest, more: usize) -> Self {
+        let request = &waiting.request;
+        Self {
+            id: waiting.id.clone(),
+            host: waiting.host.clone(),
+            host_name: waiting.host_name.clone(),
+            code: request.code.clone(),
+            tool: request.tool.clone(),
+            tool_name: request.tool_name.clone(),
+            name: request.name.clone(),
+            source: request.source.clone(),
+            groups: request
+                .groups
+                .iter()
+                .map(|group| ScopeGroup {
+                    id: GroupId(group.id.clone()),
+                    name: group.name.clone(),
+                    path: group.path.clone(),
+                    depth: group.depth,
+                })
+                .collect(),
+            agent_group: request.agent_group.clone().map(GroupId),
+            expires: unix_seconds(waiting.expires),
+            more: u32::try_from(more).unwrap_or(u32::MAX),
+        }
+    }
+}
+
 /// Seconds since 1970 UTC, as a `u32` (good until 2106): the UI's bindings refuse 64-bit
 /// numbers, and an `f64` would come out as `number | null`.
 fn unix_seconds(time: std::time::SystemTime) -> u32 {
@@ -226,6 +289,35 @@ pub async fn answer_agent_consent(
     blocking(move || agent_hosts::answer_agent_consent(&core, &host, &id, &answer)).await?
 }
 
+/// Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
+/// of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
+/// Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
+/// shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Denying
+/// tells the requester so.
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn answer_agent_pairing_request(
+    core: Core<'_>,
+    host: String,
+    id: String,
+    approve: bool,
+    name: String,
+    scope: Vec<GroupId>,
+    unattended: bool,
+    shells: bool,
+) -> ApiResult<()> {
+    let core = std::sync::Arc::clone(&core);
+    let answer = keefast_agent::pairing_request::PairingRequestAnswer {
+        approve,
+        name,
+        scope: scope.into_iter().map(|group| group.0).collect(),
+        unattended,
+        shells: unattended && shells,
+    };
+    blocking(move || agent_hosts::answer_agent_pairing_request(&core, &host, &id, &answer)).await?
+}
+
 /// What an Agent did, or asked to do, as a Headless host's audit log names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -242,6 +334,12 @@ pub enum AgentActivityAction {
     CreateLogin,
     /// A Gateway pairing changing a login's username or password in its own subgroup.
     UpdateLogin,
+    /// A tool on another machine asking for an Agent pairing (`keefast-agent connect`).
+    PairingRequest,
+    /// A pairing request approved, denied, or expired.
+    Pair,
+    /// A pairing made for a request revoked: its requester couldn't use it.
+    Revoke,
     /// One a later host logs and this keefast doesn't know.
     Other,
 }
@@ -259,6 +357,9 @@ impl From<keefast_agent::AuditAction> for AgentActivityAction {
             AuditAction::Resolve => Self::Resolve,
             AuditAction::CreateLogin => Self::CreateLogin,
             AuditAction::UpdateLogin => Self::UpdateLogin,
+            AuditAction::PairingRequest => Self::PairingRequest,
+            AuditAction::Pair => Self::Pair,
+            AuditAction::Revoke => Self::Revoke,
             AuditAction::Other => Self::Other,
         }
     }
@@ -343,6 +444,12 @@ pub struct AgentActivityRecord {
     pub decided_by: Option<AgentActivityRule>,
     /// Whom a Gateway said it was for, unverified.
     pub claimed_for: Option<AgentActivityClaim>,
+    /// The tool a pairing request named: the requester's claim, unverified.
+    pub tool: Option<String>,
+    /// The address a pairing request came from, as the host saw it.
+    pub source: Option<String>,
+    /// The Approver that answered a pairing request.
+    pub approver: Option<String>,
 }
 
 impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
@@ -373,6 +480,9 @@ impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
                 person: claim.person,
                 run: claim.run,
             }),
+            tool: record.tool,
+            source: record.source,
+            approver: record.approver,
         }
     }
 }
@@ -423,6 +533,9 @@ mod tests {
                 person: Some("ana".to_owned()),
                 run: None,
             }),
+            tool: None,
+            source: None,
+            approver: None,
         }
     }
 

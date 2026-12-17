@@ -16,7 +16,7 @@ import {
   stepTarget,
 } from "./logic";
 
-type Pending = Partial<Pick<WorkspaceSnapshot, "pendingQuit" | "pendingLock" | "pendingPairing" | "pendingAccess" | "pendingLogin" | "pendingAgentPrompt" | "pendingAgentConsent">>;
+type Pending = Partial<Pick<WorkspaceSnapshot, "pendingQuit" | "pendingLock" | "pendingPairing" | "pendingAccess" | "pendingLogin" | "pendingAgentPrompt" | "pendingAgentConsent" | "pendingAgentPairingRequest">>;
 const none: Pending = {
   pendingQuit: null,
   pendingLock: null,
@@ -25,6 +25,7 @@ const none: Pending = {
   pendingLogin: null,
   pendingAgentPrompt: null,
   pendingAgentConsent: null,
+  pendingAgentPairingRequest: null,
 };
 const snapshot = (pending: Pending) => ({ ...none, ...pending }) as unknown as WorkspaceSnapshot;
 
@@ -79,6 +80,21 @@ const consent = {
   more: 0,
 };
 
+const pairingRequest = {
+  id: "r1",
+  host: "h1",
+  hostName: "Build server",
+  code: "ABCD-EFGH",
+  tool: "cursor",
+  toolName: "Cursor",
+  name: "Cursor",
+  source: "192.0.2.7",
+  groups: [],
+  agentGroup: null,
+  expires: 1_900_000_060,
+  more: 0,
+};
+
 describe("frontRequest", () => {
   it("asks about quitting with unsaved changes before anything else, a lock waiting included", () => {
     expect(frontRequest(snapshot({ pendingQuit: quit, pendingLock: lock, pendingAgentPrompt: agent, pendingPairing: pairing }))?.kind).toBe("quit");
@@ -89,6 +105,14 @@ describe("frontRequest", () => {
     expect(frontRequest(snapshot({ pendingAgentPrompt: agent, pendingAgentConsent: consent }))?.kind).toBe("agent");
     expect(frontRequest(snapshot({ pendingPairing: pairing, pendingAgentConsent: consent }))?.kind).toBe("agentConsent");
     expect(requestKey(frontRequest(snapshot({ pendingAgentConsent: consent }))!)).toBe("consent-h1-c1");
+  });
+
+  it("asks a tool's pairing request after an Agent host's prompt and before an OAuth consent, as it expires sooner", () => {
+    expect(frontRequest(snapshot({ pendingAgentPrompt: agent, pendingAgentPairingRequest: pairingRequest }))?.kind).toBe("agent");
+    expect(frontRequest(snapshot({ pendingAgentConsent: consent, pendingPairing: pairing, pendingAgentPairingRequest: pairingRequest }))?.kind).toBe(
+      "agentPairingRequest",
+    );
+    expect(requestKey(frontRequest(snapshot({ pendingAgentPairingRequest: pairingRequest }))!)).toBe("pairing-request-h1-r1");
   });
 
   it("asks an Agent host's prompt after a lock and before browser requests, since it times out", () => {

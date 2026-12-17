@@ -1,7 +1,8 @@
 // Browser requests & confirms A: what waits for the user's answer, as centred dialogs over
 // everything (the command palette closes; other overlays wait under them). One at a time: quitting
 // with unsaved changes, else a Vault locking with unsaved changes, else an Agent host's prompt,
-// else an MCP client pairing with an Agent host by OAuth, else a Pairing request, an Access
+// else a tool on another machine asking an Agent host for a pairing, else an MCP client pairing
+// with an Agent host by OAuth, else a Pairing request, an Access
 // request, a captured login, in the order the GPUI app asked them. The backend brings keefast to
 // the front when a browser or an Agent host asks, and when quitting waits for an answer.
 
@@ -25,12 +26,14 @@ import {
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AskedEntry, LoginOption, LoginTarget, VaultSummary, WorkspaceSnapshot } from "@/bindings";
+import type { AskedEntry, GroupId, LoginOption, LoginTarget, VaultSummary, WorkspaceSnapshot } from "@/bindings";
 import { useEntry, useVaultSettings, useWorkspace } from "@/api/queries";
-import { Button, GroupIcon, toast } from "@/kit";
+import { Button, Check, GroupIcon, toast } from "@/kit";
 import { timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/now";
 import { cn } from "@/lib/utils";
+import { unattendedText } from "@/screens/settings/ConnectAiTool";
+import { ScopePicker } from "@/screens/settings/PairingScope";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
 import { vaultIcon } from "@/shell/vaultStatus";
@@ -79,6 +82,8 @@ function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: Vau
       return <LoginDialog login={request.login} />;
     case "agent":
       return <AgentPromptDialog prompt={request.prompt} />;
+    case "agentPairingRequest":
+      return <AgentPairingRequestDialog request={request.request} />;
     case "agentConsent":
       return <AgentConsentDialog consent={request.consent} />;
   }
@@ -758,6 +763,159 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
             <span>May create Entries in its own subgroup</span>
           </button>
         </>
+      )}
+    </DialogFrame>
+  );
+}
+
+/** A tool on another machine asking an Agent host for an Agent pairing (`keefast-agent connect`):
+ * the code to compare with the one the requester shows, the tool, name and address as what the
+ * request claims, and Connect's three questions: the Pairing scope (nothing ticked: its own
+ * subgroup alone), Unattended, off, and, with it, the shells box, unticked. */
+function AgentPairingRequestDialog({ request }: { request: NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]> }) {
+  const [name, setName] = useState(request.name);
+  const [scope, setScope] = useState<GroupId[]>([]);
+  const [unattended, setUnattended] = useState(false);
+  const [shells, setShells] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const armed = useArmed();
+  const now = useNow(1000);
+  const left = secondsLeft(request.expires, now);
+  const settings = { agentGroup: request.agentGroup, agentGroupName: null, groups: request.groups, pairings: [], gateways: [] };
+  const agentGroup = request.groups.find((group) => group.id === request.agentGroup);
+  const ready = request.agentGroup !== null;
+  const approve = async () => {
+    if (!armed || busy || !ready) return;
+    setBusy(true);
+    try {
+      await api.answerAgentPairingRequest(request.host, request.id, true, name.trim(), scope, unattended, unattended && shells);
+      toast(
+        <>
+          Paired <b>{request.toolName}</b> as <b>{name.trim() || request.name}</b> on {request.hostName}
+        </>,
+        { icon: Plug },
+      );
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const deny = () => {
+    if (busy) return;
+    void api
+      .answerAgentPairingRequest(request.host, request.id, false, "", [], false, false)
+      .then(() => toast(<>Denied <b>{request.toolName}</b>'s pairing request</>, { icon: Shield }))
+      .catch(fail);
+  };
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={500}
+      lead={
+        <Kicker icon={<Bot />}>
+          {[request.hostName, "Agent pairing request", ...(request.more > 0 ? [`${request.more} more waiting`] : [])]}
+        </Kicker>
+      }
+      title={`Pair “${request.toolName}” as an Agent?`}
+      onEscape={deny}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+          event.preventDefault();
+          void approve();
+        }
+      }}
+      hint={
+        <>
+          <Timer />
+          Expires in {left >= 60 ? `${Math.ceil(left / 60)} min` : `${left} s`}
+        </>
+      }
+      actions={
+        <>
+          <Button disabled={busy} onClick={deny} shortcut="Esc">
+            Deny
+          </Button>
+          <Button variant="primary" disabled={!armed || busy || !ready} onClick={() => void approve()} shortcut="↵">
+            Approve
+          </Button>
+        </>
+      }
+    >
+      <div className="dg-subject">
+        <span className="dg-gico">
+          <Plug />
+        </span>
+        <div className="min-w-0">
+          <div className="t mono">{request.code}</div>
+          <div className="u truncate">
+            Says it is {request.toolName}
+            {request.source !== null && <>, from {request.source}</>}
+          </div>
+        </div>
+      </div>
+      <p className="dg-note m-0">
+        <Info />
+        <span>
+          Approve only if the machine you are connecting shows this code. The tool and the name are what the request says, unchecked.
+        </span>
+      </p>
+      {!ready && (
+        <div className="error-msg" role="alert">
+          <CircleAlert className="ico-sm" />
+          <span>{request.hostName}'s Vault has no Agent group: choose one in its settings first.</span>
+        </div>
+      )}
+      <div className="field">
+        <label htmlFor="pairing-request-name">Agent pairing name</label>
+        <div className="input">
+          <Bot className="ico-sm subtle" />
+          <input
+            id="pairing-request-name"
+            autoComplete="off"
+            spellCheck={false}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      </div>
+      {ready && (
+        <div className="field" role="group" aria-label="Pairing scope">
+          <label>Pairing scope</label>
+          <p className="dg-note m-0">
+            <Folder />
+            <span>
+              Nothing ticked: only its own subgroup, <b>{name.trim() || request.name}</b>, of {agentGroup?.name ?? "the Agent group"}. It can't create Entries.
+            </span>
+          </p>
+          <ScopePicker settings={settings} own={null} scope={scope} onChange={setScope} />
+        </div>
+      )}
+      <Check checked={unattended} onCheckedChange={setUnattended}>
+        Unattended
+      </Check>
+      {unattended && (
+        <>
+          <p className="dg-note m-0">
+            <Info />
+            <span>
+              {ready ? unattendedText(settings, scope) : "A Standing approval"}, with no end date: it uses secrets there without asking, but never reveals one.
+            </span>
+          </p>
+          <Check checked={shells} onCheckedChange={setShells}>
+            Also shells and interpreters
+          </Check>
+        </>
+      )}
+      {error !== null && (
+        <div className="error-msg" role="alert">
+          <CircleAlert className="ico-sm" />
+          <span>{error}</span>
+        </div>
       )}
     </DialogFrame>
   );

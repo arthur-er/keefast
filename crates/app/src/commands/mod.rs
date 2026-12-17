@@ -11,6 +11,7 @@ pub mod browser;
 pub mod bulk;
 pub mod clipboard;
 pub mod connect;
+pub mod connect_remote;
 pub mod dropbox;
 pub mod entries;
 pub mod facets;

@@ -1,6 +1,7 @@
 // What the Activity view shows of a Headless host's audit log (ADR 0012 "Audit"): each record
 // as a sentence, the rule that decided it, such as a Standing approval (ADR 0016), with whom a
-// Gateway said it was for (ADR 0015), and the filters by pairing, Entry and outcome.
+// Gateway said it was for (ADR 0015), what became of a tool's pairing request (ticket #225), and
+// the filters by pairing, Entry and outcome.
 
 import type { AgentActivityRecord } from "@/bindings";
 
@@ -53,9 +54,22 @@ export function describeActivity(record: AgentActivityRecord): string {
       return `Create the login ${entry}`;
     case "update_login":
       return `Change the login ${entry}`;
+    case "pairing_request":
+      return `Ask to pair ${requester(record)}`;
+    case "pair":
+      return `Pair ${requester(record)}${record.approver ? `, on the Approver ${record.approver}` : ""}`;
+    case "revoke":
+      return `Revoke the pairing made for ${requester(record)}`;
     case "other":
       return record.entryTitle ? `Something with ${entry}` : "Something keefast doesn't know";
   }
+}
+
+/** The tool a pairing request named, and the address it came from: what it says it is, which
+ * keefast can't verify. */
+function requester(record: AgentActivityRecord): string {
+  const tool = record.tool ? `${record.tool} (claimed, unverified)` : "a tool";
+  return record.source ? `${tool} from ${record.source}` : tool;
 }
 
 /** The rule that allowed or denied a use, when it wasn't an answer at a prompt, which the

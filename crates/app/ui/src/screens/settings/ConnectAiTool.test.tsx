@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentSettingsView, AiToolView, ConnectedAiTool, WorkspaceSnapshot } from "@/bindings";
+import type { AgentHostView, AgentSettingsView, AiToolView, ConnectedAiTool, ConnectedRemoteAiTool, WorkspaceSnapshot } from "@/bindings";
 
 vi.mock("@/api", () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -14,6 +14,10 @@ vi.mock("@/api", () => ({
     connectAiTool: vi.fn(),
     disconnectAiTool: vi.fn(),
     copyText: vi.fn(),
+    getAgentHosts: vi.fn(),
+    requestAiToolPairing: vi.fn(),
+    finishAiToolPairing: vi.fn(),
+    cancelAiToolPairing: vi.fn(),
   },
   onEvent: vi.fn(),
 }));
@@ -67,9 +71,29 @@ async function connectButton() {
   return button;
 }
 
+const buildServer: AgentHostView = {
+  id: "h1",
+  name: "Build server",
+  url: "https://build.example:8443",
+  trustsOwnCertificate: true,
+  state: "connected",
+  problem: null,
+};
+
+const connectedRemote: ConnectedRemoteAiTool = {
+  pairingName: "Cursor",
+  hostName: "Build server",
+  configPath: "/home/you/.cursor/mcp.json",
+  linkTarget: null,
+  backups: [],
+  shellFile: null,
+  notes: [],
+};
+
 beforeEach(() => {
   vi.mocked(api.getWorkspace).mockResolvedValue(workspace);
   vi.mocked(api.getAgentSettings).mockResolvedValue(settings);
+  vi.mocked(api.getAgentHosts).mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -194,6 +218,76 @@ describe("the Connect dialog", () => {
 
     expect(await screen.findByText("/home/you/.codex/config.toml can't be read: keefast changed nothing.")).toBeTruthy();
     expect(screen.queryByText("Codex is connected")).toBeNull();
+  });
+});
+
+describe("connecting a tool to an Agent host", () => {
+  it("offers no choice of host when this desktop is an Approver for none", async () => {
+    withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />);
+    await connectButton();
+
+    expect(screen.queryByRole("radiogroup", { name: "Connect to" })).toBeNull();
+  });
+
+  it("offers no Agent host to a tool that can't reach one, nor to another tool", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    withQueries(<ConnectDialog vault={1} tool="claudeDesktop" toolName="Claude Desktop" onClose={() => {}} />);
+    await connectButton();
+
+    expect(screen.queryByRole("radiogroup", { name: "Connect to" })).toBeNull();
+  });
+
+  it("asks the host, shows the code to compare, and says what keefast wrote once approved", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
+    let approve: (connected: ConnectedRemoteAiTool) => void = () => {};
+    vi.mocked(api.finishAiToolPairing).mockReturnValue(new Promise((resolve) => (approve = resolve)));
+    withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
+    expect(screen.queryByRole("checkbox", { name: "Unattended" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Vault" })).toBeNull();
+    fireEvent.click(await connectButton());
+
+    expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+    expect(api.requestAiToolPairing).toHaveBeenCalledWith("h1", "cursor", "");
+    expect(api.finishAiToolPairing).toHaveBeenCalledWith("r1");
+    expect(screen.getByText(/Approve it on an Approver of Build server/)).toBeTruthy();
+
+    approve(connectedRemote);
+    await screen.findByText("Cursor is connected");
+    expect(screen.getByText("Paired with Build server as “Cursor”.")).toBeTruthy();
+    expect(screen.getByText("/home/you/.cursor/mcp.json")).toBeTruthy();
+  });
+
+  it("says when the request was denied, and writes nothing", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
+    vi.mocked(api.finishAiToolPairing).mockRejectedValue(new Error("The pairing request was denied on the Approver. Nothing was written."));
+    withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
+    fireEvent.click(await connectButton());
+
+    expect(await screen.findByText("The pairing request was denied on the Approver. Nothing was written.")).toBeTruthy();
+    expect(screen.queryByText("Cursor is connected")).toBeNull();
+  });
+
+  it("gives up on the request when closed while it waits", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
+    vi.mocked(api.finishAiToolPairing).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.cancelAiToolPairing).mockResolvedValue(null);
+    const onClose = vi.fn();
+    withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={onClose} />);
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
+    fireEvent.click(await connectButton());
+    await screen.findByText("ABCD-EFGH");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(api.cancelAiToolPairing).toHaveBeenCalledWith("r1");
+    expect(onClose).toHaveBeenCalled();
   });
 });
 

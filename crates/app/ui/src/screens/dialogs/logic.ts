@@ -13,18 +13,21 @@ export type FrontRequest =
   | { kind: "access"; access: Pending<"pendingAccess"> }
   | { kind: "login"; login: Pending<"pendingLogin"> }
   | { kind: "agent"; prompt: Pending<"pendingAgentPrompt"> }
+  | { kind: "agentPairingRequest"; request: Pending<"pendingAgentPairingRequest"> }
   | { kind: "agentConsent"; consent: Pending<"pendingAgentConsent"> };
 
 /** The request asked now: quitting with unsaved changes, which the user just asked for and which
  * covers a Vault locking too, else a Vault locking with unsaved changes, else an Agent host's prompt,
- * which is denied unanswered after a minute, else an MCP client asking an Agent host to pair by
- * OAuth, which waits ten, else a Pairing request over an Access request over a captured login, as
+ * which is denied unanswered after a minute, else a tool on another machine asking an Agent host
+ * for a pairing (`keefast-agent connect`), which expires with the prompts, else an MCP client
+ * asking an Agent host to pair by OAuth, which waits ten, else a Pairing request over an Access request over a captured login, as
  * the GPUI app (and the backend's `browserRequest`) order them. The others wait their turn. */
 export function frontRequest(snapshot: WorkspaceSnapshot | undefined): FrontRequest | null {
   if (!snapshot) return null;
   if (snapshot.pendingQuit) return { kind: "quit", quit: snapshot.pendingQuit };
   if (snapshot.pendingLock) return { kind: "lock", lock: snapshot.pendingLock };
   if (snapshot.pendingAgentPrompt) return { kind: "agent", prompt: snapshot.pendingAgentPrompt };
+  if (snapshot.pendingAgentPairingRequest) return { kind: "agentPairingRequest", request: snapshot.pendingAgentPairingRequest };
   if (snapshot.pendingAgentConsent) return { kind: "agentConsent", consent: snapshot.pendingAgentConsent };
   if (snapshot.pendingPairing) return { kind: "pairing", pairing: snapshot.pendingPairing };
   if (snapshot.pendingAccess) return { kind: "access", access: snapshot.pendingAccess };
@@ -47,6 +50,8 @@ export function requestKey(request: FrontRequest): string {
       return `login-${request.login.id}`;
     case "agent":
       return `agent-${request.prompt.host}-${request.prompt.id}`;
+    case "agentPairingRequest":
+      return `pairing-request-${request.request.host}-${request.request.id}`;
     case "agentConsent":
       return `consent-${request.consent.host}-${request.consent.id}`;
   }

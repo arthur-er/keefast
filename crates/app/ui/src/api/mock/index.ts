@@ -14,7 +14,8 @@
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-many"
-//     | "agentConsent" | "agentConsent-again")   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
+//     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
+//     | "agentPairingRequest")   (Cursor on another machine asking the build server for a pairing)
 //   __keefastMock.reset()
 //   __keefastMock.dropFiles(["qr.png"], x, y)   (files dropped from the desktop at a point of the
 //     window; dragging real files onto the page does the same. "blank.png" has no QR code in it)
@@ -31,6 +32,7 @@ import type {
   AgentHostView,
   ApiError,
   AppSettings,
+  ConnectedRemoteAiTool,
   CopyTarget,
   CustomFieldView,
   EncryptionSettings,
@@ -49,6 +51,7 @@ import type {
   IconView,
   LaunchInfo,
   PendingAgentConsent,
+  PendingAgentPairingRequest,
   PendingAgentPrompt,
   Location,
   LocationView,
@@ -338,6 +341,10 @@ interface MockState {
   agentHosts: AgentHostView[];
   agentPrompts: (Omit<PendingAgentPrompt, "more">)[];
   agentConsents: (Omit<PendingAgentConsent, "more">)[];
+  agentPairingRequests: (Omit<PendingAgentPairingRequest, "more">)[];
+  /** The pairing requests this desktop made to connect a tool to a host, until answered: how to
+   * settle each one's wait. */
+  requested: Map<string, { tool: AiTool; hostName: string; settle: (approved: string | null) => void }>;
   updates: UpdateState;
   /** The version the mock's update endpoint offers, if any. */
   release: string | null;
@@ -388,6 +395,8 @@ function initialState(): MockState {
     agentHosts: [],
     agentPrompts: [],
     agentConsents: [],
+    agentPairingRequests: [],
+    requested: new Map(),
     startOnBoot: false,
     updates: { currentVersion: "0.1.0", installsUpdates: true, status: { kind: "unchecked" } },
     release: null,
@@ -457,6 +466,7 @@ export type MockScene =
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
+  | "agentPairingRequest"
   | "updates-asked"
   | "update-available"
   | "update-manual"
@@ -964,6 +974,7 @@ export function createMockBackend(): Backend & {
       },
       pendingAgentPrompt: state.agentPrompts[0] ? { ...state.agentPrompts[0], more: state.agentPrompts.length - 1 } : null,
       pendingAgentConsent: state.agentConsents[0] ? { ...state.agentConsents[0], more: state.agentConsents.length - 1 } : null,
+      pendingAgentPairingRequest: state.agentPairingRequests[0] ? { ...state.agentPairingRequests[0], more: state.agentPairingRequests.length - 1 } : null,
       clipboardClearsIn: state.clipboardClearsAt === null ? null : Math.max(0, state.clipboardClearsAt - Date.now() / 1000),
       dropboxAvailable: true,
       configError: state.configError,
@@ -2431,6 +2442,69 @@ export function createMockBackend(): Backend & {
       if (state.agentPrompts.length === before) throw new MockError("conflict", "Another Approver answered first, or the request timed out.");
       return null;
     }),
+    answerAgentPairingRequest: command((host, id, approve, name) => {
+      const request = state.agentPairingRequests.find((r) => r.host === host && r.id === id);
+      if (!request) throw new MockError("conflict", "That request was answered already, or it expired: run keefast-agent connect again.");
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
+      state.requested.get(id)?.settle(approve ? name.trim() || request.name : null);
+      changed();
+      return null;
+    }),
+    requestAiToolPairing: command((host, tool, name) => {
+      const known = state.agentHosts.find((h) => h.id === host);
+      if (!known) throw new MockError("notFound", "That Agent host is gone.");
+      if (tool === "other" || tool === "claudeDesktop")
+        throw new MockError("invalid", "That tool can't reach an Agent host on another machine: connect it to a Vault on this computer instead.");
+      if (known.state !== "connected") throw new MockError("unavailable", `No Approver is online to approve a pairing on ${known.name}: try again once one is.`);
+      const toolName = AI_TOOLS.find((t) => t.tool === tool)?.name ?? "the tool";
+      const id = `r${state.nextId++}`;
+      // The host's Vault: the mock's one with an Agent group.
+      const v = readable().find((x) => x.agentGroup) ?? readable()[0];
+      const request = {
+        id,
+        host,
+        hostName: known.name,
+        code: "KQ7M-X2PD",
+        tool,
+        toolName,
+        name: name.trim() || toolName,
+        source: "100.64.0.12",
+        groups: v ? scopeGroups(v) : [],
+        agentGroup: v?.agentGroup ?? null,
+        expires: Date.now() / 1000 + 60,
+      };
+      state.requested.set(id, { tool, hostName: known.name, settle: () => {} });
+      // This desktop is one of the host's Approvers: the request comes to it too.
+      state.agentPairingRequests.push(request);
+      changed();
+      return { request: id, hostName: known.name, code: request.code, secondsLeft: 60 };
+    }),
+    finishAiToolPairing: command((id) => {
+      const requested = state.requested.get(id);
+      if (!requested) throw new MockError("notFound", "That pairing request is over: connect again.");
+      return new Promise<ConnectedRemoteAiTool>((resolve, reject) => {
+        requested.settle = (approved) => {
+          state.requested.delete(id);
+          if (approved === null) reject(new MockError("cancelled", "The pairing request was denied on the Approver. Nothing was written."));
+          else
+            resolve({
+              pairingName: approved,
+              hostName: requested.hostName,
+              configPath: AI_TOOLS.find((t) => t.tool === requested.tool)?.configPath ?? "",
+              linkTarget: null,
+              backups: [],
+              shellFile: SHELL_FILES[requested.tool] ?? null,
+              notes: [],
+            });
+        };
+      });
+    }),
+    cancelAiToolPairing: command((id) => {
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r.id !== id);
+      state.requested.get(id)?.settle(null);
+      changed();
+      return null;
+    }),
     answerAgentConsent: command((host, id, approve, code, name) => {
       const consent = state.agentConsents.find((c) => c.host === host && c.id === id);
       if (!consent) throw new MockError("conflict", "That request was answered already, or it expired: connect again from the MCP client.");
@@ -2613,7 +2687,22 @@ export function createMockBackend(): Backend & {
   function mockActivity(): AgentActivityRecord[] {
     const now = Math.floor(Date.now() / 1000);
     const at = (minutesAgo: number) => now - minutesAgo * 60;
-    const base = { pairing: "claude", kind: "agent", entryUuid: "e1", program: null, method: null, httpHost: null, field: null, reason: null, decidedBy: null, claimedFor: null } as const;
+    const base = {
+      pairing: "claude",
+      kind: "agent",
+      entryUuid: "e1",
+      program: null,
+      method: null,
+      httpHost: null,
+      field: null,
+      reason: null,
+      decidedBy: null,
+      claimedFor: null,
+      tool: null,
+      source: null,
+      approver: null,
+    } as const;
+    const request = { ...base, pairing: "Cursor", entryUuid: null, entryTitle: null, tool: "cursor", source: "100.64.0.12" } as const;
     const gateway = { ...base, pairing: "agentes-chat", kind: "gateway" } as const;
     return [
       { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", decidedBy: "gatewayGroups", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
@@ -2624,6 +2713,8 @@ export function createMockBackend(): Backend & {
       { ...gateway, time: at(6), action: "create_login", entryTitle: "Hacker News", outcome: "allowed", claimedFor: { agent: "researcher", person: "arthur", run: null } },
       { ...gateway, time: at(7), action: "resolve", entryUuid: null, entryTitle: null, outcome: "denied", reason: "not found" },
       { ...base, time: at(9), action: "create", entryTitle: "Fly.io deploy", outcome: "allowed" },
+      { ...request, time: at(10), action: "pair", outcome: "allowed", approver: "laptop" },
+      { ...request, time: at(11), action: "pairing_request", outcome: "allowed" },
       { ...base, time: at(14), action: "http_request", entryTitle: "deploy token", method: "GET", httpHost: "api.github.com", outcome: "allowed", reason: "allowed once at a prompt", decidedBy: "prompt" },
       { ...base, time: at(15), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", reason: "allowed and remembered at a prompt", decidedBy: "prompt" },
       { ...base, time: at(20), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", decidedBy: "agentAccessDecision" },
@@ -2694,6 +2785,32 @@ export function createMockBackend(): Backend & {
     }, 600_000);
   }
 
+  /** Cursor on another machine asking the build server for an Agent pairing, forgotten after a
+   * minute, as the host's Approver timeout. */
+  function agentPairingRequest() {
+    mockAgentHosts();
+    // The host's Vault: the mock's one with an Agent group.
+    const v = readable().find((x) => x.agentGroup) ?? readable()[0];
+    const request = {
+      id: `r${state.nextId++}`,
+      host: "h-build",
+      hostName: "Build server",
+      code: "KQ7M-X2PD",
+      tool: "cursor",
+      toolName: "Cursor",
+      name: "Cursor",
+      source: "100.64.0.12",
+      groups: v ? scopeGroups(v) : [],
+      agentGroup: v?.agentGroup ?? null,
+      expires: Date.now() / 1000 + 60,
+    };
+    state.agentPairingRequests.push(request);
+    setTimeout(() => {
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r.id !== request.id);
+      changed();
+    }, 60_000);
+  }
+
   function setUpdates(status: UpdateState["status"]) {
     state.updates = { ...state.updates, status };
     emit("updateState", structuredClone(state.updates));
@@ -2722,6 +2839,9 @@ export function createMockBackend(): Backend & {
         break;
       case "agentConsent-again":
         agentConsent("executor");
+        break;
+      case "agentPairingRequest":
+        agentPairingRequest();
         break;
       case "agentPrompt-http":
         agentPrompt(
