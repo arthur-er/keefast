@@ -11,7 +11,7 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use keefast_agent::host::{HeadlessHost, HostConfig, HostState};
+use keefast_agent::host::{HeadlessHost, HostConfig};
 use keefast_agent::listen::Listen;
 use keefast_agent::run::Connection;
 use keefast_agent::serve::McpEndpoint;
@@ -336,6 +336,8 @@ async fn always_allow_a_merge_brings_back_is_migrated_by_the_headless_host_servi
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_headless_host_that_cant_save_the_migration_still_runs_unattended_by_it() {
+    use keefast_agent::host::HostState;
+
     let served = Served::start_with(Unattended::AlwaysAllow, true).await;
     let probe = served.file.path.with_file_name("probe");
     if std::fs::write(&probe, b"").is_ok() {

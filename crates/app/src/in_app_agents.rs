@@ -278,7 +278,7 @@ mod tests {
 
     use keefast_agent::{AgentSettingsExt, UseSecrets};
     use keefast_core::EntryFields;
-    use keefast_workspace::{Clock, LocalStorage, UnlockSecrets, UnsavedLock};
+    use keefast_workspace::{Clock, LocalStorage, UnlockSecrets};
     use secrecy::SecretString;
 
     use super::*;
@@ -574,6 +574,8 @@ mod tests {
     #[test]
     fn a_merge_made_while_the_vault_waits_to_lock_is_migrated_when_the_lock_is_cancelled() {
         use std::os::unix::fs::PermissionsExt;
+
+        use keefast_workspace::UnsavedLock;
 
         let app = app();
         let location = app.core.read(|workspace| {
