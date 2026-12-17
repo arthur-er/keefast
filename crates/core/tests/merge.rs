@@ -993,3 +993,112 @@ fn a_vault_setting_changed_with_a_clock_behind_wins_against_the_value_it_replace
         assert_eq!(value.as_deref(), Some("revoked"));
     }
 }
+
+#[test]
+fn a_vault_setting_emptied_with_a_clock_behind_stays_empty_after_the_merge() {
+    let (mut ours, mut theirs) = two_copies();
+    ours.set_vault_custom_data("keefast_SETTING", "granted", at(10));
+    theirs.merge(&ours);
+    ours.set_vault_custom_data("keefast_SETTING", "", at(2));
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    assert_eq!(setting(&ours).as_deref(), Some(""));
+    assert_eq!(setting(&theirs).as_deref(), Some(""));
+}
+
+fn setting(vault: &Vault) -> Option<String> {
+    vault
+        .custom_data()
+        .find(|(key, _)| key == "keefast_SETTING")
+        .map(|(_, value)| value)
+}
+
+#[test]
+fn a_vault_setting_changed_with_a_clock_ahead_is_timed_by_that_clock() {
+    let (mut ours, mut theirs) = two_copies();
+    ours.set_vault_custom_data("keefast_SETTING", "first", at(2));
+    theirs.merge(&ours);
+    // Values ordered against the clocks, so that a tie would pick the other one.
+    ours.set_vault_custom_data("keefast_SETTING", "set at ten", at(10));
+    theirs.set_vault_custom_data("keefast_SETTING", "set at five", at(5));
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    assert_eq!(setting(&ours).as_deref(), Some("set at ten"));
+    assert_eq!(setting(&theirs).as_deref(), Some("set at ten"));
+}
+
+#[test]
+fn two_changes_made_behind_the_same_value_settle_on_the_emptied_one() {
+    let (mut laptop, _) = two_copies();
+    laptop.set_vault_custom_data("keefast_SETTING", "granted", at(8));
+    let mut host = laptop.clone();
+    // Both clocks are behind the one that set it, so both changes are timed a second after.
+    laptop.set_vault_custom_data("keefast_SETTING", "", at(2));
+    host.set_vault_custom_data("keefast_SETTING", "granted until friday", at(3));
+
+    merge_both_ways(&mut laptop, &mut host);
+
+    assert_eq!(setting(&laptop).as_deref(), Some(""));
+    assert_eq!(setting(&host).as_deref(), Some(""));
+    assert!(!laptop.clone().merge(&host).changed());
+}
+
+#[test]
+fn two_changes_timed_alike_settle_on_the_same_value_whichever_way_round() {
+    let (mut ours, _) = two_copies();
+    ours.set_vault_custom_data("keefast_SETTING", "granted", at(8));
+    let mut theirs = ours.clone();
+    ours.set_vault_custom_data("keefast_SETTING", "b", at(2));
+    theirs.set_vault_custom_data("keefast_SETTING", "a", at(3));
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    assert_eq!(setting(&ours).as_deref(), Some("a"));
+    assert_eq!(setting(&theirs).as_deref(), Some("a"));
+}
+
+#[test]
+fn a_pairing_revoked_with_a_clock_behind_the_one_that_made_it_stays_revoked() {
+    let (mut laptop, _) = two_copies();
+    laptop.add_pairing("Home", "aG9tZQ==", at(8)).unwrap();
+    let mut host = laptop.clone();
+    laptop.revoke_pairing("Home", at(2)).unwrap();
+
+    merge_both_ways(&mut laptop, &mut host);
+
+    assert!(!laptop.is_paired_with("Home", "aG9tZQ=="));
+    assert!(!host.is_paired_with("Home", "aG9tZQ=="));
+}
+
+#[test]
+fn a_browser_paired_again_with_a_clock_behind_its_revocation_stays_paired() {
+    let (mut ours, _) = two_copies();
+    ours.add_pairing("Home", "aG9tZQ==", at(1)).unwrap();
+    ours.revoke_pairing("Home", at(8)).unwrap();
+    let mut theirs = ours.clone();
+    ours.add_pairing("Home", "aG9tZQ==", at(3)).unwrap();
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    assert!(ours.is_paired_with("Home", "aG9tZQ=="));
+    assert!(theirs.is_paired_with("Home", "aG9tZQ=="));
+}
+
+#[test]
+fn the_vault_name_and_recycle_bin_set_with_a_clock_behind_win_against_what_they_replaced() {
+    let (mut ours, _) = two_copies();
+    ours.rename("Fast", at(8));
+    ours.set_recycle_bin_enabled(false, at(8));
+    let mut theirs = ours.clone();
+    ours.rename("Corrected", at(2));
+    ours.set_recycle_bin_enabled(true, at(2));
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    for vault in [&ours, &theirs] {
+        assert_eq!(vault.name(), "Corrected");
+        assert!(vault.recycle_bin_enabled());
+    }
+}

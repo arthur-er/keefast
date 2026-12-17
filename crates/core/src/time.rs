@@ -140,6 +140,13 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// When to time a change made `now` to something last changed at `previous`: `now`, or a
+/// second after `previous` when that is later, so the change wins a Merge against what it
+/// replaced even when this machine's clock is behind the one that made that.
+pub(crate) fn after(now: Timestamp, previous: Option<Timestamp>) -> Timestamp {
+    previous.map_or(now, |previous| now.max(previous.plus_seconds(1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

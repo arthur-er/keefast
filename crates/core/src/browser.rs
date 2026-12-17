@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::edit::{Kind, child_or_insert, push, set_time, text_element};
+use crate::time::after;
 use crate::vault::{decode_uuid, encode_uuid};
 use crate::xml::{Element, Node};
 use crate::{
@@ -264,11 +265,15 @@ impl Vault {
         {
             return Err(EditError::PairingNameTaken);
         }
-        self.set_vault_custom_data(&format!("{PAIRING_KEY_PREFIX}{name}"), key, now);
+        // Timed after a revocation of the key, even with a clock behind the one that revoked
+        // it, so that the revocation doesn't take the new Pairing away on the next Merge.
+        let revoked = self.custom_data_item(&format!("{REVOKED_PAIRING_PREFIX}{key}"));
+        let at = after(now, revoked.and_then(item_modified));
+        self.set_vault_custom_data(&format!("{PAIRING_KEY_PREFIX}{name}"), key, at);
         self.set_vault_custom_data(
             &format!("{PAIRING_CREATED_PREFIX}{name}"),
             &now.to_iso_8601(),
-            now,
+            at,
         );
         Ok(())
     }
@@ -310,11 +315,15 @@ impl Vault {
             .into_iter()
             .find(|pairing| pairing.name == name)
             .ok_or(EditError::PairingNotFound)?;
+        // Timed after the Pairing, even with a clock behind the one that made it, so that a
+        // Merge with a copy that still holds the Pairing drops it rather than keeping it.
+        let made = self.custom_data_item(&format!("{PAIRING_KEY_PREFIX}{name}"));
+        let at = after(now, made.and_then(item_modified));
         self.remove_pairing(name);
         self.set_vault_custom_data(
             &format!("{REVOKED_PAIRING_PREFIX}{}", pairing.key),
             name,
-            now,
+            at,
         );
         Ok(())
     }
@@ -358,6 +367,11 @@ impl Vault {
             .map(|item| (item_text(item, "Key"), item_text(item, "Value")))
     }
 
+    fn custom_data_item(&self, key: &str) -> Option<&Element> {
+        self.custom_data_items()
+            .find(|item| item_text(item, "Key") == key)
+    }
+
     /// The items of the Vault's custom data.
     fn custom_data_items(&self) -> impl Iterator<Item = &Element> {
         self.file
@@ -380,7 +394,7 @@ impl Vault {
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         let custom_data = child_or_insert(meta, "CustomData", &[]);
         let item = set_custom_data(custom_data, key, value);
-        let changed = item_modified(item).map_or(now, |previous| now.max(previous.plus_seconds(1)));
+        let changed = after(now, item_modified(item));
         child_or_insert(item, "LastModificationTime", &["Value"]).set_text(changed.encode());
     }
 }

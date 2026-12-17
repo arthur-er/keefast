@@ -541,9 +541,14 @@ impl Merge<'_> {
                 let index = target_items
                     .iter()
                     .position(|known| item_key(known) == item_key(item));
+                // Timed alike, as two changes made after the same value with clocks behind it
+                // are, the lower value wins, so either way round agrees and an emptied item,
+                // which undoes a setting, wins.
                 let newer = index.is_none_or(|index| {
                     let known = target_items[index];
-                    known != item && modified_item(item) > modified_item(known)
+                    known != item
+                        && (modified_item(item), item_value(known))
+                            > (modified_item(known), item_value(item))
                 });
                 newer.then(|| (index, item.clone()))
             })
@@ -683,6 +688,10 @@ fn recycle_bin_changed(vault: &Vault) -> Option<Timestamp> {
 
 fn item_key(item: &Element) -> Option<String> {
     item.child("Key").map(Element::text)
+}
+
+fn item_value(item: &Element) -> String {
+    item.child("Value").map(Element::text).unwrap_or_default()
 }
 
 fn modified_item(item: &Element) -> Option<Timestamp> {
