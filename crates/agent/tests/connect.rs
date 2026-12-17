@@ -1180,3 +1180,148 @@ mod unix {
         assert!(!elsewhere.path().join("config.toml").exists());
     }
 }
+
+const THIRD_TOKEN: &str = "kfa_third-token-5555555555";
+
+#[test]
+fn putting_back_what_a_connect_replaced_leaves_each_config_and_shell_as_they_were() {
+    for tool in Tool::ALL {
+        for first in [Some(remote()), None] {
+            let home = temp_home();
+            let first = first.unwrap_or_else(|| local(&home));
+            let then = if tool.reaches_headless_host() {
+                remote()
+            } else {
+                local(&home)
+            };
+            if !tool.reaches_headless_host() && matches!(first, Target::HeadlessHost { .. }) {
+                continue;
+            }
+            let path = install(&home.home, tool, &config_fixture(tool));
+            if tool == Tool::ClaudeCode {
+                fs::create_dir_all(claude_settings(&home).parent().unwrap()).unwrap();
+                fs::write(claude_settings(&home), fixture("claude-code.settings.json")).unwrap();
+            }
+            connect::connect(&home.home, tool, &first, OTHER_TOKEN).unwrap();
+            let config_before = fs::read_to_string(&path).unwrap();
+            let settings_before = fs::read_to_string(claude_settings(&home)).ok();
+
+            let connected = connect::connect(&home.home, tool, &then, TOKEN).unwrap();
+            let put = connect::put_back(&home.home, tool, &connected, TOKEN);
+
+            assert!(
+                matches!(
+                    put.config,
+                    Removal::Removed {
+                        backup: Some(_),
+                        ..
+                    }
+                ),
+                "{tool:?}: {put:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                config_before,
+                "{tool:?} {first:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(claude_settings(&home)).ok(),
+                settings_before,
+                "{tool:?} {first:?}"
+            );
+            let found = connect::found(&home.home, tool).unwrap().unwrap();
+            assert_eq!(
+                found.token.as_deref().map(String::as_str),
+                Some(OTHER_TOKEN)
+            );
+        }
+    }
+}
+
+#[test]
+fn putting_back_a_server_written_by_hand_keeps_it_whole_and_what_changed_since() {
+    let home = temp_home();
+    let by_hand = r#"{
+  // written by hand
+  "mcpServers": {
+    "keefast": {
+      "url": "https://old.example.net/mcp",
+      "headers": { "Authorization": "Bearer kfa_second-token-9876543210" },
+      "timeout": 30,
+      "ratio": 1.5e3,
+      "disabled": false,
+      "note": null,
+      "tags": ["a", 2, true]
+    }
+  }
+}
+"#;
+    let path = install(&home.home, Tool::Cursor, by_hand);
+    let held = keefast_server(Tool::Cursor, &path).unwrap();
+    let connected = connect::connect(&home.home, Tool::Cursor, &remote(), TOKEN).unwrap();
+    // Another server is added meanwhile, as the tool or the user may.
+    let text = fs::read_to_string(&path).unwrap().replacen(
+        "\"mcpServers\": {",
+        "\"mcpServers\": {\n    \"added\": { \"command\": \"added-meanwhile\" },",
+        1,
+    );
+    fs::write(&path, text).unwrap();
+
+    let put = connect::put_back(&home.home, Tool::Cursor, &connected, TOKEN);
+
+    assert!(matches!(put.config, Removal::Removed { .. }), "{put:?}");
+    assert_eq!(keefast_server(Tool::Cursor, &path), Some(held));
+    let document = read(Tool::Cursor, &path);
+    assert_eq!(
+        document["mcpServers"]["added"]["command"],
+        "added-meanwhile"
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("// written by hand"), "{text}");
+    let order: Vec<_> = [
+        "\"url\"",
+        "\"headers\"",
+        "\"timeout\"",
+        "\"disabled\"",
+        "\"note\"",
+    ]
+    .iter()
+    .map(|key| text.find(key).unwrap())
+    .collect();
+    assert!(order.is_sorted(), "its keys keep their order:\n{text}");
+}
+
+#[test]
+fn putting_back_leaves_a_keefast_server_that_holds_another_token_since() {
+    for tool in Tool::ALL {
+        let home = temp_home();
+        let path = install(&home.home, tool, &config_fixture(tool));
+        connect::connect(&home.home, tool, &local(&home), OTHER_TOKEN).unwrap();
+        let connected = connect::connect(&home.home, tool, &local(&home), TOKEN).unwrap();
+        connect::connect(&home.home, tool, &local(&home), THIRD_TOKEN).unwrap();
+        let since = fs::read_to_string(&path).unwrap();
+
+        let put = connect::put_back(&home.home, tool, &connected, TOKEN);
+
+        assert!(
+            matches!(put.config, Removal::Elsewhere { .. }),
+            "{tool:?}: {put:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), since, "{tool:?}");
+    }
+}
+
+#[test]
+fn putting_back_a_connect_that_replaced_nothing_takes_keefast_out() {
+    for tool in Tool::ALL {
+        let home = temp_home();
+        let original = config_fixture(tool);
+        let path = install(&home.home, tool, &original);
+        let connected = connect::connect(&home.home, tool, &local(&home), TOKEN).unwrap();
+
+        let put = connect::put_back(&home.home, tool, &connected, TOKEN);
+
+        assert!(matches!(put.config, Removal::Removed { .. }), "{tool:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original, "{tool:?}");
+    }
+}
