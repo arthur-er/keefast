@@ -7,6 +7,7 @@ import { isWholeVault, scopeMarks, scopeSummary, setWholeVault, toggleGroup } fr
 const settings: AgentSettingsView = {
   agentGroup: "agents",
   agentGroupName: "Agents",
+  defaultAgentPolicy: "ask",
   groups: [
     { id: "root", name: "Vault", path: "", depth: 0 },
     { id: "agents", name: "Agents", path: "Agents", depth: 1 },

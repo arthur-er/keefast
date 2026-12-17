@@ -1,5 +1,6 @@
 // Vault settings → Agents (ADR 0012, ADR 0016): the Agent group, which holds each pairing's own
-// subgroup, and the Agent pairings: each owns a subgroup by its name, reaches the Groups it was
+// subgroup, the Default agent policy, which asks or always denies and never allows, and the Agent
+// pairings: each owns a subgroup by its name, reaches the Groups it was
 // given as its Pairing scope, anywhere up to the Whole Vault, and may create Entries in its own.
 // Pairing an Agent shows its bearer token once; the Vault keeps only its hash. Gateway pairings
 // (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
@@ -11,8 +12,8 @@ import { type ReactNode, useState } from "react";
 import { Bot, Copy, History, Plus, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AgentPairingView, AgentSettingsView, GroupId, VaultId } from "@/bindings";
-import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, toast } from "@/kit";
+import type { AgentPairingView, AgentPolicy, AgentSettingsView, GroupId, VaultId } from "@/bindings";
+import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, toast } from "@/kit";
 
 import { ActivityDialog } from "./AgentHostSettings";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
@@ -26,6 +27,12 @@ const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 const SECTION_NOTE =
   "AI agents reach this Vault through keefast's MCP server. Each sees only its scope: its own subgroup and the Groups you give it, never the Recycle Bin, and never an Entry's notes.";
 const GROUP_NOTE = "Each pairing gets its own subgroup of it, where what it creates is saved. What a pairing reaches is its scope, chosen for each one.";
+const POLICY_NOTE =
+  "When an Agent uses an Entry that no remembered decision or Standing approval covers. It never allows: give a pairing a Standing approval to let it work unattended.";
+const POLICIES: readonly { value: AgentPolicy; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "alwaysDeny", label: "Always deny" },
+];
 const CREATE_LABEL = "Creates Entries in its own subgroup";
 const CREATE_NOTE = "It can save secrets it mints, and set their fields. It never deletes, and its changes stay in each Entry's history.";
 const GATEWAYS_NOTE =
@@ -77,6 +84,20 @@ export function agentsSection(vault: VaultId, settings: AgentSettingsView, vault
                 menuLabel="Agents reach Entries here"
                 binNote="The Agent group can't be in the Recycle Bin."
                 onPick={(group) => void api.setAgentGroup(vault, group).catch(fail)}
+              />
+            </SettingRow>
+          ),
+        },
+        {
+          id: "agentPolicy",
+          search: `Default agent policy ${POLICY_NOTE} ask deny unattended`,
+          render: () => (
+            <SettingRow label="Default agent policy" desc={POLICY_NOTE}>
+              <Segmented
+                label="Default agent policy"
+                value={settings.defaultAgentPolicy}
+                options={POLICIES}
+                onValueChange={(policy) => void api.setDefaultAgentPolicy(vault, policy).catch(fail)}
               />
             </SettingRow>
           ),

@@ -559,6 +559,11 @@ export const commands = {
 	/**  Makes the Group the Vault's Agent group, which holds each pairing's own subgroup. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
 	/**
+	 *  Sets the Default agent policy: ask, or always deny. There is no always allow: a pairing works
+	 *  unattended under its Standing approvals.
+	 */
+	setDefaultAgentPolicy: (vault: VaultId, policy: AgentPolicy) => typedError<null, ApiError>(__TAURI_INVOKE("set_default_agent_policy", { vault, policy })),
+	/**
 	 *  Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, whose
 	 *  Pairing scope also holds the Groups `scope`, anywhere in the Vault (the root Group for the
 	 *  whole Vault), and which creates Entries in its subgroup if `can_create`. The reply has its
@@ -843,9 +848,16 @@ export type AgentPairingView = {
 	canCreate: boolean,
 };
 
+/**
+ *  The Default agent policy, applied when nothing else answers an Agent's use of an Entry. It
+ *  never allows (ADR 0016): unattended use comes only from a Standing approval.
+ */
+export type AgentPolicy = "ask" | "alwaysDeny";
+
 export type AgentSettingsView = {
 	agentGroup: GroupId | null,
 	agentGroupName: string | null,
+	defaultAgentPolicy: AgentPolicy,
 	/**
 	 *  The Groups a Pairing scope can hold, in tree order from the root Group: every Group
 	 *  outside the Recycle Bin.
