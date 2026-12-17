@@ -23,8 +23,10 @@
 //!
 //! The endpoint listens where [`Listen`] says: loopback in the clear, anywhere else only with
 //! TLS, from the operator's PEM files. It doesn't check the `Host` header against a list, as
-//! rmcp does by default against DNS rebinding: the bearer token, which a web page doesn't have,
-//! already guards it, and a proxy such as `tailscale serve` forwards its own host name.
+//! rmcp does by default against DNS rebinding, as a proxy such as `tailscale serve` forwards its
+//! own host name. The bearer token, which a web page doesn't have, guards the routes above. The
+//! pairing request routes take no token, so they refuse any request carrying `Origin`, which a
+//! browser sends with every POST ([`crate::pairing_request_endpoint`]).
 
 use std::io;
 use std::net::SocketAddr;

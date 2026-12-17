@@ -636,6 +636,9 @@ impl HeadlessHost {
         ask: &PairingRequestAsk,
         source: Option<std::net::IpAddr>,
     ) -> Result<BegunPairingRequest, PairingRequestError> {
+        // A request that could never be taken is told so before anything of the host is looked
+        // at, and isn't counted: it is no more a pairing request than a body that isn't JSON.
+        ask.checked()?;
         self.sweep_pairing_requests();
         let refused = |error: PairingRequestError| {
             self.count_unanswered(1);

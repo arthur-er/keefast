@@ -79,6 +79,27 @@ pub struct PairingRequestAsk {
     pub challenge: String,
 }
 
+impl PairingRequestAsk {
+    /// The tool asked for and the name the pairing is to have, or why the request could never be
+    /// taken. It depends on nothing but the request, so the host checks it before anything else:
+    /// a request that could never be taken learns nothing of the host's state.
+    pub fn checked(&self) -> Result<(Tool, String), PairingRequestError> {
+        let tool = Tool::from_id(self.tool.trim())
+            .filter(|tool| tool.reaches_headless_host())
+            .ok_or(PairingRequestError::Bad(
+                "keefast connects claude-code, codex, cursor, vscode and gemini-cli to a Headless \
+                 host, and no other tool",
+            ))?;
+        if !is_challenge(&self.challenge) {
+            return Err(PairingRequestError::Bad(
+                "keefast needs the SHA-256 of a verifier, in URL-safe base64 without padding",
+            ));
+        }
+        let name = shown_name(&self.name).unwrap_or_else(|| tool.name().to_owned());
+        Ok((tool, name))
+    }
+}
+
 /// A request begun: what the requester is told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BegunPairingRequest {
@@ -264,6 +285,8 @@ pub enum ConfirmStep {
 /// The pairing requests a Headless host holds, in memory only.
 pub struct PairingRequests {
     lifetime: Duration,
+    /// How long a token handed over waits for its confirmation: [`CONFIRM_WITHIN`].
+    confirm_within: Duration,
     requests: Mutex<Vec<Request>>,
     changed: Condvar,
 }
@@ -335,6 +358,7 @@ impl PairingRequests {
     pub fn new(lifetime: Duration) -> Self {
         Self {
             lifetime,
+            confirm_within: CONFIRM_WITHIN,
             requests: Mutex::new(Vec::new()),
             changed: Condvar::new(),
         }
@@ -351,18 +375,7 @@ impl PairingRequests {
         ask: &PairingRequestAsk,
         source: Option<IpAddr>,
     ) -> Result<(BegunPairingRequest, PendingPairingRequest), PairingRequestError> {
-        let tool = Tool::from_id(ask.tool.trim())
-            .filter(|tool| tool.reaches_headless_host())
-            .ok_or(PairingRequestError::Bad(
-                "keefast connects claude-code, codex, cursor, vscode and gemini-cli to a Headless \
-                 host, and no other tool",
-            ))?;
-        if !is_challenge(&ask.challenge) {
-            return Err(PairingRequestError::Bad(
-                "keefast needs the SHA-256 of a verifier, in URL-safe base64 without padding",
-            ));
-        }
-        let name = shown_name(&ask.name).unwrap_or_else(|| tool.name().to_owned());
+        let (tool, name) = ask.checked()?;
         let mut requests = self.requests();
         let now = Instant::now();
         requests.retain(|request| request.kept(now));
@@ -493,7 +506,7 @@ impl PairingRequests {
                     request.state = State::Handed {
                         approval,
                         credential: AgentCredential::token(&token),
-                        until: now + CONFIRM_WITHIN,
+                        until: now + self.confirm_within,
                     };
                     return PairingRequestState::Approved { token, pairing };
                 }
@@ -562,7 +575,7 @@ impl PairingRequests {
         }) {
             request.state = State::Confirmed {
                 done,
-                until: now + CONFIRM_WITHIN,
+                until: now + self.confirm_within,
             };
         }
     }
@@ -677,11 +690,28 @@ pub fn shown_name(name: &str) -> Option<String> {
 }
 
 /// Whether `c` is no printable text: a control character, a format character (bidirectional
-/// controls, zero-width characters and the rest of Unicode's Cf), a line or paragraph separator,
-/// a private-use character or a noncharacter. These can make a name read as something else.
+/// controls, zero-width characters and the rest of Unicode's Cf), any other default-ignorable
+/// code point (variation selectors, fillers), a letter that shows as blank (the Hangul fillers,
+/// the blank Braille pattern), a line or paragraph separator, a private-use character or a
+/// noncharacter. These can make a name read as something else, or as nothing.
 fn hidden(c: char) -> bool {
     let code = u32::from(c);
     c.is_control()
+        || matches!(
+            code,
+            // Default_Ignorable_Code_Point outside Cf (Unicode's DerivedCoreProperties), and
+            // the blank Braille pattern.
+            0x34F
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x2800
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0xE0000..=0xE0FFF
+        )
         || matches!(
             code,
             0xAD | 0x600..=0x605
@@ -732,7 +762,131 @@ fn whole_seconds(left: Duration) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::shown_name;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    use super::*;
+
+    fn ask(verifier: &str) -> PairingRequestAsk {
+        PairingRequestAsk {
+            tool: "cursor".to_owned(),
+            name: String::new(),
+            challenge: challenge_of(verifier),
+        }
+    }
+
+    fn approval() -> Approval {
+        Approval {
+            name: "Cursor".to_owned(),
+            scope: Vec::new(),
+            unattended: false,
+            shells: false,
+            approver: "laptop".to_owned(),
+        }
+    }
+
+    fn from(n: u8) -> Option<IpAddr> {
+        Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, n)))
+    }
+
+    #[test]
+    fn a_confirmation_after_its_window_makes_nothing() {
+        let mut requests = PairingRequests::new(Duration::from_secs(60));
+        requests.confirm_within = Duration::from_millis(50);
+        let (begun, _) = requests.begin(&ask("v"), from(1)).unwrap();
+        requests.approve(&begun.id, approval()).unwrap();
+        let PairingRequestState::Approved { token, .. } =
+            requests.wait(&begun.id, "v", Duration::from_secs(1))
+        else {
+            panic!("expected the token")
+        };
+
+        std::thread::sleep(Duration::from_millis(100));
+
+        assert!(matches!(
+            requests.confirm(&begun.id, "v", &token),
+            ConfirmStep::Gone
+        ));
+    }
+
+    #[test]
+    fn a_request_answered_once_takes_no_other_answer() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        let (approved, _) = requests.begin(&ask("a"), from(1)).unwrap();
+        let (denied, _) = requests.begin(&ask("d"), from(2)).unwrap();
+
+        requests.approve(&approved.id, approval()).unwrap();
+        requests.deny(&denied.id).unwrap();
+
+        assert!(requests.deny(&approved.id).is_none());
+        assert!(requests.approve(&denied.id, approval()).is_none());
+        assert!(matches!(
+            requests.wait(&approved.id, "a", Duration::from_secs(1)),
+            PairingRequestState::Approved { .. }
+        ));
+        assert_eq!(
+            requests.wait(&denied.id, "d", Duration::from_secs(1)),
+            PairingRequestState::Denied
+        );
+    }
+
+    #[test]
+    fn few_answered_requests_are_kept_at_once() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        for n in 0..MAX_KEPT {
+            let (begun, _) = requests
+                .begin(&ask("v"), from(u8::try_from(n).unwrap()))
+                .unwrap();
+            requests.deny(&begun.id).unwrap();
+        }
+
+        assert_eq!(
+            requests.begin(&ask("v"), from(200)).unwrap_err(),
+            PairingRequestError::TooMany
+        );
+    }
+
+    #[test]
+    fn a_claimed_name_loses_characters_that_show_nothing() {
+        let invisible = [
+            '\u{3164}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{FFA0}',
+            '\u{2800}',
+            '\u{034F}',
+            '\u{180B}',
+            '\u{180C}',
+            '\u{180D}',
+            '\u{180E}',
+            '\u{180F}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{FFF0}',
+        ];
+        for c in invisible {
+            assert_eq!(
+                shown_name(&format!("{c}{c}")),
+                None,
+                "U+{:04X}",
+                u32::from(c)
+            );
+            assert_eq!(
+                shown_name(&format!("Cur{c}sor")).as_deref(),
+                Some("Cursor"),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Nothing visible left: the pairing is named after the tool.
+        let blank = PairingRequestAsk {
+            name: "\u{3164}\u{2800}".to_owned(),
+            ..ask("v")
+        };
+        assert_eq!(blank.checked().unwrap().1, "Cursor");
+    }
 
     #[test]
     fn a_claimed_name_keeps_only_printable_text_on_one_line() {

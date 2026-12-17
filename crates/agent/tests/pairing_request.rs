@@ -650,17 +650,41 @@ async fn a_wait_whose_requester_left_takes_the_token_with_it_and_nothing_is_pair
     let id = served.ask("dropped", verifier).await;
     approver.next().await;
 
-    // The requester's connection drops while it waits; the host's wait goes on.
-    let dropped = reqwest::Client::new()
-        .post(served.url(&format!("/connect/requests/{id}/wait")))
-        .header("content-type", "application/json")
-        .body(json!({ "verifier": verifier }).to_string())
-        .timeout(Duration::from_millis(300))
-        .send()
-        .await;
-    assert!(dropped.is_err());
+    // The requester sends its wait, then leaves: the host's wait goes on, and the approval
+    // lands on it. The test reads what the host wrote back, only to know it is done.
+    let left = served.url(&format!("/connect/requests/{id}/wait"));
+    let body = json!({ "verifier": verifier }).to_string();
+    let mut stream = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let address = left
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        write!(
+            stream,
+            "POST /connect/requests/{id}/wait HTTP/1.1\r\nHost: {address}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+            id = left.rsplit('/').nth(1).unwrap(),
+        )
+        .unwrap();
+        stream
+    })
+    .await
+    .unwrap();
     served.answer(&id, json!({ "approve": true })).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let carried = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    })
+    .await
+    .unwrap();
+    assert!(carried.contains("\"approved\""), "{carried}");
     let asked_again = served.wait(&id, verifier).await;
     let confirmed_blind = served
         .confirm(&id, verifier, "kfa_a-guess-at-the-token")
@@ -694,18 +718,26 @@ async fn a_newer_wait_for_a_request_replaces_an_older_one() {
         )
     };
 
-    let older = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let newer = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
-    let (older_status, _, older_ended) = older.await.unwrap();
+    // Two waits at once: whichever the host took second replaces the other, which ends at once,
+    // before anything is answered; the one left gets the token.
+    let mut first = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
+    let mut second = tokio::spawn(waiting(served.url(&format!("/connect/requests/{id}/wait"))));
+    let (replaced, left) = tokio::select! {
+        ended = &mut first => (ended.unwrap(), second),
+        ended = &mut second => (ended.unwrap(), first),
+    };
+    let (replaced_status, _, replaced_ended) = replaced;
     let approved_at = Instant::now();
     served.answer(&id, json!({ "approve": true })).await;
-    let (newer_status, newer_state, _) = newer.await.unwrap();
+    let (left_status, left_state, _) = left.await.unwrap();
 
-    assert_eq!(older_status, 404);
-    assert!(older_ended <= approved_at, "the older wait ended at once");
-    assert_eq!(newer_status, 200, "{newer_state}");
-    assert_eq!(newer_state["state"], "approved");
+    assert_eq!(replaced_status, 404);
+    assert!(
+        replaced_ended <= approved_at,
+        "the replaced wait ended at once"
+    );
+    assert_eq!(left_status, 200, "{left_state}");
+    assert_eq!(left_state["state"], "approved");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -813,6 +845,22 @@ async fn a_pairing_that_cant_be_saved_at_confirmation_is_taken_back_and_the_conf
     let restarted = start_host(&served.file, TIMEOUT, true, None).await;
     assert!(pairing_on(&restarted, "unsaved").is_none());
     assert!(pairing_on(&restarted, "later").is_some());
+    // What is left of it, as the docs say: its empty subgroup, and its record marked revoked,
+    // which no token opens.
+    let left = restarted
+        .edit(|workspace, vault| {
+            let open = workspace.readable_vault(vault).unwrap();
+            let settings = keefast_agent::AgentSettings::of(open.vault());
+            let agents = open.vault().group(settings.agent_group().unwrap()).unwrap();
+            agents
+                .groups()
+                .iter()
+                .find(|group| group.name() == "unsaved")
+                .map(|group| group.entries().len())
+        })
+        .unwrap()
+        .0;
+    assert_eq!(left, Some(0));
 }
 
 #[cfg(unix)]
@@ -1982,4 +2030,163 @@ async fn every_request_refused_or_unanswered_is_counted_in_the_records_written()
         "locking writes what is counted"
     );
     assert_eq!(served.records(AuditAction::PairingRequest).len(), 3);
+}
+
+/// Asks for a pairing as the holder of `verifier`, has `laptop` approve it with `answer`, and
+/// takes the token: the request's id and the token.
+async fn approved_and_taken(served: &Served, verifier: &str, answer: Value) -> (String, String) {
+    let mut approver = served.approver_stream().await;
+    let id = served.ask("raw", verifier).await;
+    approver.next().await;
+    let (status, reply) = served.answer(&id, answer).await;
+    assert_eq!(status, 204, "{reply}");
+    let (status, taken) = served.wait(&id, verifier).await;
+    assert_eq!(status, 200, "{taken}");
+    (id, taken["token"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_gone_before_the_confirmation_makes_no_pairing() {
+    let served = Served::start(TIMEOUT).await;
+    let (id, token) = approved_and_taken(
+        &served,
+        "verifier-of-a-gone-group",
+        json!({ "approve": true, "scope": [served.dev.to_hex()] }),
+    )
+    .await;
+    let dev = served.dev;
+    let deleting = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        deleting
+            .edit(|workspace, vault| workspace.delete_group(vault, dev))
+            .unwrap()
+            .0
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let (status, reply) = served
+        .confirm(&id, "verifier-of-a-gone-group", &token)
+        .await;
+
+    assert_eq!(status, 422, "{reply}");
+    assert!(served.pairing("raw").is_none());
+    assert!(served.records(AuditAction::Pair).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_refused_while_locked_is_taken_once_unlocked() {
+    let served = Served::start(TIMEOUT).await;
+    let verifier = "verifier-confirming-while-locked";
+    let (id, token) = approved_and_taken(&served, verifier, json!({ "approve": true })).await;
+    let locking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || locking.lock().unwrap())
+        .await
+        .unwrap();
+
+    let (locked, _) = served.confirm(&id, verifier, &token).await;
+    let unlocking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        unlocking.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
+    })
+    .await
+    .unwrap();
+    let (unlocked, reply) = served.confirm(&id, verifier, &token).await;
+
+    assert_eq!(locked, 503);
+    assert_eq!(unlocked, 200, "{reply}");
+    assert!(served.pairing("raw").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_could_never_be_taken_is_refused_alike_whatever_the_hosts_state() {
+    let served = Served::start(TIMEOUT).await;
+    let bad = [
+        json!({ "tool": "claude-desktop", "challenge": challenge_of("v") }),
+        json!({ "tool": "cursor", "challenge": "not-a-challenge" }),
+    ];
+    let statuses = |served: &Served| {
+        let bad = bad.clone();
+        let url = served.url("/connect/requests");
+        async move {
+            let mut statuses = Vec::new();
+            for body in bad {
+                let status = reqwest::Client::new()
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .body(body.to_string())
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16();
+                statuses.push(status);
+            }
+            statuses
+        }
+    };
+
+    // No Approver online, then the Vault locked: neither shows through.
+    let without_approver = statuses(&served).await;
+    let locking = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || locking.lock().unwrap())
+        .await
+        .unwrap();
+    let locked = statuses(&served).await;
+
+    assert_eq!(without_approver, [400, 400]);
+    assert_eq!(locked, [400, 400]);
+    assert!(served.records(AuditAction::PairingRequest).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_page_cant_ask_wait_or_confirm() {
+    let served = Served::start(TIMEOUT).await;
+    let _approver = served.approver_stream().await;
+    let id = served
+        .ask("from the command", "verifier-of-the-command")
+        .await;
+    let from_a_page = |path: String, body: Value| {
+        let url = served.url(&path);
+        async move {
+            let response = reqwest::Client::new()
+                .post(url)
+                .header("content-type", "application/json")
+                // What a browser sends with a page's POST, a page served under a name that
+                // resolves to the host (DNS rebinding) included.
+                .header("origin", "http://rebound.example.net")
+                .header("x-forwarded-for", "192.0.2.99")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            (
+                response.status().as_u16(),
+                response.text().await.unwrap_or_default(),
+            )
+        }
+    };
+
+    let asked = from_a_page(
+        "/connect/requests".to_owned(),
+        json!({ "tool": "cursor", "name": "a page", "challenge": challenge_of("page") }),
+    )
+    .await;
+    let waited = from_a_page(
+        format!("/connect/requests/{id}/wait"),
+        json!({ "verifier": "verifier-of-the-command" }),
+    )
+    .await;
+    let confirmed = from_a_page(
+        format!("/connect/requests/{id}/confirm"),
+        json!({ "verifier": "verifier-of-the-command", "token": "kfa_x" }),
+    )
+    .await;
+
+    for (status, reply) in [&asked, &waited, &confirmed] {
+        assert_eq!(*status, 403, "{reply}");
+        assert!(!reply.contains("rebound"), "{reply}");
+    }
+    assert!(served.pairing("a page").is_none());
 }

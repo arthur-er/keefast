@@ -6,7 +6,9 @@
 //!
 //! The requester's routes take no token, so they take little else: a JSON body
 //! (`Content-Type: application/json`, which a web page can't send to another site without asking
-//! first) of at most [`MAX_REQUEST_BYTES`], and their answers never repeat what was sent.
+//! first) of at most [`MAX_REQUEST_BYTES`], and no `Origin` header, which a browser sends with
+//! every POST, so that no web page asks, a page on a rebound name included; and their answers
+//! never repeat what was sent.
 //!
 //! - `POST /connect/requests` asks: the tool, a name, and the SHA-256 of a verifier only the
 //!   requester knows. `201` with the request's id and the code to show; `400` for a request
@@ -53,6 +55,7 @@ pub(crate) fn router(host: Arc<HeadlessHost>) -> Router {
             post(confirm),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(axum::middleware::from_fn(not_from_a_page))
         .with_state(Arc::clone(&host));
     Router::new()
         .route(
@@ -63,22 +66,50 @@ pub(crate) fn router(host: Arc<HeadlessHost>) -> Router {
         .merge(requesters)
 }
 
+/// Refuses a request that carries `Origin`, as a browser's POST does: a web page, perhaps
+/// served under a name that resolves to this host (DNS rebinding), could otherwise ask, wait and
+/// confirm from the user's own machine, with no token to stop it. `keefast-agent connect` and the
+/// desktop send none.
+async fn not_from_a_page(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.headers().contains_key(header::ORIGIN) {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "keefast takes pairing requests from keefast-agent connect, not from web pages"
+                .to_owned(),
+        );
+    }
+    next.run(request).await
+}
+
 /// What a requester proves it is the one that asked with.
 #[derive(Deserialize)]
 struct Verifier {
     verifier: Zeroizing<String>,
 }
 
-fn json(status: StatusCode, body: String) -> Response {
+fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Response {
     (
         status,
         [
             (header::CONTENT_TYPE, "application/json"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        body,
+        body.into(),
     )
         .into_response()
+}
+
+/// A response body that may hold a token: wiped once the response is sent, with no copy made.
+struct SecretBody(Zeroizing<String>);
+
+impl AsRef<[u8]> for SecretBody {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
 }
 
 /// The refusal of a requester's body that isn't JSON, or isn't what keefast expected.
@@ -166,7 +197,7 @@ async fn wait(
         _ => StatusCode::OK,
     };
     let body = Zeroizing::new(serde_json::to_string(&state).expect("a state is plain JSON"));
-    json(status, body.to_string())
+    json(status, Bytes::from_owner(SecretBody(body)))
 }
 
 async fn confirm(
