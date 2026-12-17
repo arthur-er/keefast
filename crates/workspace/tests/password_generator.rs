@@ -9,7 +9,7 @@ use keefast_core::{CharacterRecipe, GeneratorError, PassphraseRecipe, PasswordRe
 use keefast_workspace::{
     AppConfig, ConfigStore, FileConfigStore, GeneratorMode, GeneratorSettings, Workspace,
 };
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use support::{FakeConfigStore, FakeStorage};
 
 fn workspace_with(config: Arc<dyn ConfigStore>) -> Workspace {
@@ -22,6 +22,7 @@ fn passphrase_settings() -> GeneratorSettings {
         passphrase: PassphraseRecipe {
             words: 4,
             separator: " ".to_owned(),
+            ..PassphraseRecipe::default()
         },
         ..GeneratorSettings::default()
     }
@@ -109,11 +110,14 @@ fn generator_settings_survive_a_restart_through_the_config_file() {
             length: 31,
             symbols: false,
             exclude_lookalikes: true,
+            exclude: "%&".to_owned(),
             ..CharacterRecipe::default()
         },
         passphrase: PassphraseRecipe {
             words: 8,
             separator: ".".to_owned(),
+            capitalize: true,
+            digit: true,
         },
     };
 
@@ -181,4 +185,61 @@ words = 5
         AppConfig::default().generator.recipe(),
         PasswordRecipe::default()
     );
+}
+
+#[test]
+fn the_passwords_the_generator_gave_are_listed_newest_first_and_only_the_last_few() {
+    let mut workspace = workspace_with(Arc::new(FakeConfigStore::default()));
+
+    for n in 0..Workspace::MAX_GENERATED + 2 {
+        workspace.remember_generated(SecretString::from(format!("password-{n}")));
+    }
+    // Used again, it moves to the front rather than showing twice.
+    workspace.remember_generated(SecretString::from("password-5"));
+
+    let listed: Vec<String> = workspace
+        .generated_passwords()
+        .map(|generated| generated.password.expose_secret().to_owned())
+        .collect();
+    assert_eq!(listed.len(), Workspace::MAX_GENERATED);
+    assert_eq!(listed[0], "password-5");
+    assert_eq!(
+        listed[1],
+        format!("password-{}", Workspace::MAX_GENERATED + 1)
+    );
+    assert_eq!(listed.iter().filter(|p| *p == "password-5").count(), 1);
+    assert!(!listed.contains(&"password-0".to_owned()));
+}
+
+#[test]
+fn the_passwords_the_generator_gave_are_never_saved_with_the_settings() {
+    let store = Arc::new(FakeConfigStore::default());
+    let mut workspace = workspace_with(store.clone());
+    workspace.set_generator_settings(passphrase_settings());
+
+    workspace.remember_generated(SecretString::from("correct-horse-battery"));
+
+    let saved = format!("{:?}", store.load().unwrap());
+    assert!(!saved.contains("correct-horse-battery"), "{saved}");
+    let again = workspace_with(store);
+    assert_eq!(again.generated_passwords().count(), 0);
+}
+
+#[test]
+fn locking_a_vault_forgets_the_passwords_the_generator_gave() {
+    let storage = Arc::new(
+        FakeStorage::default().with_file(&support::personal_vault(), support::KEEPASSXC_KDBX4),
+    );
+    let mut workspace = Workspace::new(storage);
+    let vault = workspace
+        .open_vault(
+            &support::personal_vault(),
+            &keefast_workspace::UnlockSecrets::password(support::PASSWORD),
+        )
+        .unwrap();
+    workspace.remember_generated(SecretString::from("hunter2-but-longer"));
+
+    workspace.lock_vault(vault, &mut support::FakeClipboard::default());
+
+    assert_eq!(workspace.generated_passwords().count(), 0);
 }

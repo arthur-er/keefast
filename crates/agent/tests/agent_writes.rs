@@ -221,6 +221,7 @@ fn a_passphrase_can_be_generated_too() {
                 password: Some(PasswordRecipe::Passphrase(PassphraseRecipe {
                     words: 5,
                     separator: ".".to_owned(),
+                    ..PassphraseRecipe::default()
                 })),
                 ..new_entry("Wi-Fi")
             },
@@ -690,5 +691,7 @@ impl Clipboard for NoClipboard {
         None
     }
 
-    fn write_text(&mut self, _text: &str) {}
+    fn write_text(&mut self, _text: &str, _sensitive: bool) {}
+
+    fn clear(&mut self) {}
 }

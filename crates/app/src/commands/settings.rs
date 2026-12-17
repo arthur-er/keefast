@@ -5,14 +5,17 @@ use std::io;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use keefast_workspace::{PaneWidths, ThemeSetting, Workspace};
+use keefast_core::{EntryOrder, EntrySort};
+use keefast_workspace::{Browser, EntryListOrder, PaneWidths, ThemeSetting, Workspace};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use super::Core;
+use super::entries::SortOrder;
 use super::generator::GeneratorOptions;
 use crate::core::AppCore;
+use crate::dto::GroupId;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::{autostart, browser, shortcuts, tray};
 
@@ -53,6 +56,45 @@ pub struct PaneWidthsView {
     pub entry_list: u32,
 }
 
+/// How the user last sorted the Entry list, kept for the next start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryListOrderView {
+    pub sort: SortOrder,
+    /// Z to A, oldest first.
+    pub reversed: bool,
+    /// Under Group headings rather than one flat list.
+    pub grouped: bool,
+}
+
+impl From<EntryListOrder> for EntryListOrderView {
+    fn from(list: EntryListOrder) -> Self {
+        Self {
+            sort: match list.order.by {
+                EntrySort::Title => SortOrder::Title,
+                EntrySort::Username => SortOrder::Username,
+                EntrySort::Url => SortOrder::Url,
+                EntrySort::Created => SortOrder::Created,
+                EntrySort::Modified => SortOrder::Modified,
+            },
+            reversed: list.order.reversed,
+            grouped: list.grouped,
+        }
+    }
+}
+
+impl From<EntryListOrderView> for EntryListOrder {
+    fn from(view: EntryListOrderView) -> Self {
+        Self {
+            order: EntryOrder {
+                by: view.sort.into(),
+                reversed: view.reversed,
+            },
+            grouped: view.grouped,
+        }
+    }
+}
+
 /// Where browser integration stands.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +122,9 @@ pub struct AppSettings {
     pub download_favicons: bool,
     pub generator: GeneratorOptions,
     pub pane_widths: PaneWidthsView,
+    /// The Groups the user collapsed in the sidebar, on this machine.
+    pub collapsed_groups: Vec<GroupId>,
+    pub entry_list: EntryListOrderView,
     /// The keys the user gave keefast's shortcuts, by name (`shortcuts.json`'s), in place of
     /// their defaults. Only those the user changed.
     pub shortcuts: BTreeMap<String, Vec<String>>,
@@ -89,6 +134,8 @@ pub struct AppSettings {
     pub tray_available: bool,
     /// Whether keefast checks for updates on its own; `None` until the user is asked.
     pub check_for_updates: Option<bool>,
+    /// Whether the Key file that last unlocked each recent Vault file is offered again.
+    pub remember_key_files: bool,
     /// Why the app config couldn't be read or saved, if it couldn't.
     pub config_error: Option<String>,
 }
@@ -141,12 +188,16 @@ fn browser_status(core: &AppCore, workspace: &Workspace) -> BrowserStatus {
             error: true,
             ..off
         },
-        Some(Ok(browsers)) if browsers.is_empty() => BrowserStatus {
-            message: Some(
-                "No supported browser found (Chrome, Chromium, Brave, Edge, Vivaldi).".to_owned(),
-            ),
-            ..off
-        },
+        Some(Ok(browsers)) if browsers.is_empty() => {
+            let supported: Vec<&str> = Browser::ALL.iter().map(|b| b.name()).collect();
+            BrowserStatus {
+                message: Some(format!(
+                    "No supported browser found ({}).",
+                    supported.join(", ")
+                )),
+                ..off
+            }
+        }
         Some(Ok(browsers)) => {
             let names: Vec<String> = browsers.iter().map(|b| b.name().to_owned()).collect();
             BrowserStatus {
@@ -176,10 +227,17 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
                 sidebar: widths.sidebar,
                 entry_list: widths.entry_list,
             },
+            collapsed_groups: workspace
+                .collapsed_groups()
+                .iter()
+                .map(|hex| GroupId(hex.clone()))
+                .collect(),
+            entry_list: workspace.entry_list_order().into(),
             shortcuts: workspace.shortcuts().clone(),
             close_to_tray: workspace.close_to_tray(),
             tray_available: tray::tray_available(),
             check_for_updates: workspace.check_for_updates(),
+            remember_key_files: workspace.remember_key_files(),
             config_error: workspace.config_error().map(ToString::to_string),
         }
     }))
@@ -259,6 +317,15 @@ pub async fn set_close_to_tray(app: AppHandle, core: Core<'_>, enabled: bool) ->
     Ok(())
 }
 
+/// Turns remembering the Key file that last unlocked each recent Vault file on or off. Turned
+/// off, every Key file remembered so far is forgotten.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_remember_key_files(core: Core<'_>, enabled: bool) -> ApiResult<()> {
+    core.update(|workspace| workspace.set_remember_key_files(enabled));
+    Ok(())
+}
+
 /// Turns checking for updates once a day on or off; turned on, keefast checks soon.
 #[tauri::command]
 #[specta::specta]
@@ -290,6 +357,25 @@ pub async fn set_pane_widths(core: Core<'_>, widths: PaneWidthsView) -> ApiResul
             entry_list: widths.entry_list,
         })
     });
+    Ok(())
+}
+
+/// Remembers how the Entry list is sorted, for the next start. Changes nothing else, so the UI
+/// isn't told.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_entry_list_order(core: Core<'_>, order: EntryListOrderView) -> ApiResult<()> {
+    core.update_quietly(|workspace| workspace.set_entry_list_order(order.into()));
+    Ok(())
+}
+
+/// Collapses or expands a Group in the sidebar, remembered on this machine rather than in the
+/// Vault file, so it is no edit to save. Changes nothing else, so the UI isn't told.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_group_collapsed(core: Core<'_>, group: GroupId, collapsed: bool) -> ApiResult<()> {
+    let group = group.resolve()?;
+    core.update_quietly(|workspace| workspace.set_group_collapsed(group, collapsed));
     Ok(())
 }
 

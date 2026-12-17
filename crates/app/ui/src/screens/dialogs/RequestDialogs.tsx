@@ -1,9 +1,9 @@
 // Browser requests & confirms A: what waits for the user's answer, as centred dialogs over
-// everything (the command palette closes; other overlays wait under them). One at a time: a Vault
-// locking with unsaved changes, else an Agent host's prompt, else an MCP client pairing with an
-// Agent host by OAuth, else a Pairing request, an Access request, a captured login, in the order
-// the GPUI app asked them. The backend brings keefast to
-// the front when a browser or an Agent host asks.
+// everything (the command palette closes; other overlays wait under them). One at a time: quitting
+// with unsaved changes, else a Vault locking with unsaved changes, else an Agent host's prompt,
+// else an MCP client pairing with an Agent host by OAuth, else a Pairing request, an Access
+// request, a captured login, in the order the GPUI app asked them. The backend brings keefast to
+// the front when a browser or an Agent host asks, and when quitting waits for an answer.
 
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
@@ -19,6 +19,7 @@ import {
   Link2,
   Lock,
   LockOpen,
+  LogOut,
   Shield,
   Timer,
 } from "lucide-react";
@@ -66,6 +67,8 @@ export function RequestDialogs({ snapshot }: { snapshot: WorkspaceSnapshot }) {
 
 function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: VaultSummary[] }) {
   switch (request.kind) {
+    case "quit":
+      return <QuitDialog quit={request.quit} vaults={vaults} />;
     case "lock":
       return <LockDialog lock={request.lock} vault={vaults.find((vault) => vault.id === request.lock.vault)} />;
     case "pairing":
@@ -111,7 +114,7 @@ function RequestKicker({ pairings, what, asked }: { pairings: string[]; what: st
 }
 
 /** Save, Discard or (when the user asked for the lock) Cancel. Enter saves; Escape cancels when it
- * may. */
+ * may. Closing a Vault asks the same, in its own words. */
 function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pendingLock"]>; vault?: VaultSummary }) {
   const [busy, setBusy] = useState(false);
   const answer = (choice: "save" | "discard" | "cancel") => {
@@ -128,7 +131,7 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
       width={440}
       tight
       lead={<Tile tone="warn">{lock.canCancel ? <Lock /> : <Timer />}</Tile>}
-      title={`“${lock.vaultName}” has unsaved changes. Save them before locking?`}
+      title={`“${lock.vaultName}” has unsaved changes. Save them before ${lock.closing ? "closing" : "locking"}?`}
       description={
         lock.canCancel
           ? "Discarding loses them."
@@ -146,7 +149,7 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
             </Button>
           )}
           <Button variant="primary" disabled={busy} autoFocus onClick={() => answer("save")} shortcut="↵">
-            Save and lock
+            {lock.closing ? "Save and close" : "Save and lock"}
           </Button>
         </>
       }
@@ -165,7 +168,71 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
   );
 }
 
-/** Names the browser, or turns it down. Enter pairs, Escape denies. */
+/** Quitting with unsaved changes, as the lock asks: Save, Discard or Cancel. Enter saves and
+ * quits; Escape cancels. A save that fails keeps keefast running and asks again. */
+function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pendingQuit"]>; vaults: VaultSummary[] }) {
+  const [busy, setBusy] = useState(false);
+  const answer = (choice: "save" | "discard" | "cancel") => {
+    setBusy(true);
+    api
+      .answerQuit(choice)
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+  const [only] = quit.vaults;
+  const title =
+    quit.vaults.length === 1 && only
+      ? `“${only.vaultName}” has unsaved changes. Save them before quitting?`
+      : `${quit.vaults.length} Vaults have unsaved changes. Save them before quitting?`;
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={440}
+      tight
+      lead={
+        <Tile tone="warn">
+          <LogOut />
+        </Tile>
+      }
+      title={title}
+      description="Discarding loses them."
+      onEscape={() => answer("cancel")}
+      actions={
+        <>
+          <Button variant="dangerGhost" className="mr-auto" disabled={busy} onClick={() => answer("discard")}>
+            Discard
+          </Button>
+          <Button disabled={busy} onClick={() => answer("cancel")} shortcut="Esc">
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={busy} autoFocus onClick={() => answer("save")} shortcut="↵">
+            Save and quit
+          </Button>
+        </>
+      }
+    >
+      {quit.vaults.map((unsaved) => {
+        const vault = vaults.find((summary) => summary.id === unsaved.vault);
+        const Icon = vault ? vaultIcon({ ...vault, state: "unlocked" }) : Lock;
+        return (
+          <div key={unsaved.vault} className="dg-subject">
+            <span className="dg-gico">
+              <Icon />
+            </span>
+            <div className="min-w-0">
+              <div className="t truncate">{unsaved.vaultName}</div>
+              {vault && <div className="u truncate">{vault.location.description}</div>}
+            </div>
+            <span className="badge warn">Unsaved</span>
+          </div>
+        );
+      })}
+    </DialogFrame>
+  );
+}
+
+/** Names the browser, or turns it down. Enter pairs, Escape denies. While an answer is on its way,
+ * neither button answers again. */
 function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pendingPairing"]> }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -174,7 +241,7 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
   const field = useRef<HTMLInputElement>(null);
   const armed = useArmed();
   const approve = async () => {
-    if (!armed) return;
+    if (!armed || busy) return;
     setBusy(true);
     try {
       await api.approvePairing(pairing.id, name);
@@ -191,7 +258,14 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
       setBusy(false);
     }
   };
-  const deny = () => void api.denyPairing(pairing.id).catch(fail);
+  const deny = () => {
+    if (busy) return;
+    setBusy(true);
+    void api
+      .denyPairing(pairing.id)
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
   return (
     <DialogFrame
       role="alertdialog"
@@ -217,7 +291,9 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
       }
       actions={
         <>
-          <Button onClick={deny}>Deny</Button>
+          <Button disabled={busy} onClick={deny} shortcut="Esc">
+            Deny
+          </Button>
           <Button variant="primary" disabled={busy || !armed} onClick={() => void approve()} shortcut="↵">
             Pair
           </Button>
@@ -260,7 +336,7 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
               Already paired:
               {known.map((known) => (
                 <span key={known.name} className="badge">
-                  {known.name}
+                  {known.shownName}
                 </span>
               ))}
             </div>
@@ -272,12 +348,15 @@ function PairingDialog({ pairing }: { pairing: NonNullable<WorkspaceSnapshot["pe
 }
 
 /** Allow or Deny, remembered on the Entries if the user wants. Escape denies; nothing on the
- * keyboard allows, so a keystroke meant for something else never gives a site access. */
+ * keyboard allows, so a keystroke meant for something else never gives a site access. The first
+ * answer is the one sent: a second click or an Escape after it answers nothing. */
 function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendingAccess"]> }) {
   const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
   const armed = useArmed();
   const answer = (allow: boolean) => {
-    if (allow && !armed) return;
+    if ((allow && !armed) || busy) return;
+    setBusy(true);
     void api
       .answerAccess(access.id, allow, remember)
       .then(() =>
@@ -289,7 +368,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
           { icon: allow ? "check" : Shield },
         ),
       )
-      .catch(fail);
+      .catch(fail)
+      .finally(() => setBusy(false));
   };
   const count = access.entries.length;
   return (
@@ -308,10 +388,10 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
       }
       actions={
         <>
-          <Button onClick={() => answer(false)} shortcut="Esc">
+          <Button disabled={busy} onClick={() => answer(false)} shortcut="Esc">
             Deny
           </Button>
-          <Button variant="primary" disabled={!armed} onClick={() => answer(true)}>
+          <Button variant="primary" disabled={!armed || busy} onClick={() => answer(true)}>
             Allow
           </Button>
         </>
@@ -496,8 +576,9 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
 /** An MCP client asks an Agent host to pair by OAuth: its consent page, in the user's browser,
  * shows a code, which the user types here to approve it, naming the Agent pairing and choosing the
  * subgroups it also reads. Typing the code, not just pressing Approve, is what proves the request
- * is the one in the user's own browser. A client paired already is just let in again. Escape
- * denies; a wrong code says so and lets the user try again. */
+ * is the one in the user's own browser. A client paired already is just let in again. Enter
+ * approves from anywhere in the form but a button (a checkbox row toggles), once the code is
+ * whole; Escape denies; a wrong code says so and lets the user try again. */
 function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapshot["pendingAgentConsent"]> }) {
   const again = consent.pairedAs !== null;
   const [code, setCode] = useState("");
@@ -551,6 +632,12 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
       }
       title={again ? `Let “${consent.client}” in again?` : `Pair “${consent.client}” as an Agent?`}
       onEscape={deny}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+          event.preventDefault();
+          void approve();
+        }
+      }}
       hint={
         <>
           <Timer />
@@ -594,12 +681,6 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
             onChange={(event) => {
               setCode(event.target.value);
               setError(null);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void approve();
-              }
             }}
           />
         </div>
@@ -715,10 +796,13 @@ function AskedEntryRow({ entry }: { entry: AskedEntry }) {
 }
 
 /** Where a captured login goes: an Entry to update, or a Group for a new Entry, the suggested
- * place chosen (the Browser group, or the Entry the extension picked). ↑ ↓ choose, Enter saves,
- * Escape cancels. */
+ * place chosen (the Browser group, or the Entry the extension picked), and its username, and a
+ * new Entry's title, which the user may change first. ↑ ↓ choose, Enter saves, Escape cancels.
+ * The captured password is never shown. */
 function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingLogin"]> }) {
   const [chosen, setChosen] = useState<LoginTarget>(login.suggested);
+  const [title, setTitle] = useState(login.site);
+  const [username, setUsername] = useState(login.username);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -729,7 +813,11 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
     if (busy) return;
     setBusy(true);
     try {
-      await api.saveLogin(login.id, chosen);
+      await api.saveLogin(login.id, chosen, {
+        // An Entry updated keeps its own title.
+        title: chosen.kind === "newEntry" ? title : null,
+        username,
+      });
       toast(
         <>
           Saved the login for <b>{login.site}</b>
@@ -743,7 +831,9 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
   };
   const cancel = () => void api.cancelLogin(login.id).catch(fail);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    // In a text field, the arrows move the caret.
+    const typing = event.target instanceof HTMLInputElement;
+    if (!typing && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       setChosen(stepTarget(login.options, chosen, event.key === "ArrowDown" ? 1 : -1));
       setError(null);
@@ -759,9 +849,15 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
       lead={<RequestKicker pairings={login.pairings} what="Captured sign-in" asked={login.asked} />}
       title="Save this sign-in?"
       description={
-        <>
-          You signed in to <b>{login.site}</b> as <b>“{login.username}”</b>. Choose where keefast saves it.
-        </>
+        login.username ? (
+          <>
+            You signed in to <b>{login.site}</b> as <b>“{login.username}”</b>. Choose where keefast saves it.
+          </>
+        ) : (
+          <>
+            You signed in to <b>{login.site}</b>. Choose where keefast saves it.
+          </>
+        )
       }
       onEscape={cancel}
       onKeyDown={onKeyDown}
@@ -785,6 +881,39 @@ function LoginDialog({ login }: { login: NonNullable<WorkspaceSnapshot["pendingL
         </>
       }
     >
+      {chosen.kind === "newEntry" && (
+        <div className="field">
+          <label htmlFor="login-title">Title</label>
+          <div className="input">
+            <input
+              id="login-title"
+              autoComplete="off"
+              spellCheck={false}
+              value={title}
+              placeholder={login.site}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setError(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
+      <div className="field">
+        <label htmlFor="login-username">Username</label>
+        <div className="input">
+          <input
+            id="login-username"
+            autoComplete="off"
+            spellCheck={false}
+            value={username}
+            onChange={(event) => {
+              setUsername(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      </div>
       <div ref={list} role="radiogroup" aria-label="Where to save the sign-in" className={cn("tl", login.options.length > 9 && "scroll")}>
         {login.options.map((option, index) =>
           option.target ? (

@@ -1,12 +1,12 @@
-// Deleting an Entry or a Group: moved to the Recycle Bin at once, or, when that deletes it for
-// good (it is in the Recycle Bin already, or the Vault has none), after asking in Confirms A's
-// delete dialog (`ShellState.overlay` kind `delete`).
+// Deleting an Entry, several, or a Group: moved to the Recycle Bin at once, with Undo in the toast
+// for Entries, or, when that deletes any for good (in the Recycle Bin already, or the Vault has
+// none), after asking in Confirms A's delete dialog (`ShellState.overlay` kind `delete`).
 
-import { useState } from "react";
-import { Folder, Trash2 } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { ArchiveRestore, Folder, Trash2 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { EntryId, GroupId, Scope, VaultId } from "@/bindings";
+import type { EntriesChanged, EntryId, EntryKey, GroupId, Scope, VaultId } from "@/bindings";
 import { useEntry, useGroups } from "@/api/queries";
 import { Button, GroupIcon, toast } from "@/kit";
 import { hostOf } from "@/lib/format";
@@ -21,13 +21,37 @@ import "./dialogs.css";
 
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 
+/** "3 Entries", "1 Entry". */
+export const entriesCount = (count: number) => (count === 1 ? "1 Entry" : `${count} Entries`);
+
+/** " · 1 skipped", when a change to several Entries skipped some. */
+export const skippedNote = (changed: EntriesChanged) =>
+  changed.skipped.length > 0 ? <span className="subtle"> · {changed.skipped.length} skipped</span> : null;
+
+/** Says Entries moved to the Recycle Bin, with Undo putting each back where it was. */
+export function toastMovedToBin(entries: EntryKey[], what: ReactNode = "Moved to the Recycle Bin") {
+  toast(what, {
+    icon: Trash2,
+    action: entries.length > 0 ? { label: "Undo", run: () => void undoDelete(entries) } : undefined,
+  });
+}
+
+async function undoDelete(entries: EntryKey[]) {
+  try {
+    const changed = await api.restoreEntries(entries);
+    toast(changed.skipped.length ? <>Restored {entriesCount(changed.done.length)}{skippedNote(changed)}</> : "Restored", { icon: ArchiveRestore });
+  } catch (error) {
+    fail(error);
+  }
+}
+
 /** Deletes the Entry, asking first when that deletes it for good. */
 export async function deleteEntry(vault: VaultId, entry: EntryId, shell: ShellActions) {
   try {
     const detail = await api.getEntry(vault, entry);
     if (detail.deletesForGood) return shell.openOverlay({ kind: "delete", vault, item: { kind: "entry", entry } });
     await api.deleteEntry(vault, entry);
-    toast("Moved to the Recycle Bin", { icon: Trash2 });
+    toastMovedToBin([{ vault, entry }]);
   } catch (error) {
     fail(error);
   }
@@ -57,8 +81,9 @@ async function removeGroup(vault: VaultId, group: GroupId, scope?: Scope) {
   }
 }
 
-/** "Delete this Entry for good?" with the Entry, or the Group with what is in it. Enter deletes,
- * Escape cancels. */
+/** "Delete this Entry for good?" with the Entry, or the Group with what is in it. Nothing on the
+ * keyboard deletes: Cancel has the focus, so Enter and Escape both cancel, and only a click on
+ * "Delete for good" (or tabbing to it) deletes. */
 export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const scope = useView()?.scope;
@@ -66,12 +91,25 @@ export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onC
   const entry = useEntry(vault, item.kind === "entry" ? item.entry : undefined).data;
   const tree = useGroups(item.kind === "group" ? vault : undefined).data;
   const group = item.kind === "group" && tree ? findGroup(tree, item.group) : null;
-  const name = item.kind === "entry" ? entry?.title : group?.name;
-  const inBin = item.kind === "entry" ? entry?.inRecycleBin : group?.inRecycleBin;
+  const name = item.kind === "entry" ? entry?.title : item.kind === "group" ? group?.name : undefined;
+  const inBin = item.kind === "entry" ? entry?.inRecycleBin : item.kind === "group" ? group?.inRecycleBin : undefined;
 
   const remove = async () => {
     setBusy(true);
     try {
+      if (item.kind === "entries") {
+        const changed = await api.deleteEntries(item.entries);
+        const moved = changed.done.length - item.forGood;
+        toast(
+          <>
+            Deleted {entriesCount(changed.done.length)}
+            {moved > 0 && <span className="subtle"> · {moved} to the Recycle Bin</span>}
+            {skippedNote(changed)}
+          </>,
+          { icon: Trash2 },
+        );
+        return;
+      }
       if (item.kind === "entry") await api.deleteEntry(vault, item.entry);
       else await removeGroup(vault, item.group, scope);
       toast(name ? <>Deleted <b>{name}</b></> : "Deleted", { icon: Trash2 });
@@ -92,21 +130,33 @@ export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onC
           <Trash2 />
         </Tile>
       }
-      title={item.kind === "entry" ? "Delete this Entry for good?" : "Delete this Group and everything in it for good?"}
-      description="This cannot be undone."
+      title={
+        item.kind === "entry"
+          ? "Delete this Entry for good?"
+          : item.kind === "entries"
+            ? `Delete ${entriesCount(item.entries.length)}?`
+            : "Delete this Group and everything in it for good?"
+      }
+      description={
+        item.kind === "entries" && item.forGood < item.entries.length
+          ? `${entriesCount(item.forGood)} will be deleted for good, as ${item.forGood === 1 ? "it is" : "they are"} in the Recycle Bin or in a Vault without one; the others move to the Recycle Bin. This cannot be undone.`
+          : item.kind === "entries"
+            ? "They will be deleted for good. This cannot be undone."
+            : "This cannot be undone."
+      }
       onEscape={onClose}
       actions={
         <>
-          <Button onClick={onClose} shortcut="Esc">
+          <Button autoFocus onClick={onClose} shortcut="Esc">
             Cancel
           </Button>
-          <Button variant="danger" autoFocus disabled={busy} onClick={() => void remove()} shortcut="↵">
+          <Button variant="danger" disabled={busy} onClick={() => void remove()}>
             Delete for good
           </Button>
         </>
       }
     >
-      <div className="dg-subject">
+      {item.kind !== "entries" && <div className="dg-subject">
         {item.kind === "entry" ? (
           entry ? <EntryAvatar entry={entry} size={28} /> : <span className="dg-gico" />
         ) : (
@@ -126,7 +176,7 @@ export function DeleteDialog({ overlay, onClose }: { overlay: DeleteOverlay; onC
             {inBin ? "Recycle Bin" : "No Recycle Bin"}
           </span>
         )}
-      </div>
+      </div>}
     </DialogFrame>
   );
 }

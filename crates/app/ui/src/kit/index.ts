@@ -7,6 +7,7 @@ export * from "./Button";
 export * from "./Dialog";
 export * from "./Input";
 export * from "./Kbd";
+export * from "./MasterPassword";
 export * from "./Menu";
 export * from "./Popover";
 export * from "./Segmented";

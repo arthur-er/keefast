@@ -68,6 +68,10 @@ pub enum EditError {
     IntoItself,
     #[error("the Group is in the Recycle Bin")]
     InRecycleBin,
+    #[error("the Entry is in the Recycle Bin")]
+    EntryInRecycleBin,
+    #[error("the Entry is not in the Recycle Bin")]
+    NotInRecycleBin,
     #[error("a custom field needs a name")]
     FieldNameEmpty,
     #[error("the Entry already has a field with this name")]
@@ -439,9 +443,49 @@ impl Vault {
         Ok(())
     }
 
+    /// Deletes versions from the Entry's history for good, by their indexes in it, oldest first;
+    /// the Entry itself doesn't change. Attachments only those versions had go from the Vault
+    /// file with them. An index the history doesn't have deletes nothing and is refused.
+    pub fn delete_entry_versions(
+        &mut self,
+        entry: EntryId,
+        versions: &[usize],
+    ) -> Result<(), EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        let count = self
+            .at(&path)
+            .child("History")
+            .map_or(0, |history| history.children_named("Entry").count());
+        if versions.iter().any(|&version| version >= count) {
+            return Err(EditError::VersionNotFound);
+        }
+        if versions.is_empty() {
+            return Ok(());
+        }
+        let element = self.at_mut(&path);
+        let history = element
+            .child_mut("History")
+            .ok_or(EditError::VersionNotFound)?;
+        let mut index = 0;
+        history.children.retain(|node| {
+            let Node::Element(version) = node else {
+                return true;
+            };
+            if version.name != "Entry" {
+                return true;
+            }
+            let keep = !versions.contains(&index);
+            index += 1;
+            keep
+        });
+        self.drop_unused_attachments();
+        self.refresh();
+        Ok(())
+    }
+
     /// Drops attachment contents that no Entry or history version refers to any more, as
     /// KeePass does, so removed attachments don't stay in the Vault file.
-    fn drop_unused_attachments(&mut self) {
+    pub(crate) fn drop_unused_attachments(&mut self) {
         attachment::drop_unused(&mut self.file.document, &mut self.file.binaries);
     }
 
@@ -466,12 +510,87 @@ impl Vault {
     ) -> Result<(), EditError> {
         let from = self.path_to(Kind::Entry, entry.0)?;
         self.path_to(Kind::Group, to.0)?;
+        let parent = self
+            .at(&from[..from.len() - 1])
+            .child("UUID")
+            .map(Element::text);
         let mut element = self.take(&from);
         set_time(&mut element, "LocationChanged", now);
+        // KeePass records where an Entry was moved from (KDBX 4.1), so a Restore from the Recycle
+        // Bin can put it back; KeePassXC and KeePass read it in any KDBX 4 file.
+        if let Some(parent) = parent {
+            set_value(
+                child_or_insert(&mut element, "PreviousParentGroup", PREVIOUS_PARENT_AFTER),
+                &parent,
+                false,
+            );
+        }
         let to = self.path_to(Kind::Group, to.0)?;
         insert_entry(self.at_mut(&to), element);
         self.refresh();
         Ok(())
+    }
+
+    /// Makes a copy of an Entry beside it, under a new UUID, titled as KeePass titles one
+    /// ("GitHub - Copy"), and returns it. It has the Entry's fields, protected ones included,
+    /// its tags, colour, icon, expiry, attachments, TOTP and anything else the Entry holds that
+    /// keefast doesn't model, with:
+    ///
+    /// - no history: the copy starts its own, created and modified now;
+    /// - no remembered Access decisions, so a site the original was allowed or denied for asks
+    ///   again, under the Vault's Default access policy. Being hidden from browsers is kept: it
+    ///   only ever narrows what a site gets.
+    ///
+    /// Everything keefast keeps about an Entry outside it, by its UUID (Agent access decisions,
+    /// allowed hosts, a Main Entry), stays with the original. An Entry in the Recycle Bin is not
+    /// copied.
+    pub fn duplicate_entry(
+        &mut self,
+        entry: EntryId,
+        now: Timestamp,
+    ) -> Result<EntryId, EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        if self.in_recycle_bin(&path) {
+            return Err(EditError::EntryInRecycleBin);
+        }
+        let title = format!(
+            "{} - Copy",
+            self.entry(entry).expect("the path leads to it").title()
+        );
+        let protect_title = self.protects("ProtectTitle");
+        let id = new_uuid();
+        let mut copy = self.at(&path).clone();
+        copy.take_child("History");
+        copy.take_child("PreviousParentGroup");
+        set_value(
+            child_or_insert(&mut copy, "UUID", &[]),
+            &encode_uuid(id),
+            false,
+        );
+        set_string(&mut copy, "Title", &title, protect_title);
+        crate::browser::forget_access_decisions(&mut copy);
+        for name in [
+            "CreationTime",
+            "LastModificationTime",
+            "LastAccessTime",
+            "LocationChanged",
+        ] {
+            set_time(&mut copy, name, now);
+        }
+        if let Some(times) = copy.child_mut("Times") {
+            set_value(
+                child_or_insert(times, "UsageCount", &["Expires"]),
+                "0",
+                false,
+            );
+        }
+        push(&mut copy, Element::new("History"));
+        let (&at, group) = path.split_last().expect("an Entry is in a Group");
+        self.at_mut(group)
+            .children
+            .insert(at + 1, Node::Element(copy));
+        self.refresh();
+        Ok(EntryId(id))
     }
 
     /// Whether [`Self::delete_entry`] would delete the Entry for good rather than move it to
@@ -673,11 +792,11 @@ impl Vault {
         decode_uuid(&self.meta_text("RecycleBinUUID")?).filter(|id| *id != NO_UUID)
     }
 
-    fn recycle_bin_path(&self) -> Option<Vec<usize>> {
+    pub(crate) fn recycle_bin_path(&self) -> Option<Vec<usize>> {
         self.path_to(Kind::Group, self.recycle_bin_uuid()?).ok()
     }
 
-    fn in_recycle_bin(&self, path: &[usize]) -> bool {
+    pub(crate) fn in_recycle_bin(&self, path: &[usize]) -> bool {
         self.recycle_bin_path()
             .is_some_and(|bin| path.len() > bin.len() && path.starts_with(&bin))
     }
@@ -712,7 +831,7 @@ impl Vault {
 
     /// Lists a permanently deleted Entry or Group, and everything in it, in `DeletedObjects`,
     /// so a Merge with another copy of the Vault file deletes it there too.
-    fn record_deletion(&mut self, element: &Element, now: Timestamp) {
+    pub(crate) fn record_deletion(&mut self, element: &Element, now: Timestamp) {
         let mut deleted = Vec::new();
         collect_uuids(element, &mut deleted);
         let root = child_or_insert(&mut self.file.document, "Root", &[]);
@@ -1008,6 +1127,19 @@ pub(crate) fn string_value(entry: &Element, key: &str) -> Option<Zeroizing<Strin
         .filter(|value| !value.trim().is_empty())
 }
 
+/// What an Entry's `PreviousParentGroup` goes after, the first of these it has, as KeePass
+/// writes it: before `Times`.
+pub(crate) const PREVIOUS_PARENT_AFTER: &[&str] = &[
+    "Tags",
+    "QualityCheck",
+    "OverrideURL",
+    "BackgroundColor",
+    "ForegroundColor",
+    "CustomIconUUID",
+    "IconID",
+    "UUID",
+];
+
 /// What a new `<String>` goes after in an Entry, the first of these it has.
 const STRING_AFTER: &[&str] = &["String", "Times", "Tags", "UUID"];
 
@@ -1049,7 +1181,7 @@ pub(crate) fn child_or_insert<'a>(
 
 /// Inserts `child` after the last child element named in `after`, trying the names in order,
 /// or at the end.
-fn insert_after_last(parent: &mut Element, child: Element, after: &[&str]) {
+pub(crate) fn insert_after_last(parent: &mut Element, child: Element, after: &[&str]) {
     let index = insertion_index(parent, after);
     parent.children.insert(index, Node::Element(child));
 }

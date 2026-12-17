@@ -49,10 +49,22 @@ export const ALGORITHMS: readonly { value: TotpAlgorithmChoice; label: string }[
   { value: "sha512", label: "SHA-512" },
 ];
 
+/** What removing a saved Entry's TOTP does, asked before it is done. */
+export const REMOVE_TOTP = "The Entry stops making codes. The earlier version keeps the TOTP in History, to restore it from.";
+
 export const EMPTY_SETUP: TotpSetup = { secretOrUri: "", algorithm: "sha1", digits: "6", period: "30" };
 
 /** A code split in two halves, "482 913", as DESIGN.md shows TOTP codes. */
 export function splitCode(code: string): [string, string] {
   const half = Math.ceil(code.length / 2);
   return [code.slice(0, half), code.slice(half)];
+}
+
+/** A picture's bytes in Base64, as the backend reads a pasted QR code's picture. */
+export async function pictureOf(picture: Blob): Promise<string> {
+  const bytes = new Uint8Array(await picture.arrayBuffer());
+  let binary = "";
+  // In chunks: spreading a screenshot's megabytes at once overflows the call stack.
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
 }

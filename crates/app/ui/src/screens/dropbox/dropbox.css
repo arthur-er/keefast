@@ -88,6 +88,7 @@
   .dbx-sync .ttl.offline { color: var(--fg-2); }
   .dbx-sync .ttl.error { color: var(--danger); }
   .dbx-sync p { margin: 6px 0 0; color: var(--fg-1); font-size: var(--text-sm); line-height: 1.5; }
+  .dbx-sync p.dbx-reason { color: var(--fg-0); }
   .dbx-sync .loc { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; grid-template-columns: 84px minmax(0, 1fr); row-gap: 6px; font-size: var(--text-sm); }
   .dbx-sync .loc .k { color: var(--fg-2); }
   .dbx-sync .loc .v { color: var(--fg-0); }

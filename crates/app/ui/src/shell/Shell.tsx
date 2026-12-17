@@ -3,11 +3,12 @@
 
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Settings2 } from "lucide-react";
+import { KeyRound, Settings2, X } from "lucide-react";
 
-import { api } from "@/api";
+import { api, errorMessage } from "@/api";
 import type { AppSettings, PaneWidthsView } from "@/bindings";
 import { keys, useSettings, useWorkspace } from "@/api/queries";
+import { toast } from "@/kit";
 import { cn } from "@/lib/utils";
 import { EntryHistoryPage } from "@/screens/entry-history/EntryHistory";
 import { SettingsPage } from "@/screens/settings/SettingsPage";
@@ -31,6 +32,7 @@ export function Shell() {
   const widths = usePaneWidths();
   const { state } = useShell();
   useVaultSettingsCommands();
+  useRememberedOrder();
   return (
     <div className="vb" style={{ "--sidebar-saved": `${widths.current.sidebar}px`, "--list-saved": `${widths.current.entryList}px` } as CSSProperties}>
       <Sidebar />
@@ -57,7 +59,7 @@ export function Shell() {
 }
 
 /** "Open Vault settings" and "Change master key and encryption…" for the Vault shown: Vault
- * settings C, whole or at the change-key card. */
+ * settings C, whole or at the change-key card; and "Close this Vault", unlocked or locked. */
 function useVaultSettingsCommands() {
   const { actions } = useShell();
   const view = useView();
@@ -87,6 +89,18 @@ function useVaultSettingsCommands() {
     },
     active,
   );
+  const any = snapshot?.vaults.find((v) => v.id === shown);
+  useAppCommand(
+    {
+      id: "closeVault",
+      title: "Close this Vault",
+      section: "Vaults",
+      icon: X,
+      enabled: any !== undefined,
+      run: () => any !== undefined && void api.closeVault(any.id).catch((error: unknown) => toast(errorMessage(error), { icon: "error" })),
+    },
+    active,
+  );
 }
 
 function Browser({ widths }: { widths: PaneWidths }) {
@@ -109,6 +123,30 @@ interface PaneWidths {
   set(widths: PaneWidthsView): void;
   /** Remembers `widths`, or the ones dragged to. */
   save(widths?: PaneWidthsView): void;
+}
+
+/** Starts the Entry list in the order the user last chose (`AppSettings.entryList`), and
+ * remembers each change of it on this machine. */
+function useRememberedOrder() {
+  const client = useQueryClient();
+  const saved = useSettings().data?.entryList;
+  const { state, actions } = useShell();
+  const loaded = useRef(false);
+  const { sort, reversed, grouped } = state;
+  // Before the saved order is applied below, so the order it replaces isn't saved over it.
+  useEffect(() => {
+    if (!loaded.current || !saved) return;
+    if (saved.sort === sort && saved.reversed === reversed && saved.grouped === grouped) return;
+    const order = { sort, reversed, grouped };
+    // The backend doesn't announce it (nothing else changes), so the cache learns it here.
+    client.setQueryData<AppSettings>(keys.settings, (settings) => settings && { ...settings, entryList: order });
+    void api.setEntryListOrder(order);
+  }, [client, saved, sort, reversed, grouped]);
+  useEffect(() => {
+    if (loaded.current || !saved) return;
+    loaded.current = true;
+    actions.setOrder(saved);
+  }, [actions, saved]);
 }
 
 /** The panes' widths: the saved ones, or the ones being dragged. */

@@ -49,14 +49,14 @@ pub enum BrowserRequestKind {
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardCleared {}
 
-/// A save or sync of a Vault failed; the Vault stays unsaved, and its status says so.
+/// A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
+/// message is keefast's own: what the storage or a server said of the failure stays here.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveFailed {
     pub vault: VaultId,
     pub vault_name: String,
     pub message: String,
-    pub detail: Option<String>,
 }
 
 /// keefast was launched again with a Vault file to open, which `get_launch` now answers with.
@@ -64,6 +64,18 @@ pub struct SaveFailed {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct Launched {}
+
+/// Files dropped on the window, on no part of it that takes files, that keefast doesn't act on by
+/// itself: a Key file, to fill the Key file field of the unlock form showing, and a Plugin
+/// package, to offer to install with the usual confirmation (ADR 0009). Nothing unlocks or
+/// installs on a drop. A dropped Vault file is offered to unlock as a launch's is, with
+/// `Launched`.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesOffered {
+    pub key_file: Option<String>,
+    pub plugin_package: Option<String>,
+}
 
 /// Every event, for the notifier.
 #[derive(Debug, Clone)]
@@ -74,6 +86,7 @@ pub enum AppEvent {
     ClipboardCleared(ClipboardCleared),
     SaveFailed(SaveFailed),
     Launched(Launched),
+    FilesOffered(FilesOffered),
 }
 
 /// Where events go: the webview in the app, a recorder in tests.
@@ -83,4 +96,7 @@ pub trait Notifier: Send + Sync {
     /// Brings keefast's window to the front, as when a browser asks something: the user is in
     /// the browser at the time.
     fn bring_to_front(&self);
+
+    /// Exits keefast, once quitting has nothing left to wait for (`AppCore::request_quit`).
+    fn quit(&self);
 }

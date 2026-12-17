@@ -738,7 +738,9 @@ impl Clipboard for NoClipboard {
         None
     }
 
-    fn write_text(&mut self, _text: &str) {}
+    fn write_text(&mut self, _text: &str, _sensitive: bool) {}
+
+    fn clear(&mut self) {}
 }
 
 /// The Vault file as the operator named it: a path, or `dropbox:` and a Dropbox path.

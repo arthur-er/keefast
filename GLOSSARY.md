@@ -14,6 +14,14 @@ _Avoid_: Database, file, store
 A Vault that is still open but whose decrypted contents have been dropped, until it is unlocked again with its key. Neither the app nor the browser can see into it.
 _Avoid_: Closed Vault, sleeping Vault
 
+**Close Vault**:
+Forgetting an open Vault: locked or unlocked, it leaves the sidebar and its Vault file goes back to the recent list. A Vault with unsaved changes asks first, as locking does.
+_Avoid_: Remove Vault, unmount
+
+**Remembered Key file**:
+The path of the Key file that last unlocked a Vault file, kept in the app config and offered the next time it is unlocked. Never its contents.
+_Avoid_: Saved key, cached Key file
+
 **Vault file**:
 The encrypted KDBX file that a Vault is read from and saved to, wherever it is stored.
 _Avoid_: Database file, kdbx
@@ -34,17 +42,33 @@ _Avoid_: Item, record, login
 A file kept with an Entry, such as recovery codes or a key file. Its contents live once in the Vault file's binary pool, shared by every Entry and history version that has it.
 _Avoid_: Binary, file (for the stored copy)
 
+**Staged attachment**:
+A file added to a new Entry before it is saved. keefast holds it on this machine until the Entry is saved, then attaches it, or drops it if the Entry is discarded.
+_Avoid_: Pending upload, draft file
+
 **Group**:
 A folder-like container in a Vault that holds Entries and other Groups.
 _Avoid_: Folder, category
 
 **Recycle Bin**:
-The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good.
+The Group that deleted Entries and Groups move to, when the Vault has it enabled, so a delete can be undone. Deleting from the Recycle Bin deletes for good, and emptying it deletes everything in it for good.
 _Avoid_: Trash, deleted items
+
+**Restore**:
+Moving an Entry out of the Recycle Bin, back to the Group it was deleted from, or to the Vault's top Group when that Group is gone. Undo after a delete restores.
+_Avoid_: Undelete, recover
 
 **Smart list**:
 A list in the sidebar of a Vault's Entries outside the Recycle Bin, picked by what they have rather than where they are: With TOTP, Recently modified (changed in the last 30 days, newest first) and Expired.
 _Avoid_: Filter, saved search, view
+
+**Search operator**:
+A word in the Entry list's search that says where to look or what to keep rather than what to find: `tag:`, `url:`, `user:` and `group:` look in one place, `has:totp` and `has:attachment` keep the Entries with one, `is:expired` the expired ones, a leading `-` drops the Entries matching the word, and quotes keep words together. Never matches a protected value.
+_Avoid_: Filter, query syntax
+
+**Large Type**:
+A password shown across the window, every character in its own numbered cell and coloured by kind, to read across a room or type onto another device. Shows only when asked for, and closes on Escape, when the window loses focus or when the Vault locks.
+_Avoid_: Big password, zoom
 
 **Tag colour**:
 The colour a tag is drawn in. The user can choose one per Vault, kept in the Vault file's custom data; a tag without one gets a colour picked from its name.
@@ -66,6 +90,10 @@ _Avoid_: Offline copy, mirror
 Where a Dropbox Vault stands with its Vault file in Dropbox: synced, syncing, offline or error.
 _Avoid_: Connection state
 
+**Save trouble**:
+Why a Vault's last save or sync didn't go through, in keefast's own words for the kind of failure, such as "Dropbox no longer lets keefast in". It never carries a provider's message. It clears once a save or sync goes through.
+_Avoid_: Sync error message, error detail
+
 ### Browser integration
 
 **Companion extension**:
@@ -75,6 +103,10 @@ _Avoid_: Plugin, add-on
 **Pairing**:
 The trust relationship between one browser profile's Companion extension and one Vault, created by the user and stored in that Vault.
 _Avoid_: Association, connection, link
+
+**Hidden from browsers**:
+A mark on an Entry, or on a Group for everything in it, that keeps it from ever being offered to a site or picked in the browser's Command palette: KeePassXC's `BrowserHideEntry`.
+_Avoid_: Excluded, browser-disabled
 
 **Access decision**:
 The user's allow or deny answer to a site asking for a specific Entry, remembered on that Entry. It always overrides the Vault's Default access policy.
@@ -89,17 +121,21 @@ The Group in each Vault where sign-ins captured by the Companion extension are s
 _Avoid_: Inbox, new logins folder
 
 **Field icon**:
-keefast's icon in a page's sign-in, 2FA, new password and payment fields, shown by the Companion extension once the user turns it on. Clicking it fills the site's only Entry, or opens the Command palette; in a payment field, it always opens the Command palette.
+keefast's icon in a page's sign-in, 2FA, new password and payment fields, shown by the Companion extension once the user turns it on. Clicking it fills the site's only Entry or its Main Entry, or opens the Command palette; Shift+click, and any click in a payment field, always opens the Command palette.
 _Avoid_: Autofill button, inline menu
 
 **Command palette** (browser):
 The palette the Companion extension opens over a page to pick an Entry to fill, the site's or any found by searching the paired Vaults, to fill a generated password, or to pick an Entry with a Card to fill a payment form. Not the desktop app's command palette.
 _Avoid_: Inline menu, overlay
 
+**Main Entry**:
+The Entry the Companion extension fills for a site that has several, when its Field icon is clicked or the shortcut pressed, instead of opening the Command palette: the first one the user picks there, or the one they pin. Remembered by the extension on this machine only, as the Entry's UUID for the site's origin, and filled only while keefast still gives the site that Entry. Never a Card.
+_Avoid_: Default login, primary account, favourite
+
 ### The desktop app
 
 **Tray**:
-The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. Its menu shows keefast, locks all Vaults, or quits.
+The icon keefast keeps in the desktop's system tray (the notification area on Windows, a StatusNotifierItem on Linux) while Close to tray is on, so it runs with its window closed. It says how many Vaults are unlocked and locked and how many requests wait, never their names, and is greyed while none is unlocked. Its menu shows keefast, locks all Vaults, clears the clipboard while keefast still has something there to clear, or quits.
 _Avoid_: System tray icon, status icon, menu bar
 
 **Start on boot**:

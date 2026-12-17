@@ -9,6 +9,8 @@ const base: ShellState = {
   openVault: "unlock",
   search: "",
   sort: "title",
+  reversed: false,
+  grouped: true,
   merge: null,
   lastVault: null,
   renamingGroup: null,

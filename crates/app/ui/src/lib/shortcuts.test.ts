@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { comboFromEvent, comboLabel, DEFAULT_SHORTCUTS, holderOf, matchesCombo, parseCombo, setChangedShortcuts, SHORTCUTS } from "./shortcuts";
+import { comboFromEvent, comboLabel, DEFAULT_SHORTCUTS, holderOf, matchesCombo, parseCombo, setChangedShortcuts, SHORTCUTS, shownCombo } from "./shortcuts";
 
 const key = (key: string, mods: Partial<Record<"ctrlKey" | "shiftKey" | "altKey" | "metaKey", boolean>> = {}) => ({
   key,
@@ -31,6 +31,7 @@ describe("shortcuts", () => {
   it("labels combos for key caps", () => {
     expect(comboLabel("Ctrl Shift P")).toEqual(["Ctrl", "Shift", "P"]);
     expect(comboLabel("Escape")).toEqual(["Esc"]);
+    expect(comboLabel("Shift F7")).toEqual(["Shift", "F7"]);
   });
 });
 
@@ -63,5 +64,19 @@ describe("shortcuts the user changes", () => {
     expect(holderOf("Ctrl Shift P", holders)?.title).toBe("Command palette");
     expect(holderOf("/", holders)?.title).toBe("Search");
     expect(holderOf("Ctrl P", holders)).toBeUndefined();
+  });
+});
+
+describe("shownCombo", () => {
+  afterEach(() => setChangedShortcuts({}));
+
+  it("reads a shortcut's name as the keys the user gave it, and anything else as written", () => {
+    expect(shownCombo("copyPassword")).toBe("Ctrl C");
+    setChangedShortcuts({ copyPassword: ["Alt P", "Ctrl C"] });
+    expect(shownCombo("copyPassword")).toBe("Alt P");
+    setChangedShortcuts({ copyPassword: [] });
+    expect(shownCombo("copyPassword")).toBeNull();
+    expect(shownCombo("Escape")).toBe("Escape");
+    expect(shownCombo("Ctrl Enter")).toBe("Ctrl Enter");
   });
 });

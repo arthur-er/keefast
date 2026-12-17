@@ -560,7 +560,9 @@ impl Clipboard for NoClipboard {
         None
     }
 
-    fn write_text(&mut self, _text: &str) {}
+    fn write_text(&mut self, _text: &str, _sensitive: bool) {}
+
+    fn clear(&mut self) {}
 }
 
 #[test]
