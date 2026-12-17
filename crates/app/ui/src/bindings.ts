@@ -765,12 +765,17 @@ export type AgentActivityAction = "list" | "use" | "http_request" | "create" | "
 "create_login" | 
 /**  A Gateway pairing changing a login's username or password in its own subgroup. */
 "update_login" | 
-/**  A tool on another machine asking for an Agent pairing (`keefast-agent connect`). */
+/**
+ *  An Approver's answer to a tool's pairing request (`keefast-agent connect`), or, with no
+ *  tool and no Approver, how many were refused at once or left unanswered since the last
+ *  such record.
+ */
 "pairing_request" | 
-/**  A pairing request approved, denied, or expired. */
+/**
+ *  The Agent pairing made for an approved request, once its requester confirmed it holds
+ *  the token.
+ */
 "pair" | 
-/**  A pairing made for a request revoked: its requester couldn't use it. */
-"revoke" | 
 /**  One a later host logs and this keefast doesn't know. */
 "other";
 
@@ -1104,7 +1109,10 @@ export type ConnectedRemoteAiTool = {
 	backups: string[],
 	/**  The file its shell gets the token from, if it does. */
 	shellFile: string | null,
-	/**  What the user should know. */
+	/**
+	 *  What the user should know: the pairing it replaced, why its shell doesn't get the token,
+	 *  what the tool itself must do.
+	 */
 	notes: string[],
 };
 
@@ -1930,6 +1938,12 @@ export type PendingAgentPairingRequest = {
 	expires: number,
 	/**  How many pairing requests wait besides this one. */
 	more: number,
+	/**
+	 *  Whether this desktop asked for it, connecting a tool on this computer. Any other came
+	 *  from another machine, or from someone else: its code is to be compared with the one
+	 *  `keefast-agent connect` showed.
+	 */
+	startedHere: boolean,
 };
 
 /**

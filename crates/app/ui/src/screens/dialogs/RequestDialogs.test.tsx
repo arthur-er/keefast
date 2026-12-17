@@ -23,6 +23,11 @@ vi.mock("@/api", () => ({
   },
   errorMessage: String,
 }));
+const toasts: unknown[] = [];
+vi.mock("@/kit", async (original) => ({
+  ...(await original<typeof import("@/kit")>()),
+  toast: (message: unknown) => toasts.push(message),
+}));
 vi.mock("@/shell/state", () => ({
   useShell: () => ({ state: { overlay: null }, actions: { closeOverlay: () => {} } }),
 }));
@@ -126,6 +131,7 @@ const pairingRequest = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingA
       agentGroup: "agents",
       expires: NOW / 1000 + 60,
       more: 0,
+      startedHere: false,
       ...changes,
     },
   });
@@ -507,15 +513,62 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
 });
 
 describe("a tool on another machine asking an Agent host for a pairing", () => {
-  it("shows the code to compare, and the tool, name and address as what the request claims", () => {
+  it("shows a request it didn't start as not started here, its code first, to compare with what connect showed", () => {
     show(pairingRequest());
 
     expect(screen.getByRole("alertdialog", { name: "Pair “Cursor” as an Agent?" })).toBeTruthy();
-    expect(screen.getByText("ABCD-EFGH")).toBeTruthy();
-    expect(screen.getByText(/Approve only if the machine you are connecting shows this code/)).toBeTruthy();
+    expect(screen.getByLabelText("Code").textContent).toBe("ABCD-EFGH");
+    expect(screen.getByText(/Not started from this keefast/)).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toMatch(/didn't ask for it\. Approve only if keefast-agent connect showed you this very code/);
     expect(screen.getByText(/Says it is Cursor, from 192\.0\.2\.7/)).toBeTruthy();
-    expect(screen.getByText(/Build server/)).toBeTruthy();
-    expect(screen.getByText(/Expires in 1 min/)).toBeTruthy();
+    expect(screen.getByText(/anyone who can reach Build server can ask/)).toBeTruthy();
+    expect(screen.queryByText(/more requests? waits?/)).toBeNull();
+  });
+
+  it("says how many more wait, so the right one is approved", () => {
+    show(pairingRequest({ more: 2 }));
+
+    expect(screen.getByRole("note").textContent).toMatch(/2 more requests wait: make sure this is the one you started/);
+  });
+
+  it("marks a request this keefast started, from Connect, as its own", () => {
+    show(pairingRequest({ startedHere: true }));
+
+    expect(screen.getByText(/Started from this keefast/)).toBeTruthy();
+    expect(screen.getByText(/its Connect dialog shows the same code/)).toBeTruthy();
+    expect(screen.queryByText(/didn't ask for it/)).toBeNull();
+  });
+
+  it("counts down to when it expires", () => {
+    show(pairingRequest());
+    expect(screen.getByText(/Expires in 1:00/)).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(5_000));
+
+    expect(screen.getByText(/Expires in 0:55/)).toBeTruthy();
+  });
+
+  it("is never approved with Enter: only a click approves", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    const name = screen.getByLabelText("Agent pairing name");
+
+    fireEvent.keyDown(name, { key: "Enter" });
+    fireEvent.submit(name);
+
+    expect(api.answerAgentPairingRequest).not.toHaveBeenCalled();
+    expect(button(/^Approve/).textContent).not.toContain("↵");
+  });
+
+  it("says once approved that the pairing appears when the tool has collected it", async () => {
+    toasts.length = 0;
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    const said = render(<>{toasts[0] as React.ReactNode}</>).container.textContent;
+    expect(said).toBe("Approved Cursor: the pairing Cursor appears on Build server once the tool has collected it");
   });
 
   it("approves once armed with its own subgroup alone and Unattended off by default", () => {

@@ -22,7 +22,7 @@ vi.mock("@/api", () => ({
   onEvent: vi.fn(),
 }));
 
-const { AiToolRows, ConnectDialog, connectionText, reachesText, replacingText, unattendedText } = await import("./ConnectAiTool");
+const { AiToolRows, ConnectDialog, connectionText, reachesText, remoteReplacingText, replacingText, unattendedText } = await import("./ConnectAiTool");
 const { api } = await import("@/api");
 
 const settings: AgentSettingsView = {
@@ -273,6 +273,50 @@ describe("connecting a tool to an Agent host", () => {
     expect(screen.queryByText("Cursor is connected")).toBeNull();
   });
 
+  it("counts down to when the request expires while it waits", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
+    vi.mocked(api.finishAiToolPairing).mockReturnValue(new Promise(() => {}));
+    withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
+    fireEvent.click(await connectButton());
+    expect(await screen.findByText(/the request expires in 1:00/)).toBeTruthy();
+
+    // Five seconds later, by the clock: the countdown follows it.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 5_000);
+      expect(await screen.findByText(/the request expires in 0:55/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says what connecting does to the keefast server the config holds, with a host chosen too", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    withQueries(
+      <ConnectDialog vault={1} tool="cursor" toolName="Cursor" connection={{ kind: "here", pairing: "p1", pairingName: "Cursor" }} onClose={() => {}} />,
+    );
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
+
+    expect(await screen.findByText("It is connected to Work as “Cursor”: keefast revokes that pairing once Build server makes the new one.")).toBeTruthy();
+  });
+
+  it("keeps working when the tool changes to one that can reach a host", async () => {
+    vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
+    const view = withQueries(<ConnectDialog vault={1} tool="claudeDesktop" toolName="Claude Desktop" onClose={() => {}} />);
+    await connectButton();
+
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("radio", { name: "Build server" })).toBeTruthy();
+  });
+
   it("gives up on the request when closed while it waits", async () => {
     vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
     vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
@@ -357,5 +401,19 @@ describe("what Connect says of the keefast server a config holds", () => {
     );
     expect(replacingText({ kind: "elsewhere", hasToken: true, heldBy: null }, 1, "Work", 1)).toMatch(/whose token is no unlocked Vault's: keefast replaces it/);
     expect(replacingText({ kind: "elsewhere", hasToken: false, heldBy: null }, 1, "Work", 1)).toMatch(/no token, as one written by hand: keefast replaces it/);
+  });
+
+  it("says the same with an Agent host chosen, and that a pairing of the host itself stays", () => {
+    expect(remoteReplacingText({ kind: "none" }, 1, "Work", "Build server")).toBeNull();
+    expect(remoteReplacingText({ kind: "here", pairing: "p1", pairingName: "Codex" }, 1, "Work", "Build server")).toBe(
+      "It is connected to Work as “Codex”: keefast revokes that pairing once Build server makes the new one.",
+    );
+    expect(remoteReplacingText({ kind: "elsewhere", hasToken: true, heldBy: { ...held, gateway: true, pairingName: "agentes" } }, 1, "Work", "Build server")).toMatch(
+      /Gateway pairing “agentes” of Home: keefast replaces it in the config, and leaves the Gateway paired/,
+    );
+    expect(remoteReplacingText({ kind: "elsewhere", hasToken: true, heldBy: null }, 1, "Work", "Build server")).toMatch(
+      /If it is a pairing of Build server, that pairing stays, its token only in the config's backup/,
+    );
+    expect(remoteReplacingText({ kind: "elsewhere", hasToken: false, heldBy: null }, 1, "Work", "Build server")).toMatch(/no token/);
   });
 });

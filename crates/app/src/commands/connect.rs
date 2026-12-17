@@ -574,7 +574,7 @@ pub(super) fn shell_outcome(shell: &Shell, notes: &mut Vec<String>) -> Option<St
 /// Revokes the Agent pairing, in any unlocked Vault, whose token the `keefast` server Connect
 /// replaced held, unless it is the new one. A Gateway pairing's is left: the user connected a
 /// tool, not a Gateway. Says what it did.
-fn revoke_replaced(core: &AppCore, replaced: &Replaced, new: &str) -> Option<String> {
+pub(super) fn revoke_replaced(core: &AppCore, replaced: &Replaced, new: &str) -> Option<String> {
     let old = match replaced {
         Replaced::Nothing => return None,
         Replaced::WithoutToken => {

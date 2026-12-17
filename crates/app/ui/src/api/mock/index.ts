@@ -974,7 +974,7 @@ export function createMockBackend(): Backend & {
       },
       pendingAgentPrompt: state.agentPrompts[0] ? { ...state.agentPrompts[0], more: state.agentPrompts.length - 1 } : null,
       pendingAgentConsent: state.agentConsents[0] ? { ...state.agentConsents[0], more: state.agentConsents.length - 1 } : null,
-      pendingAgentPairingRequest: state.agentPairingRequests[0] ? { ...state.agentPairingRequests[0], more: state.agentPairingRequests.length - 1 } : null,
+      pendingAgentPairingRequest: frontPairingRequest(),
       clipboardClearsIn: state.clipboardClearsAt === null ? null : Math.max(0, state.clipboardClearsAt - Date.now() / 1000),
       dropboxAvailable: true,
       configError: state.configError,
@@ -2472,6 +2472,7 @@ export function createMockBackend(): Backend & {
         groups: v ? scopeGroups(v) : [],
         agentGroup: v?.agentGroup ?? null,
         expires: Date.now() / 1000 + 60,
+        startedHere: true,
       };
       state.requested.set(id, { tool, hostName: known.name, settle: () => {} });
       // This desktop is one of the host's Approvers: the request comes to it too.
@@ -2713,8 +2714,9 @@ export function createMockBackend(): Backend & {
       { ...gateway, time: at(6), action: "create_login", entryTitle: "Hacker News", outcome: "allowed", claimedFor: { agent: "researcher", person: "arthur", run: null } },
       { ...gateway, time: at(7), action: "resolve", entryUuid: null, entryTitle: null, outcome: "denied", reason: "not found" },
       { ...base, time: at(9), action: "create", entryTitle: "Fly.io deploy", outcome: "allowed" },
+      { ...base, pairing: "", entryUuid: null, entryTitle: null, time: at(8), action: "pairing_request", outcome: "denied", reason: "3 pairing requests refused or left unanswered" },
       { ...request, time: at(10), action: "pair", outcome: "allowed", approver: "laptop" },
-      { ...request, time: at(11), action: "pairing_request", outcome: "allowed" },
+      { ...request, time: at(11), action: "pairing_request", outcome: "allowed", reason: "approved by an Approver", approver: "laptop" },
       { ...base, time: at(14), action: "http_request", entryTitle: "deploy token", method: "GET", httpHost: "api.github.com", outcome: "allowed", reason: "allowed once at a prompt", decidedBy: "prompt" },
       { ...base, time: at(15), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", reason: "allowed and remembered at a prompt", decidedBy: "prompt" },
       { ...base, time: at(20), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", decidedBy: "agentAccessDecision" },
@@ -2785,6 +2787,12 @@ export function createMockBackend(): Backend & {
     }, 600_000);
   }
 
+  /** The pairing request to show: the oldest this desktop made, else the oldest. */
+  function frontPairingRequest(): PendingAgentPairingRequest | null {
+    const front = state.agentPairingRequests.find((r) => r.startedHere) ?? state.agentPairingRequests[0];
+    return front ? { ...front, more: state.agentPairingRequests.length - 1 } : null;
+  }
+
   /** Cursor on another machine asking the build server for an Agent pairing, forgotten after a
    * minute, as the host's Approver timeout. */
   function agentPairingRequest() {
@@ -2795,7 +2803,7 @@ export function createMockBackend(): Backend & {
       id: `r${state.nextId++}`,
       host: "h-build",
       hostName: "Build server",
-      code: "KQ7M-X2PD",
+      code: "W4TN-8HRC",
       tool: "cursor",
       toolName: "Cursor",
       name: "Cursor",
@@ -2803,6 +2811,7 @@ export function createMockBackend(): Backend & {
       groups: v ? scopeGroups(v) : [],
       agentGroup: v?.agentGroup ?? null,
       expires: Date.now() / 1000 + 60,
+      startedHere: false,
     };
     state.agentPairingRequests.push(request);
     setTimeout(() => {

@@ -55,11 +55,13 @@ export function describeActivity(record: AgentActivityRecord): string {
     case "update_login":
       return `Change the login ${entry}`;
     case "pairing_request":
-      return `Ask to pair ${requester(record)}`;
+      // With no tool, a count of requests refused at once or left unanswered, which the reason
+      // gives.
+      return record.tool
+        ? `Ask to pair ${requester(record)}${record.approver ? `, answered on the Approver ${record.approver}` : ""}`
+        : "Pairing requests nobody approved";
     case "pair":
-      return `Pair ${requester(record)}${record.approver ? `, on the Approver ${record.approver}` : ""}`;
-    case "revoke":
-      return `Revoke the pairing made for ${requester(record)}`;
+      return `Pair ${requester(record)}, once it took its token${record.approver ? `, as the Approver ${record.approver} chose` : ""}`;
     case "other":
       return record.entryTitle ? `Something with ${entry}` : "Something keefast doesn't know";
   }

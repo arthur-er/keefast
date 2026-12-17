@@ -117,6 +117,12 @@ export function secondsLeft(expires: number, now: number): number {
   return Math.max(0, Math.ceil(expires - now));
 }
 
+/** `seconds` as a countdown shows it: `1:05`, `0:09`. */
+export function countdown(seconds: number): string {
+  const whole = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
 /** A command line as a shell would show it: arguments with spaces or quotes in single quotes. */
 export function commandLine(command: readonly string[]): string {
   return command

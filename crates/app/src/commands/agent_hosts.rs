@@ -175,10 +175,14 @@ pub struct PendingAgentPairingRequest {
     pub expires: u32,
     /// How many pairing requests wait besides this one.
     pub more: u32,
+    /// Whether this desktop asked for it, connecting a tool on this computer. Any other came
+    /// from another machine, or from someone else: its code is to be compared with the one
+    /// `keefast-agent connect` showed.
+    pub started_here: bool,
 }
 
 impl PendingAgentPairingRequest {
-    pub fn of(waiting: &WaitingPairingRequest, more: usize) -> Self {
+    pub fn of(waiting: &WaitingPairingRequest, more: usize, started_here: bool) -> Self {
         let request = &waiting.request;
         Self {
             id: waiting.id.clone(),
@@ -202,6 +206,7 @@ impl PendingAgentPairingRequest {
             agent_group: request.agent_group.clone().map(GroupId),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
+            started_here,
         }
     }
 }
@@ -334,12 +339,13 @@ pub enum AgentActivityAction {
     CreateLogin,
     /// A Gateway pairing changing a login's username or password in its own subgroup.
     UpdateLogin,
-    /// A tool on another machine asking for an Agent pairing (`keefast-agent connect`).
+    /// An Approver's answer to a tool's pairing request (`keefast-agent connect`), or, with no
+    /// tool and no Approver, how many were refused at once or left unanswered since the last
+    /// such record.
     PairingRequest,
-    /// A pairing request approved, denied, or expired.
+    /// The Agent pairing made for an approved request, once its requester confirmed it holds
+    /// the token.
     Pair,
-    /// A pairing made for a request revoked: its requester couldn't use it.
-    Revoke,
     /// One a later host logs and this keefast doesn't know.
     Other,
 }
@@ -359,7 +365,6 @@ impl From<keefast_agent::AuditAction> for AgentActivityAction {
             AuditAction::UpdateLogin => Self::UpdateLogin,
             AuditAction::PairingRequest => Self::PairingRequest,
             AuditAction::Pair => Self::Pair,
-            AuditAction::Revoke => Self::Revoke,
             AuditAction::Other => Self::Other,
         }
     }

@@ -5,6 +5,7 @@ import type { GroupNode, LoginOption, WorkspaceSnapshot } from "@/bindings";
 import {
   commandLine,
   contentsLine,
+  countdown,
   findGroup,
   formatCode,
   frontRequest,
@@ -93,7 +94,18 @@ const pairingRequest = {
   agentGroup: null,
   expires: 1_900_000_060,
   more: 0,
+  startedHere: false,
 };
+
+describe("countdown", () => {
+  it("shows minutes and seconds left, counting down to 0:00", () => {
+    expect(countdown(60)).toBe("1:00");
+    expect(countdown(59.2)).toBe("1:00");
+    expect(countdown(65)).toBe("1:05");
+    expect(countdown(9)).toBe("0:09");
+    expect(countdown(-3)).toBe("0:00");
+  });
+});
 
 describe("frontRequest", () => {
   it("asks about quitting with unsaved changes before anything else, a lock waiting included", () => {

@@ -660,9 +660,13 @@ pub async fn get_workspace(core: Core<'_>) -> ApiResult<WorkspaceSnapshot> {
     snapshot.pending_agent_consent = hosts
         .front_consent()
         .map(|front| PendingAgentConsent::of(front, hosts.consents_waiting() - 1));
-    snapshot.pending_agent_pairing_request = hosts
-        .front_pairing_request()
-        .map(|front| PendingAgentPairingRequest::of(front, hosts.pairing_requests_waiting() - 1));
+    snapshot.pending_agent_pairing_request = hosts.front_pairing_request().map(|front| {
+        PendingAgentPairingRequest::of(
+            front,
+            hosts.pairing_requests_waiting() - 1,
+            hosts.started_here(front),
+        )
+    });
     Ok(snapshot)
 }
 

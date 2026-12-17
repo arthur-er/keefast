@@ -32,6 +32,8 @@ import type {
   VaultId,
 } from "@/bindings";
 import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, Select, toast } from "@/kit";
+import { useSecondsLeft } from "@/lib/now";
+import { countdown } from "@/screens/dialogs/logic";
 
 import { ConfirmPop } from "./ConfirmPop";
 import { ScopePicker } from "./PairingScope";
@@ -119,6 +121,21 @@ export function replacingText(connection: AiToolConnection, vault: VaultId, vaul
   return `It is connected to ${held.vaultName} as “${held.pairingName}”: keefast revokes that pairing once the new one is written.`;
 }
 
+/** What connecting to the Agent host `hostName` does to the `keefast` server a tool's config
+ * holds, seen from Vault `vault`, `vaultName`; null when it holds none. Said before the user
+ * confirms, as for a Vault here. */
+export function remoteReplacingText(connection: AiToolConnection, vault: VaultId, vaultName: string, hostName: string): string | null {
+  if (connection.kind === "none" || connection.kind === "unreadable") return null;
+  if (connection.kind === "elsewhere" && !connection.hasToken)
+    return "Its config has a keefast server with no token, as one written by hand: keefast replaces it.";
+  const held = connection.kind === "here" ? { vault, vaultName, pairingName: connection.pairingName, gateway: false } : connection.heldBy;
+  if (held === null)
+    return `Its config has a keefast server whose token is no unlocked Vault's here: keefast replaces it. If it is a pairing of ${hostName}, that pairing stays, its token only in the config's backup: keefast names it once connected, to revoke on the host.`;
+  if (held.gateway)
+    return `Its config holds the token of the Gateway pairing “${held.pairingName}” of ${held.vaultName}: keefast replaces it in the config, and leaves the Gateway paired.`;
+  return `It is connected to ${held.vaultName} as “${held.pairingName}”: keefast revokes that pairing once ${hostName} makes the new one.`;
+}
+
 function AiToolRow({ vault, tool, onConnect }: { vault: VaultId; tool: AiToolView; onConnect: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const connection = tool.connection;
@@ -200,10 +217,12 @@ export function ConnectDialog({
   onClose: () => void;
 }) {
   const vaults = (useWorkspace().data?.vaults ?? []).filter((candidate) => candidate.state === "unlocked");
+  const knownHosts = useAgentHosts().data;
   // Claude Desktop starts its servers with no shell variables, so it can't reach a host elsewhere.
-  const hosts = tool === "other" || tool === "claudeDesktop" ? [] : (useAgentHosts().data ?? []);
+  const hosts = tool === "other" || tool === "claudeDesktop" ? [] : (knownHosts ?? []);
   const [host, setHost] = useState<string | null>(null);
-  const [requested, setRequested] = useState<RequestedAiToolPairing | null>(null);
+  const [requested, setRequested] = useState<(RequestedAiToolPairing & { deadline: number }) | null>(null);
+  const left = useSecondsLeft(requested?.deadline ?? null);
   const [remote, setRemote] = useState<ConnectedRemoteAiTool | null>(null);
   const [chosen, setChosen] = useState<VaultId>(vault);
   const settings = useAgentSettings(chosen).data;
@@ -215,7 +234,9 @@ export function ConnectDialog({
   const [connected, setConnected] = useState<ConnectedAiTool | null>(null);
   const other = tool === "other";
   const vaultName = vaults.find((candidate) => candidate.id === chosen)?.name ?? "the Vault";
-  const replacing = replacingText(connection, vault, vaults.find((candidate) => candidate.id === vault)?.name ?? "this Vault", chosen);
+  const hereName = vaults.find((candidate) => candidate.id === vault)?.name ?? "this Vault";
+  const hostName = hosts.find((known) => known.id === host)?.name ?? "the host";
+  const replacing = host === null ? replacingText(connection, vault, hereName, chosen) : remoteReplacingText(connection, vault, hereName, hostName);
   const wholeVault = settings !== undefined && scopePaths(settings, scope) === null;
   const ready = host !== null || (settings !== undefined && settings.agentGroup !== null && (!other || name.trim() !== ""));
 
@@ -225,7 +246,7 @@ export function ConnectDialog({
     try {
       if (host !== null) {
         const asked = await api.requestAiToolPairing(host, tool, "");
-        setRequested(asked);
+        setRequested({ ...asked, deadline: Date.now() + asked.secondsLeft * 1000 });
         try {
           setRemote(await api.finishAiToolPairing(asked.request));
         } finally {
@@ -266,7 +287,9 @@ export function ConnectDialog({
           <div className="mono text-2xl tracking-widest" aria-label="Code">
             {requested.code}
           </div>
-          <div className="hint">Waiting for an Approver: the request expires in {Math.ceil(requested.secondsLeft / 60)} min.</div>
+          <div className="hint">
+            {left === null ? "The request has expired unless an Approver just approved it." : `Waiting for an Approver: the request expires in ${countdown(left)}.`}
+          </div>
         </div>
       </Dialog>
     );
@@ -362,7 +385,7 @@ export function ConnectDialog({
         )}
         </>
         )}
-        {host === null && replacing !== null && (
+        {replacing !== null && (
           <div className="set-note warn rounded-md" role="note">
             <TriangleAlert />
             <span>{replacing}</span>

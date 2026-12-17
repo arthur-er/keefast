@@ -23,6 +23,7 @@ import {
   LogOut,
   Shield,
   Timer,
+  TriangleAlert,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
@@ -41,6 +42,7 @@ import { vaultIcon } from "@/shell/vaultStatus";
 import { DialogFrame, Kicker, Tile } from "./DialogFrame";
 import {
   commandLine,
+  countdown,
   formatCode,
   type FrontRequest,
   frontRequest,
@@ -792,7 +794,7 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
       await api.answerAgentPairingRequest(request.host, request.id, true, name.trim(), scope, unattended, unattended && shells);
       toast(
         <>
-          Paired <b>{request.toolName}</b> as <b>{name.trim() || request.name}</b> on {request.hostName}
+          Approved <b>{request.toolName}</b>: the pairing <b>{name.trim() || request.name}</b> appears on {request.hostName} once the tool has collected it
         </>,
         { icon: Plug },
       );
@@ -815,21 +817,19 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
       width={500}
       lead={
         <Kicker icon={<Bot />}>
-          {[request.hostName, "Agent pairing request", ...(request.more > 0 ? [`${request.more} more waiting`] : [])]}
+          {[
+            request.hostName,
+            request.startedHere ? "Started from this keefast" : "Not started from this keefast",
+            ...(request.more > 0 ? [`${request.more} more waiting`] : []),
+          ]}
         </Kicker>
       }
       title={`Pair “${request.toolName}” as an Agent?`}
       onEscape={deny}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
-          event.preventDefault();
-          void approve();
-        }
-      }}
       hint={
         <>
           <Timer />
-          Expires in {left >= 60 ? `${Math.ceil(left / 60)} min` : `${left} s`}
+          Expires in {countdown(left)}
         </>
       }
       actions={
@@ -837,30 +837,53 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
           <Button disabled={busy} onClick={deny} shortcut="Esc">
             Deny
           </Button>
-          <Button variant="primary" disabled={!armed || busy || !ready} onClick={() => void approve()} shortcut="↵">
+          {/* No Enter shortcut: approving a stranger's request takes a deliberate click. */}
+          <Button variant="primary" disabled={!armed || busy || !ready} onClick={() => void approve()}>
             Approve
           </Button>
         </>
       }
     >
-      <div className="dg-subject">
-        <span className="dg-gico">
-          <Plug />
-        </span>
-        <div className="min-w-0">
-          <div className="t mono">{request.code}</div>
-          <div className="u truncate">
-            Says it is {request.toolName}
-            {request.source !== null && <>, from {request.source}</>}
+      {request.startedHere ? (
+        <>
+          <div className="dg-subject">
+            <span className="dg-gico">
+              <Plug />
+            </span>
+            <div className="min-w-0">
+              <div className="t mono">{request.code}</div>
+              <div className="u truncate">
+                {request.toolName} on this computer, which you are connecting from Settings
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
-      <p className="dg-note m-0">
-        <Info />
-        <span>
-          Approve only if the machine you are connecting shows this code. The tool and the name are what the request says, unchecked.
-        </span>
-      </p>
+          <p className="dg-note m-0">
+            <Info />
+            <span>This keefast asked for it: its Connect dialog shows the same code.</span>
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="dg-shown-code" aria-label="Code">
+            {request.code}
+          </div>
+          <div className="dg-reveal" role="note">
+            <TriangleAlert />
+            <span>
+              This keefast didn't ask for it. Approve only if <code>keefast-agent connect</code> showed you this very code, on the machine you are connecting:
+              anyone who can reach {request.hostName} can ask.
+              {request.more > 0 && ` ${request.more} more ${request.more === 1 ? "request waits" : "requests wait"}: make sure this is the one you started.`}
+            </span>
+          </div>
+          <p className="dg-note m-0">
+            <Info />
+            <span>
+              Says it is {request.toolName}
+              {request.source !== null && <>, from {request.source}</>}. The tool, the name and the address are what the request says, unchecked.
+            </span>
+          </p>
+        </>
+      )}
       {!ready && (
         <div className="error-msg" role="alert">
           <CircleAlert className="ico-sm" />

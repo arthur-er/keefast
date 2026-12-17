@@ -2,27 +2,31 @@
 //! 0016 "Narrow by default"; ticket #225): the same pairing request `keefast-agent connect`
 //! makes, approved here in the app, like on any Approver.
 //!
-//! - **The host makes the pairing, not this desktop.** The desktop asks the host for one and
-//!   shows the code; the host offers the request to its Approvers, this desktop among them, which
-//!   answer the three Connect questions. Nothing is paired until one approves.
-//! - **The config is checked before asking, and written once approved.** If writing it fails,
-//!   the host is asked to revoke the pairing; when it can't be, the error says to revoke it by
-//!   hand.
+//! - **The host makes the pairing, not this desktop, and only once the config holds it.** The
+//!   desktop asks the host for one and shows the code; the host offers the request to its
+//!   Approvers, this desktop among them, which answer the three Connect questions. Approved, the
+//!   host hands the token over once; the desktop writes the config, then confirms, and only then
+//!   does the host make the pairing. A config that couldn't be written, a request given up on,
+//!   or a confirmation refused leaves nothing in the host's Vault.
+//! - **The config is checked before asking.** What it holds already is said before connecting,
+//!   as Connect to a Vault here says it; once connected, the Agent pairing of an unlocked Vault
+//!   here whose token it held is revoked, and a Gateway pairing's is left.
 //! - **Only this desktop holds the request's verifier,** in memory, until the request is
-//!   answered: the token is handed to it once. A request given up on (`cancel`) is denied if
-//!   this desktop can still answer it, and whatever is approved after is revoked, not written.
+//!   answered. A request given up on (`cancel`) is denied if this desktop can still answer it;
+//!   approved after, its token is neither written nor confirmed.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
-use keefast_agent::connect::{self, Home, Target};
+use keefast_agent::connect::{self, Home, Removal, Replaced, Target};
 use keefast_agent::pairing_request::PairingRequestAnswer;
-use keefast_agent::pairing_request_client::{Refusal, RequestError, request_pairing};
+use keefast_agent::pairing_request_client::{ConfirmError, Refusal, RequestError, request_pairing};
 use serde::Serialize;
 use specta::Type;
 
 use super::Core;
-use super::connect::{AiTool, connect_error, home, shell_outcome};
+use super::connect::{AiTool, connect_error, home, revoke_replaced, shell_outcome};
 use crate::agent_hosts::{self, Requested};
 use crate::core::AppCore;
 use crate::error::{ApiError, ApiResult, ErrorKind};
@@ -55,7 +59,8 @@ pub struct ConnectedRemoteAiTool {
     pub backups: Vec<String>,
     /// The file its shell gets the token from, if it does.
     pub shell_file: Option<String>,
-    /// What the user should know.
+    /// What the user should know: the pairing it replaced, why its shell doesn't get the token,
+    /// what the tool itself must do.
     pub notes: Vec<String>,
 }
 
@@ -67,7 +72,9 @@ fn request_error(error: RequestError) -> ApiError {
             message: text,
         } => {
             let kind = match refusal {
-                Refusal::NoApprover | Refusal::Locked | Refusal::Other => ErrorKind::Unavailable,
+                Refusal::NoApprover | Refusal::Locked | Refusal::NotTaken | Refusal::Other => {
+                    ErrorKind::Unavailable
+                }
                 Refusal::TooMany => ErrorKind::Conflict,
                 Refusal::Bad => ErrorKind::Invalid,
             };
@@ -131,32 +138,31 @@ pub fn request(
         code: request.code.clone(),
         seconds_left: request.seconds_left,
     };
-    core.agent_hosts().requested.push(Requested {
+    core.agent_hosts().keep_requested(Requested {
         tool,
         host: host.to_owned(),
         host_name,
         target,
         cancelled: Arc::new(AtomicBool::new(false)),
         request: Arc::new(request),
+        asked: Instant::now(),
     });
     Ok(begun)
 }
 
 /// Waits for the answer to the pairing request `id` and, once approved, writes the tool's config
-/// under `home` with the token. It blocks until the request is answered or expires.
-pub fn finish(core: &AppCore, home: &Home, id: &str) -> ApiResult<ConnectedRemoteAiTool> {
+/// under `home` with the token, then confirms it to the host, which makes the pairing. It blocks
+/// until the request is answered or expires.
+pub fn finish(core: &Arc<AppCore>, home: &Home, id: &str) -> ApiResult<ConnectedRemoteAiTool> {
+    let over = || {
+        ApiError::new(
+            ErrorKind::NotFound,
+            "That pairing request is over: connect again.",
+        )
+    };
     let (tool, host_name, target, cancelled, request) = {
         let hosts = core.agent_hosts();
-        let requested = hosts
-            .requested
-            .iter()
-            .find(|requested| requested.request.id == id)
-            .ok_or_else(|| {
-                ApiError::new(
-                    ErrorKind::NotFound,
-                    "That pairing request is over: connect again.",
-                )
-            })?;
+        let requested = hosts.requested(id).ok_or_else(over)?;
         (
             requested.tool,
             requested.host_name.clone(),
@@ -166,39 +172,80 @@ pub fn finish(core: &AppCore, home: &Home, id: &str) -> ApiResult<ConnectedRemot
         )
     };
     let waited = request.wait();
-    core.agent_hosts()
-        .requested
-        .retain(|requested| requested.request.id != id);
+    core.agent_hosts().forget_requested(id);
     let approved = waited.map_err(request_error)?;
     if cancelled.load(Ordering::SeqCst) {
-        let _ = request.undo();
         return Err(ApiError::new(
             ErrorKind::Cancelled,
-            "Connecting was stopped: the pairing approved meanwhile is revoked.",
+            "Connecting was stopped. Nothing was written, and the host made no pairing.",
         ));
     }
-    let connected = match connect::connect(home, tool, &target, &approved.token) {
-        Ok(connected) => connected,
-        Err(error) => {
-            let failed = connect_error(error);
-            let message = match request.undo() {
-                Ok(()) => format!(
-                    "{} The Agent pairing “{}” the host made is revoked.",
-                    failed.message, approved.pairing
-                ),
-                Err(why) => format!(
-                    "{} The Agent pairing “{}” couldn't be revoked on {host_name} ({why}): \
-                     revoke it there by hand.",
-                    failed.message, approved.pairing
+    let connected = connect::connect(home, tool, &target, &approved.token).map_err(|error| {
+        let failed = connect_error(error);
+        ApiError::new(
+            failed.kind,
+            format!(
+                "{} The host makes the pairing only once the config holds its token, so it made \
+                 none.",
+                failed.message
+            ),
+        )
+    })?;
+    let replaced_token = match &connected.replaced {
+        Replaced::Token(token) => Some(token.as_str()),
+        _ => None,
+    };
+    let done = match request.confirm(&approved, replaced_token) {
+        Ok(done) => done,
+        Err(ConfirmError::Refused(why)) => {
+            let removed =
+                connect::disconnect(home, tool, &|held| held == approved.token.as_str()).config;
+            let left = match removed {
+                Removal::Removed { .. } | Removal::NotThere { .. } => {
+                    "keefast took its keefast server back out of the config.".to_owned()
+                }
+                Removal::Elsewhere { .. } | Removal::Failed(_) => format!(
+                    "Its keefast server is still in {}, with a token that opens nothing: remove it, \
+                     or connect again.",
+                    connected.config.display()
                 ),
             };
-            return Err(ApiError::new(failed.kind, message));
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                format!(
+                    "{host_name} made no pairing: {}. {left}",
+                    why.trim_end_matches('.')
+                ),
+            ));
+        }
+        Err(ConfirmError::Unknown(why)) => {
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                format!(
+                    "keefast wrote the config, but couldn't tell {host_name}, so it doesn't know \
+                     whether the pairing was made. If it wasn't, the tool's token opens nothing: \
+                     connect again."
+                ),
+            )
+            .with_detail(why));
         }
     };
-    let mut notes = connected.notes.clone();
+    let mut notes = Vec::new();
+    match (&connected.replaced, &done.replaced) {
+        (Replaced::Token(_), Some(old)) => notes.push(format!(
+            "Its config held the token of the Agent pairing “{old}” on {host_name}, which is \
+             still there beside “{}”: revoke it on the host if nothing else uses it.",
+            done.pairing
+        )),
+        (replaced, _) => {
+            notes.extend(revoke_replaced(core, replaced, ""));
+            core.autosave();
+        }
+    }
     let shell_file = shell_outcome(&connected.shell, &mut notes);
+    notes.extend(connected.notes.iter().cloned());
     Ok(ConnectedRemoteAiTool {
-        pairing_name: approved.pairing,
+        pairing_name: done.pairing,
         host_name,
         config_path: connected.config.display().to_string(),
         link_target: (connected.written != connected.config)
@@ -214,15 +261,11 @@ pub fn finish(core: &AppCore, home: &Home, id: &str) -> ApiResult<ConnectedRemot
 }
 
 /// Gives up on the pairing request `id`: denies it if this desktop can still answer it, and
-/// revokes whatever is approved after instead of writing it.
+/// whatever is approved after is neither written nor confirmed, so the host makes no pairing.
 pub fn cancel(core: &AppCore, id: &str) {
     let host = {
         let hosts = core.agent_hosts();
-        let Some(requested) = hosts
-            .requested
-            .iter()
-            .find(|requested| requested.request.id == id)
-        else {
+        let Some(requested) = hosts.requested(id) else {
             return;
         };
         requested.cancelled.store(true, Ordering::SeqCst);
@@ -283,15 +326,17 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Mutex;
 
+    use keefast_agent::AgentSettingsExt;
     use keefast_agent::approver_client::ApproverClientEvent;
     use keefast_agent::connect::Tool;
     use keefast_agent::pairing_request::PairingRequestPrompt;
+    use keefast_workspace::{UnlockSecrets, VaultLocation};
 
     use super::*;
     use crate::core::tests::core;
 
-    /// A Headless host on this machine that answers pairing requests as `wait` says, and keeps
-    /// the paths asked of it.
+    /// A Headless host on this machine that answers a wait with `wait` and a confirmation with
+    /// `confirm`, and keeps the paths asked of it.
     struct FakeHost {
         url: String,
         asked: Arc<Mutex<Vec<String>>>,
@@ -299,6 +344,10 @@ mod tests {
 
     impl FakeHost {
         fn answering(wait: &'static str) -> Self {
+            Self::confirming(wait, ("200 OK", r#"{"pairing":"Cursor"}"#))
+        }
+
+        fn confirming(wait: &'static str, confirm: (&'static str, &'static str)) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let asked = Arc::new(Mutex::new(Vec::new()));
@@ -331,7 +380,7 @@ mod tests {
                             r#"{"id":"r1","code":"ABCD-EFGH","seconds_left":60}"#,
                         ),
                         "/connect/requests/r1/wait" => ("200 OK", wait),
-                        "/connect/requests/r1/undo" => ("204 No Content", ""),
+                        "/connect/requests/r1/confirm" => confirm,
                         _ => ("404 Not Found", ""),
                     };
                     log.lock().unwrap().push(path);
@@ -349,6 +398,12 @@ mod tests {
         fn asked(&self) -> Vec<String> {
             self.asked.lock().unwrap().clone()
         }
+
+        fn confirmed(&self) -> bool {
+            self.asked()
+                .iter()
+                .any(|path| path == "/connect/requests/r1/confirm")
+        }
     }
 
     const APPROVED: &str = r#"{"state":"approved","token":"kfa_test-token","pairing":"Cursor"}"#;
@@ -359,8 +414,15 @@ mod tests {
             .id
     }
 
+    fn keefast_token(home: &Home) -> Option<String> {
+        let text = std::fs::read_to_string(Tool::Cursor.config_path(home)).ok()?;
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let header = config["mcpServers"]["keefast"]["headers"]["Authorization"].as_str()?;
+        Some(header.trim_start_matches("Bearer ").to_owned())
+    }
+
     #[test]
-    fn connecting_a_tool_to_a_host_shows_the_code_and_writes_its_config_once_approved() {
+    fn connecting_a_tool_to_a_host_writes_its_config_once_approved_then_confirms_it() {
         let (core, _) = core();
         let host = FakeHost::answering(APPROVED);
         let id = added(&core, &host.url);
@@ -376,10 +438,18 @@ mod tests {
 
         let connected = finish(&core, &home, &begun.request).unwrap();
         assert_eq!(connected.pairing_name, "Cursor");
+        assert_eq!(keefast_token(&home).as_deref(), Some("kfa_test-token"));
         let config = std::fs::read_to_string(Tool::Cursor.config_path(&home)).unwrap();
-        assert!(config.contains("kfa_test-token") && config.contains(&host.url));
-        assert!(core.agent_hosts().requested.is_empty());
-        assert!(!host.asked().iter().any(|path| path.ends_with("/undo")));
+        assert!(config.contains(&host.url));
+        assert_eq!(core.agent_hosts().requested_count(), 0);
+        assert_eq!(
+            host.asked(),
+            [
+                "/connect/requests",
+                "/connect/requests/r1/wait",
+                "/connect/requests/r1/confirm"
+            ]
+        );
     }
 
     #[test]
@@ -396,10 +466,11 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Cancelled);
         assert!(error.message.contains("denied"), "{}", error.message);
         assert!(!Tool::Cursor.config_path(&home).exists());
+        assert!(!host.confirmed());
     }
 
     #[test]
-    fn a_request_given_up_on_revokes_what_is_approved_after_and_writes_nothing() {
+    fn a_request_given_up_on_neither_writes_nor_confirms_what_is_approved_after() {
         let (core, _) = core();
         let host = FakeHost::answering(APPROVED);
         let id = added(&core, &host.url);
@@ -411,17 +482,14 @@ mod tests {
         let error = finish(&core, &home, &begun.request).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(error.message.contains("no pairing"), "{}", error.message);
         assert!(!Tool::Cursor.config_path(&home).exists());
-        assert!(
-            host.asked()
-                .iter()
-                .any(|path| path == "/connect/requests/r1/undo")
-        );
+        assert!(!host.confirmed(), "unconfirmed, the host makes no pairing");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_config_that_cant_be_written_once_approved_revokes_the_pairing_on_the_host() {
+    fn a_config_that_cant_be_written_once_approved_is_never_confirmed() {
         use std::os::unix::fs::PermissionsExt;
 
         let (core, _) = core();
@@ -429,21 +497,212 @@ mod tests {
         let id = added(&core, &host.url);
         let home_dir = tempfile::tempdir().unwrap();
         let home = Home::at(home_dir.path());
-        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
         let dir = Tool::Cursor.config_path(&home).parent().unwrap().to_owned();
         std::fs::create_dir_all(&dir).unwrap();
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         let error = finish(&core, &home, &begun.request).unwrap_err();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(error.message.contains("is revoked"), "{}", error.message);
-        assert!(
-            host.asked()
-                .iter()
-                .any(|path| path == "/connect/requests/r1/undo")
-        );
+        assert!(error.message.contains("made none"), "{}", error.message);
+        assert!(!host.confirmed());
         assert!(!Tool::Cursor.config_path(&home).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_directory_that_cant_be_written_is_refused_before_asking() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let dir = Tool::Cursor.config_path(&home).parent().unwrap().to_owned();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let refused = request(&core, &home, &id, AiTool::Cursor, "");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(refused.is_err());
+        assert!(host.asked().is_empty());
+    }
+
+    #[test]
+    fn a_confirmation_the_host_refuses_takes_the_server_back_out_of_the_config() {
+        let (core, _) = core();
+        let host = FakeHost::confirming(
+            APPROVED,
+            (
+                "503 Service Unavailable",
+                r#"{"error":"locked","message":"the Vault is locked, and Agent pairings are kept in it: unlock it first"}"#,
+            ),
+        );
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let error = finish(&core, &home, &begun.request).unwrap_err();
+
+        assert!(
+            error.message.contains("made no pairing"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("locked"), "{}", error.message);
+        assert!(error.message.contains("back out"), "{}", error.message);
+        assert_eq!(keefast_token(&home), None);
+    }
+
+    #[test]
+    fn connecting_over_a_pairing_of_the_same_host_says_it_is_still_there() {
+        let (core, _) = core();
+        let host = FakeHost::confirming(
+            APPROVED,
+            ("200 OK", r#"{"pairing":"Cursor 2","replaced":"Cursor"}"#),
+        );
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let target = Target::HeadlessHost {
+            url: host.url.clone(),
+            ca: None,
+        };
+        connect::connect(&home, Tool::Cursor, &target, "kfa_the-old-token").unwrap();
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let connected = finish(&core, &home, &begun.request).unwrap();
+
+        assert_eq!(connected.pairing_name, "Cursor 2");
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("“Cursor” on build server")
+                    && note.contains("still there")),
+            "{:?}",
+            connected.notes
+        );
+    }
+
+    #[test]
+    fn connecting_over_an_agent_pairing_of_an_unlocked_vault_here_revokes_it() {
+        let (core, _) = core();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let old = core.update(|workspace| {
+            let vault = workspace
+                .open_vault(
+                    &VaultLocation::Local(path.clone()),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap();
+            let root = workspace.vault(vault).unwrap().vault().root().id();
+            let agents = workspace.create_group(vault, root, "Agents").unwrap();
+            workspace.set_agent_group(vault, agents).unwrap();
+            workspace
+                .create_agent_pairing(vault, "Cursor", Vec::new(), false)
+                .unwrap()
+                .token
+        });
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let here = Target::HeadlessHost {
+            url: "http://127.0.0.1:7807".to_owned(),
+            ca: None,
+        };
+        connect::connect(&home, Tool::Cursor, &here, &old).unwrap();
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let connected = finish(&core, &home, &begun.request).unwrap();
+
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("“Cursor”") && note.contains("revoked")),
+            "{:?}",
+            connected.notes
+        );
+        let left = core.read(|workspace| {
+            workspace
+                .readable_vaults()
+                .filter_map(|open| {
+                    keefast_agent::AgentSettings::of(open.vault())
+                        .pairing_with_token(&old)
+                        .map(|pairing| pairing.name().to_owned())
+                })
+                .count()
+        });
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn requests_made_here_are_marked_shown_first_and_few_are_kept() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let offered = |request: &str, code: &str| ApproverClientEvent::PairingRequest {
+            id: request.to_owned(),
+            seconds_left: 60,
+            request: PairingRequestPrompt {
+                code: code.to_owned(),
+                tool: "cursor".to_owned(),
+                tool_name: "Cursor".to_owned(),
+                name: "Cursor".to_owned(),
+                source: Some("192.0.2.7".to_owned()),
+                groups: Vec::new(),
+                agent_group: None,
+            },
+        };
+
+        // A stranger's request arrives first, then the one this desktop made.
+        agent_hosts::heard(&core, &id, offered("stranger", "WXYZ-WXYZ"));
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        agent_hosts::heard(&core, &id, offered(&begun.request, "ABCD-EFGH"));
+        {
+            let hosts = core.agent_hosts();
+            let front = hosts.front_pairing_request().unwrap();
+            assert_eq!(front.request.code, "ABCD-EFGH");
+            assert!(hosts.started_here(front));
+        }
+        agent_hosts::heard(
+            &core,
+            &id,
+            ApproverClientEvent::Dismissed {
+                id: begun.request.clone(),
+            },
+        );
+        {
+            let hosts = core.agent_hosts();
+            let front = hosts.front_pairing_request().unwrap();
+            assert_eq!(front.request.code, "WXYZ-WXYZ");
+            assert!(!hosts.started_here(front));
+        }
+
+        for _ in 0..agent_hosts::MAX_REQUESTED + 3 {
+            request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        }
+        assert_eq!(
+            core.agent_hosts().requested_count(),
+            agent_hosts::MAX_REQUESTED
+        );
     }
 
     #[test]
