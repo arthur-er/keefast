@@ -434,6 +434,7 @@ export type MockScene =
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
+  | "agentDecisions-old"
   | "updates-asked"
   | "update-available"
   | "update-manual"
@@ -2092,7 +2093,9 @@ export function createMockBackend(): Backend & {
         .filter((d) => d.entry === e.id)
         .flatMap((d) => {
           const pairing = v.agentPairings?.find((p) => p.id === d.pairing);
-          return pairing ? [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow }] : [];
+          if (!pairing) return [];
+          const neverRemembered = d.kind === "program" && isShellOrInterpreter(d.name);
+          return [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow, neverRemembered }];
         })
         .sort(
           (a, b) =>
@@ -2526,6 +2529,19 @@ export function createMockBackend(): Backend & {
       case "agentConsent-again":
         agentConsent("executor");
         break;
+      case "agentDecisions-old": {
+        // Decisions remembered for Cloudflare by a keefast that didn't yet know `cargo` and `just`
+        // as programs that run any program: the allow no longer applies, the deny still holds.
+        const work = vault(1);
+        work.agentPairings?.find((p) => p.id === "ap-claude")?.reads.push("infra");
+        work.agentDecisions = [
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "cargo", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "just", allow: false },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "wrangler", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "host", name: "api.cloudflare.com", allow: true },
+        ];
+        break;
+      }
       case "agentPrompt-http":
         agentPrompt(
           ["POST", "https://api.github.com/repos/acme/web/issues/212/comments"],
