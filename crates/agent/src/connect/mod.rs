@@ -672,7 +672,12 @@ pub fn connect(
     }
     if let Some(shell_place) = tool.shell_place(home) {
         match give_shell(home, tool, &shell_place, &variables) {
-            Ok(backup) => backups.extend(backup),
+            Ok(backup) => {
+                backups.extend(backup);
+                shell = Shell::Given {
+                    file: shell_place.path,
+                };
+            }
             Err(error) => {
                 shell = Shell::NotGiven {
                     reason: error.to_string(),

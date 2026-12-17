@@ -513,10 +513,11 @@ fn claude_codes_shell_gets_the_token_in_its_settings_env_and_a_headless_hosts_ur
     )
     .unwrap();
 
-    assert!(
-        matches!(&connected.shell, Shell::Given { .. }),
-        "{:?}",
-        connected.shell
+    assert_eq!(
+        connected.shell,
+        Shell::Given {
+            file: settings.clone()
+        }
     );
     let env = read(Tool::ClaudeCode, &settings)["env"].clone();
     assert_eq!(
