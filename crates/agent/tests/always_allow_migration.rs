@@ -188,15 +188,16 @@ impl Saved {
     /// Asserts that `workspace`'s copy of the Vault is migrated, as [`Self::new`] left it.
     fn assert_migrated(&self, workspace: &Workspace, vault: VaultId) {
         let (claude, claude_own) = &self.claude;
-        let (everything, everything_own) = &self.everything;
+        let (everything, _) = &self.everything;
         let (legacy, legacy_own) = &self.legacy;
         assert_eq!(
             approvals(workspace, vault, claude),
             migrated_on(&[*claude_own, self.dev])
         );
+        // One on the root Group, none on its own subgroup inside it, which would narrow it.
         assert_eq!(
             approvals(workspace, vault, everything),
-            migrated_on(&[*everything_own, self.root])
+            migrated_on(&[self.root])
         );
         assert_eq!(
             approvals(workspace, vault, legacy),
@@ -287,7 +288,7 @@ fn a_merge_that_brings_always_allow_back_is_migrated_again_leaving_what_the_user
     desktop.save_vault(vault).unwrap();
     let (mut older, older_vault) = saved.open();
     let (claude, claude_own) = saved.claude.clone();
-    let (everything, everything_own) = saved.everything.clone();
+    let (everything, _) = saved.everything.clone();
 
     // The user removes one approval, gives another an end date and ticks a third's shells box.
     saved.clock.advance(MINUTE);
@@ -334,17 +335,90 @@ fn a_merge_that_brings_always_allow_back_is_migrated_again_leaving_what_the_user
     );
     assert_eq!(
         approvals(&reopened, vault, &everything),
-        BTreeMap::from([
-            (
-                everything_own.to_hex(),
-                StandingApprovalItem::Approval(unattended(everything_own))
-            ),
-            (
-                saved.root.to_hex(),
-                StandingApprovalItem::Approval(with_shells)
-            ),
-        ])
+        BTreeMap::from([(
+            saved.root.to_hex(),
+            StandingApprovalItem::Approval(with_shells)
+        )])
     );
+}
+
+#[test]
+fn a_whole_vault_pairing_whose_approval_was_removed_gets_none_on_its_own_subgroup_when_migrated_again()
+ {
+    let saved = Saved::new();
+    let (mut desktop, vault) = saved.open();
+    desktop.migrate_always_allow(vault).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut older, older_vault) = saved.open();
+    let (everything, _) = saved.everything.clone();
+
+    saved.clock.advance(MINUTE);
+    desktop
+        .remove_standing_approval(vault, &everything, saved.root)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    saved.clock.advance(MINUTE);
+    set_always_allow(&mut older, older_vault);
+    older.save_vault(older_vault).unwrap();
+    desktop.save_vault(vault).unwrap();
+    desktop.migrate_always_allow(vault).unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (reopened, vault) = saved.open();
+    assert!(approvals(&reopened, vault, &everything).is_empty());
+    assert_eq!(stored_policy(&reopened, vault).as_deref(), Some("ask"));
+}
+
+/// The user changes the migrated Vault; then a copy read before the migration, as a Dropbox
+/// Vault opened offline from its cache, or a Vault file a sync tool hasn't delivered yet, is
+/// migrated on another machine, and the two are Merged: the stale copy saving first when
+/// `stale_saves_first`, else the user's.
+fn migrate_a_stale_copy_after_the_user_changed_the_vault(stale_saves_first: bool) {
+    let saved = Saved::new();
+    let (mut stale, stale_vault) = saved.open();
+    let (claude, claude_own) = saved.claude.clone();
+    saved.clock.advance(MINUTE);
+    let (mut desktop, vault) = saved.open();
+    desktop.migrate_always_allow(vault).unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    saved.clock.advance(MINUTE);
+    desktop
+        .remove_standing_approval(vault, &claude, saved.dev)
+        .unwrap();
+    desktop
+        .set_default_agent_policy(vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    if !stale_saves_first {
+        desktop.save_vault(vault).unwrap();
+    }
+    saved.clock.advance(MINUTE);
+    assert!(stale.migrate_always_allow(stale_vault).unwrap());
+    stale.save_vault(stale_vault).unwrap();
+    desktop.save_vault(vault).unwrap();
+    if stale_saves_first {
+        stale.save_vault(stale_vault).unwrap();
+    }
+
+    for (workspace, vault) in [saved.open(), (desktop, vault), (stale, stale_vault)] {
+        assert_eq!(
+            approvals(&workspace, vault, &claude),
+            migrated_on(&[claude_own]),
+            "the approval the user removed came back"
+        );
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert_eq!(settings.default_agent_policy(), DefaultAgentPolicy::Deny);
+    }
+}
+
+#[test]
+fn a_copy_read_before_the_migration_and_migrated_later_doesnt_undo_what_the_user_changed_since() {
+    migrate_a_stale_copy_after_the_user_changed_the_vault(false);
+}
+
+#[test]
+fn a_copy_migrated_later_and_saved_before_the_users_changes_doesnt_undo_them_either() {
+    migrate_a_stale_copy_after_the_user_changed_the_vault(true);
 }
 
 #[test]

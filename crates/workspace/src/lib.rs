@@ -1885,6 +1885,27 @@ impl Workspace {
         vault: VaultId,
         items: &[(String, String)],
     ) -> Result<(), EditVaultError> {
+        self.set_vault_custom_data_as_of(vault, items, None)
+    }
+
+    /// [`Self::set_vault_custom_data`], recording the items as changed at `at` rather than now,
+    /// for items every copy of the Vault must write alike: a Merge then keeps whichever changed
+    /// later in fact, not whichever copy wrote last.
+    pub fn set_vault_custom_data_at(
+        &mut self,
+        vault: VaultId,
+        items: &[(String, String)],
+        at: Timestamp,
+    ) -> Result<(), EditVaultError> {
+        self.set_vault_custom_data_as_of(vault, items, Some(at))
+    }
+
+    fn set_vault_custom_data_as_of(
+        &mut self,
+        vault: VaultId,
+        items: &[(String, String)],
+        at: Option<Timestamp>,
+    ) -> Result<(), EditVaultError> {
         let open = self.vault(vault).ok_or(EditVaultError::VaultNotOpen)?;
         let changed: Vec<&(String, String)> = items
             .iter()
@@ -1900,7 +1921,7 @@ impl Workspace {
         }
         self.edit(vault, |vault, now| {
             for (key, value) in changed {
-                vault.set_vault_custom_data(key, value, now);
+                vault.set_vault_custom_data(key, value, at.unwrap_or(now));
             }
             Ok(())
         })

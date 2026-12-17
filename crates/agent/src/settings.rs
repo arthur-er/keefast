@@ -186,7 +186,7 @@ pub enum DefaultAgentPolicy {
 }
 
 /// What an older keefast stored for a Default agent policy of always allow.
-pub(crate) const ALWAYS_ALLOW: &str = "allow";
+const ALWAYS_ALLOW: &str = "allow";
 
 impl DefaultAgentPolicy {
     pub(crate) fn value(self) -> &'static str {

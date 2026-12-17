@@ -139,7 +139,7 @@ pub(crate) fn written(approval: &StandingApproval) -> String {
 }
 
 /// The Group ids from the root Group down to `group`, both included, if the Vault has it.
-fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
+pub(crate) fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
     fn find(at: &Group, group: GroupId, path: &mut Vec<GroupId>) -> bool {
         path.push(at.id());
         if at.id() == group || at.groups().iter().any(|child| find(child, group, path)) {
