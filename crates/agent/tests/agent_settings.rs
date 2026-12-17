@@ -326,7 +326,7 @@ fn a_forgotten_decision_stays_forgotten_through_a_merge_with_a_copy_that_still_h
         .unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 
@@ -518,7 +518,7 @@ fn allowed_hosts_changed_on_another_copy_later_win_a_merge_and_emptied_ones_stay
     desktop.set_agent_allowed_hosts(vault, entry, &[]).unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 
@@ -551,7 +551,7 @@ fn agents_may_reveal_is_read_back_after_a_save_and_taking_it_off_later_wins_a_me
     desktop.set_agents_may_reveal(vault, entry, false).unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 

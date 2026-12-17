@@ -21,14 +21,16 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::always_allow;
 use crate::hosts::normalize_allowed_host;
 use crate::programs::is_shell_or_interpreter;
 use crate::standing::{self, StandingApprovalItem};
 
 /// The Agent group, as its UUID in hex.
 const AGENT_GROUP_KEY: &str = "keefast_AGENT_GROUP";
-/// The Default agent policy: `ask`, `allow` or `deny`.
-const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
+/// The Default agent policy: `ask` or `deny`. An older keefast may have stored `allow`, always
+/// allow, which this one reads as ask and migrates to Standing approvals ([`crate::always_allow`]).
+pub(crate) const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
 /// Each Agent pairing, under this prefix plus its id, as JSON (see [`StoredPairing`]).
 const PAIRING_PREFIX: &str = "keefast_AGENT_PAIRING_";
 /// Each revoked Agent pairing, under this prefix plus its id, with its name as the value.
@@ -173,29 +175,32 @@ pub enum AgentSettingsError {
     Vault(#[from] EditVaultError),
 }
 
-/// What a Vault answers an Agent using an Entry it has no Agent access decision for.
+/// What a Vault answers an Agent using an Entry when nothing else does: no Agent access
+/// decision and no Standing approval (ADR 0016 "The Default agent policy never allows").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DefaultAgentPolicy {
     /// Ask the user, through an Approver. Until one answers, the use is denied.
     #[default]
     Ask,
-    Allow,
     Deny,
 }
 
+/// What an older keefast stored for a Default agent policy of always allow.
+pub(crate) const ALWAYS_ALLOW: &str = "allow";
+
 impl DefaultAgentPolicy {
-    fn value(self) -> &'static str {
+    pub(crate) fn value(self) -> &'static str {
         match self {
             Self::Ask => "ask",
-            Self::Allow => "allow",
             Self::Deny => "deny",
         }
     }
 
-    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks.
+    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks,
+    /// and so does always allow, which an older keefast stored: it never allows by itself, even
+    /// before [`AgentSettingsExt::migrate_always_allow`] has turned it into Standing approvals.
     fn from_value(value: &str) -> Self {
         match value {
-            "allow" => Self::Allow,
             "deny" => Self::Deny,
             _ => Self::Ask,
         }
@@ -482,6 +487,8 @@ pub struct AgentSettings {
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
     standing_approvals: Vec<(AgentPairingId, StandingApprovalItem)>,
+    /// Whether the Default agent policy is stored as always allow, still to be migrated.
+    always_allow: bool,
 }
 
 impl AgentSettings {
@@ -554,7 +561,15 @@ impl AgentSettings {
                 .iter()
                 .filter_map(|(key, value)| standing::read(key, value))
                 .collect(),
+            always_allow: get(POLICY_KEY) == ALWAYS_ALLOW,
         }
+    }
+
+    /// Whether the Vault holds a Default agent policy of always allow, as an older keefast
+    /// stored it, that [`AgentSettingsExt::migrate_always_allow`] hasn't turned into Standing
+    /// approvals yet. It allows nothing meanwhile: [`Self::default_agent_policy`] reads it as ask.
+    pub(crate) fn holds_always_allow(&self) -> bool {
+        self.always_allow
     }
 
     /// The Standing approval `pairing` has on `group` itself, if any, whether it has ended or
@@ -652,6 +667,8 @@ impl AgentSettings {
         self.agent_group
     }
 
+    /// The Default agent policy, ask or deny. A Vault an older keefast set to always allow reads
+    /// as ask.
     pub fn default_agent_policy(&self) -> DefaultAgentPolicy {
         self.default_agent_policy
     }
@@ -667,11 +684,20 @@ pub trait AgentSettingsExt {
     fn set_agent_group(&mut self, vault: VaultId, group: GroupId)
     -> Result<(), AgentSettingsError>;
 
+    /// Sets the Default agent policy: ask or deny, since it never allows.
     fn set_default_agent_policy(
         &mut self,
         vault: VaultId,
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError>;
+
+    /// Turns a Default agent policy of always allow, as an older keefast stored it, into
+    /// Standing approvals with no end date and the shells box unticked: one for each Agent
+    /// pairing on each Group it reaches, its own subgroup and the Groups of its Pairing scope,
+    /// where it has no item for that Group yet. The policy becomes ask. Run it whenever a Vault
+    /// becomes usable by Agents, on opening it and after each Merge. Whether it changed the
+    /// Vault, which then has unsaved changes; once done, it changes nothing.
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError>;
 
     /// Adds an Agent pairing with a new id. Its name must not be empty.
     fn add_agent_pairing(
@@ -804,6 +830,10 @@ impl AgentSettingsExt for Workspace {
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError> {
         Ok(self.set_vault_custom_data(vault, &[item(POLICY_KEY, policy.value())])?)
+    }
+
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError> {
+        always_allow::migrate(self, vault)
     }
 
     fn add_agent_pairing(

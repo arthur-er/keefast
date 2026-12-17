@@ -9,6 +9,11 @@
 //! Like the desktop app, it Merges changes made to the Vault file elsewhere: a local Vault file
 //! is watched, and a Dropbox one checked on the Workspace's schedule. It never calls
 //! `note_activity`, and never idle-locks: nobody is at its keyboard.
+//!
+//! A Vault an older keefast set to always allow is migrated to Standing approvals when it is
+//! unlocked, and again after each Merge, which can bring always allow back, then saved at once
+//! ([`AgentSettingsExt::migrate_always_allow`]). If it can't be saved, the migrated Vault still
+//! decides each use, and the save is retried with the next one.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -253,11 +258,15 @@ impl HeadlessHost {
         };
         // Deriving the key is slow: status requests are answered meanwhile.
         let unlocked = pending.unlock()?;
-        let mut inner = self.lock_inner();
-        // A Headless host never sees the OS lock, so the unlock is always added.
-        if let Some(id) = inner.workspace.add_unlocked(unlocked) {
-            inner.vault = Some(id);
-        }
+        let saves = {
+            let mut inner = self.lock_inner();
+            // A Headless host never sees the OS lock, so the unlock is always added.
+            if let Some(id) = inner.workspace.add_unlocked(unlocked) {
+                inner.vault = Some(id);
+            }
+            inner.migrate_always_allow()
+        };
+        report(self.run_saves(saves));
         Ok(())
     }
 
@@ -604,17 +613,22 @@ impl HeadlessHost {
     fn run_saves(&self, mut saves: Vec<PendingSave>) -> Result<(), String> {
         let mut outcome = Ok(());
         while !saves.is_empty() {
+            let mut migrated = Vec::new();
             for save in saves {
                 let finished = save.run();
-                if let Err(error) = self.lock_inner().workspace.finish_save(finished) {
+                let mut inner = self.lock_inner();
+                if let Err(error) = inner.workspace.finish_save(finished) {
                     outcome = Err(format!("the Vault couldn't be saved: {error}"));
                 }
+                // The save may have Merged in always allow from an older keefast's copy.
+                migrated.extend(inner.migrate_always_allow());
             }
-            saves = if outcome.is_ok() {
-                self.lock_inner().workspace.begin_autosaves()
-            } else {
-                Vec::new()
-            };
+            // A migration's save runs even after a failed one: it was begun, and the migration
+            // is done, so it isn't begun again.
+            if outcome.is_ok() {
+                migrated.extend(self.lock_inner().workspace.begin_autosaves());
+            }
+            saves = migrated;
         }
         outcome
     }
@@ -689,6 +703,19 @@ impl VaultAccess for HeadlessHost {
 }
 
 impl Inner {
+    /// Migrates the served Vault's Default agent policy of always allow to Standing approvals,
+    /// if it has one, and begins saving the change. Nothing to save if the Vault is locked, or
+    /// if a save is running: the save asked for then follows it.
+    fn migrate_always_allow(&mut self) -> Vec<PendingSave> {
+        let Some(id) = self.unlocked() else {
+            return Vec::new();
+        };
+        match self.workspace.migrate_always_allow(id) {
+            Ok(true) => self.workspace.begin_save(id).ok().into_iter().collect(),
+            Ok(false) | Err(_) => Vec::new(),
+        }
+    }
+
     /// The served Vault, if it is unlocked and not waiting to lock.
     fn unlocked(&self) -> Option<VaultId> {
         let id = self.vault?;

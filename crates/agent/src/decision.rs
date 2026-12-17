@@ -11,7 +11,9 @@
 //! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
 //! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
 //!    pairing, in force by the Workspace's clock ([`crate::standing`]).
-//! 4. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//! 4. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
+//!    set to always allow reads as ask until it is migrated to Standing approvals
+//!    ([`crate::always_allow`]).
 //!
 //! ADR 0016 puts Always ask before all of these, and makes a gateway's Groups Standing
 //! approvals; each is one more rule in [`decide`]'s chain.
@@ -107,21 +109,19 @@ fn gateway_groups(used: &Use<'_>) -> Option<Decision> {
     })
 }
 
-/// The Default agent policy, when nothing else answered. A shell or an interpreter asks even
-/// where the policy allows, unless it denies everything, and the user's answer about one is
-/// never remembered.
+/// The Default agent policy, when nothing else answered: it denies, or asks, and the user's
+/// answer about a shell or an interpreter is never remembered. It never allows.
 fn default_agent_policy(scope: &PairingScope<'_>, used: &Use<'_>) -> Decision {
-    let shell = used.is_shell_or_interpreter();
-    let verdict = match scope.settings().default_agent_policy() {
-        DefaultAgentPolicy::Deny => Verdict::Deny,
-        DefaultAgentPolicy::Allow if !shell => Verdict::Allow,
-        DefaultAgentPolicy::Allow | DefaultAgentPolicy::Ask => Verdict::Ask {
-            can_remember: !shell,
+    match scope.settings().default_agent_policy() {
+        DefaultAgentPolicy::Deny => Decision {
+            verdict: Verdict::Deny,
+            by: DecidingRule::DefaultAgentPolicy,
         },
-    };
-    let by = match verdict {
-        Verdict::Ask { .. } => DecidingRule::Prompt,
-        Verdict::Allow | Verdict::Deny => DecidingRule::DefaultAgentPolicy,
-    };
-    Decision { verdict, by }
+        DefaultAgentPolicy::Ask => Decision {
+            verdict: Verdict::Ask {
+                can_remember: !used.is_shell_or_interpreter(),
+            },
+            by: DecidingRule::Prompt,
+        },
+    }
 }

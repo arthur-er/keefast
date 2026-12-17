@@ -14,7 +14,7 @@ use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentPairingId, AgentRequest, AgentSession, AgentSettingsExt, AgentUse,
     Approval, AuditAction, AuditOutcome, AuditRecord, AuditSink, CreateEntry, DecidingRule,
-    DefaultAgentPolicy, UseSecrets,
+    DefaultAgentPolicy, StandingApproval, StandingApprovalsExt, UseSecrets,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::VaultId;
@@ -223,13 +223,11 @@ fn a_use_answered_at_a_prompt_is_logged_as_decided_by_the_prompt_whatever_the_an
 }
 
 #[test]
-fn a_use_the_default_agent_policy_answers_is_logged_as_decided_by_it() {
+fn a_use_the_default_agent_policy_denies_is_logged_as_decided_by_it() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
-    fixture.run("gh").unwrap();
-    fixture.http("api.github.com").unwrap();
     fixture.set_policy(DefaultAgentPolicy::Deny);
     fixture.run("gh").unwrap_err();
+    fixture.http("api.github.com").unwrap_err();
     // A shell asks whatever was remembered, unless the policy denies everything.
     fixture.run("bash").unwrap_err();
 
@@ -237,9 +235,8 @@ fn a_use_the_default_agent_policy_answers_is_logged_as_decided_by_it() {
     assert_eq!(
         fixture.decided(),
         [
-            (AuditAction::Use, AuditOutcome::Allowed, by_policy),
-            (AuditAction::HttpRequest, AuditOutcome::Allowed, by_policy),
             (AuditAction::Use, AuditOutcome::Denied, by_policy),
+            (AuditAction::HttpRequest, AuditOutcome::Denied, by_policy),
             (AuditAction::Use, AuditOutcome::Denied, by_policy),
         ]
     );
@@ -247,9 +244,29 @@ fn a_use_the_default_agent_policy_answers_is_logged_as_decided_by_it() {
 }
 
 #[test]
-fn a_shell_the_policy_would_allow_is_asked_about_and_logged_as_decided_by_the_prompt() {
+fn a_shell_a_standing_approval_doesnt_cover_is_asked_about_and_logged_as_decided_by_the_prompt() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let own = fixture
+        .shared
+        .workspace()
+        .agent_settings(fixture.vault)
+        .unwrap()
+        .pairing(&fixture.claude)
+        .unwrap()
+        .group();
+    fixture
+        .shared
+        .workspace()
+        .set_standing_approval(
+            fixture.vault,
+            &fixture.claude,
+            StandingApproval {
+                group: own,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
     fixture.approver.answer(Approval::Allow { remember: true });
 
     fixture.run("bash").unwrap();
