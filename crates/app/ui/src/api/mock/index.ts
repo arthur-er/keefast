@@ -23,6 +23,8 @@
 // password is anything but "wrong".
 
 import type {
+  AiTool,
+  AiToolView,
   AgentActivityRecord,
   AgentHostView,
   ApiError,
@@ -100,6 +102,22 @@ class MockError extends Error {
 /** What a master key typed is made of: the Key file alone when the password is empty. */
 const keyParts = (key: { password: string; keyFile: string | null }): MasterKeyParts =>
   key.keyFile === null ? "password" : key.password ? "passwordAndKeyFile" : "keyFile";
+
+/** The tools Connect writes the config of, as a Linux desktop has them (Connect). */
+const AI_TOOLS: Omit<AiToolView, "connection">[] = [
+  { tool: "claudeCode", name: "Claude Code", configPath: "/home/you/.claude.json", shellNotGiven: null },
+  { tool: "codex", name: "Codex", configPath: "/home/you/.codex/config.toml", shellNotGiven: null },
+  { tool: "cursor", name: "Cursor", configPath: "/home/you/.cursor/mcp.json", shellNotGiven: "Cursor has no setting that gives its agent's terminal a variable: its agent inherits Cursor's own environment." },
+  { tool: "vsCode", name: "VS Code", configPath: "/home/you/.copilot/mcp-config.json", shellNotGiven: "VS Code's MCP config can't give its agent's terminal a variable, and its terminal settings would give the token to every terminal you open." },
+  { tool: "geminiCli", name: "Gemini CLI", configPath: "/home/you/.gemini/settings.json", shellNotGiven: "Gemini CLI removes variables named like *TOKEN* from the environment of the shell commands it runs, and reads only the first .env file it finds." },
+  { tool: "claudeDesktop", name: "Claude Desktop", configPath: "/home/you/.config/Claude/claude_desktop_config.json", shellNotGiven: "Claude Desktop doesn't run shell commands on this computer." },
+];
+
+/** Where a tool's shell gets its token from, for the tools whose shell gets it. */
+const SHELL_FILES: Partial<Record<AiTool, string>> = {
+  claudeCode: "/home/you/.claude/settings.json",
+  codex: "/home/you/.codex/config.toml",
+};
 
 const notFound = () => new MockError("notFound", "That Entry or Group no longer exists.");
 
@@ -321,6 +339,9 @@ interface MockState {
   updates: UpdateState;
   /** The version the mock's update endpoint offers, if any. */
   release: string | null;
+  /** The AI tools whose MCP config "holds" a keefast server (Connect): the Vault and pairing its
+   * token was made for. Nothing is written anywhere. */
+  aiTools: Map<AiTool, { vault: number; pairing: string }>;
   nextId: number;
 }
 
@@ -368,6 +389,7 @@ function initialState(): MockState {
     startOnBoot: false,
     updates: { currentVersion: "0.1.0", installsUpdates: true, status: { kind: "unchecked" } },
     release: null,
+    aiTools: new Map(),
     nextId: 100,
   };
 }
@@ -2120,6 +2142,73 @@ export function createMockBackend(): Backend & {
       v.agentPairings = v.agentPairings.filter((p) => p.id !== pairingId);
       edited(v);
       return null;
+    }),
+    getAiTools: command((id) => {
+      const v = vault(id);
+      return AI_TOOLS.map((tool) => {
+        const held = state.aiTools.get(tool.tool);
+        const pairing = held?.vault === v.id ? v.agentPairings?.find((p) => p.id === held.pairing && !p.gateway) : undefined;
+        return {
+          ...tool,
+          connection: !held ? { kind: "none" } : pairing ? { kind: "here", pairing: pairing.id, pairingName: pairing.name } : { kind: "elsewhere" },
+        } satisfies AiToolView;
+      });
+    }),
+    connectAiTool: command((id, tool, name, scope, unattended) => {
+      const v = vault(id);
+      const known = AI_TOOLS.find((candidate) => candidate.tool === tool);
+      const notes: string[] = [];
+      const approve = (pairing: MockAgentPairing) => {
+        pairing.standingApprovals = unattended ? (scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false })) : [];
+      };
+      if (known?.shellNotGiven) notes.push(`Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`);
+      const held = state.aiTools.get(tool);
+      const again = held?.vault === v.id ? v.agentPairings?.find((p) => p.id === held.pairing && !p.gateway) : undefined;
+      if (known && again) {
+        again.scope = [...new Set(scope)];
+        approve(again);
+        edited(v);
+        notes.unshift(`It was connected to this Vault already: its pairing “${again.name}” now has what you chose.`);
+        return { pairing: pairingView(again), configPath: known.configPath, snippet: null, shellFile: known.shellNotGiven ? null : SHELL_FILES[tool] ?? null, notes };
+      }
+      const taken = new Set((v.agentPairings ?? []).map((p) => p.name));
+      let pairingName = known ? known.name : (name ?? "").trim();
+      for (let n = 2; known && taken.has(pairingName); n++) pairingName = `${known.name} ${n}`;
+      const created = createPairing(id, pairingName, scope, false, false);
+      const pairing = agentPairing(v, created.pairing.id);
+      if (unattended) approve(pairing);
+      if (!known) {
+        edited(v);
+        return {
+          pairing: pairingView(pairing),
+          configPath: null,
+          snippet: JSON.stringify({ mcpServers: { keefast: { command: "/usr/bin/keefast-agent", args: ["mcp"], env: { KEEFAST_AGENT_TOKEN: created.token } } } }, null, 2),
+          shellFile: null,
+          notes: [`Give the tool's shell KEEFAST_AGENT_TOKEN=${created.token} too, so keefast-agent run and store reach keefast.`],
+        };
+      }
+      if (held) {
+        const before = vault(held.vault);
+        const old = before.agentPairings?.find((p) => p.id === held.pairing);
+        if (old) {
+          before.agentPairings = before.agentPairings?.filter((p) => p !== old);
+          edited(before);
+          notes.unshift(`It was connected through the pairing “${old.name}” of ${before.name}: that pairing is revoked.`);
+        }
+      }
+      state.aiTools.set(tool, { vault: v.id, pairing: pairing.id });
+      edited(v);
+      return { pairing: pairingView(pairing), configPath: known.configPath, snippet: null, shellFile: known.shellNotGiven ? null : SHELL_FILES[tool] ?? null, notes };
+    }),
+    disconnectAiTool: command((id, tool, pairingId) => {
+      const v = vault(id);
+      if (tool === "other") throw new MockError("invalid", "keefast didn't write this tool's config: revoke its pairing instead.");
+      agentPairing(v, pairingId);
+      v.agentPairings = v.agentPairings?.filter((p) => p.id !== pairingId);
+      const held = state.aiTools.get(tool);
+      if (held?.vault === v.id && held.pairing === pairingId) state.aiTools.delete(tool);
+      edited(v);
+      return { left: [] };
     }),
     getEntryAgentAccess: command((id, entryId) => {
       const [v, e] = entryOf(id, entryId);

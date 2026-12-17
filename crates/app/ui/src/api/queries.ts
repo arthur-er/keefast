@@ -36,6 +36,7 @@ export const keys = {
   customIcons: (vault: VaultId) => ["customIcons", vault] as const,
   vaultSettings: (vault: VaultId) => ["vaultSettings", vault] as const,
   agentSettings: (vault: VaultId) => ["agentSettings", vault] as const,
+  aiTools: (vault: VaultId) => ["aiTools", vault] as const,
   groupForNewItems: (scope: Scope) => ["groupForNewItems", scope] as const,
   generatorLimits: ["generatorLimits"] as const,
   unlockTime: (kdf: KdfChoice) => ["unlockTime", kdf] as const,

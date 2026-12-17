@@ -1,0 +1,301 @@
+// Vault settings → Agents → AI tools (ADR 0016 "Narrow by default"): Connect pairs an AI tool
+// with a Vault and writes the tool's MCP config, so that its agent reaches the In-app host
+// through `keefast-agent mcp` with the pairing's token. The dialog asks for the Vault, the
+// Pairing scope (nothing ticked: its own subgroup only) and Unattended, off by default: on, it
+// gives a Standing approval on each Group of the scope, or on its own subgroup, with no end date
+// and the shells box unticked. A tool keefast can't write the config of gets the snippet to add
+// by hand. Disconnect revokes the pairing and takes keefast out of the config.
+
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Copy, Plug, PlugZap, TriangleAlert } from "lucide-react";
+
+import { api, errorMessage } from "@/api";
+import { keys, useAgentSettings, useWorkspace } from "@/api/queries";
+import type { AgentSettingsView, AiTool, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
+import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Select, toast } from "@/kit";
+
+import { ConfirmPop } from "./ConfirmPop";
+import { ScopePicker } from "./PairingScope";
+import { SHELLS_LABEL } from "./StandingApprovals";
+import { Hl, SettingRow } from "./SettingsLayout";
+
+const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
+
+export const AI_TOOLS_NOTE =
+  "Connect pairs an AI tool with a Vault and writes keefast into its MCP config, so its agent reaches the In-app host through keefast-agent mcp. keefast backs the config up first, and changes nothing else in it.";
+const OTHER_NOTE = "keefast pairs it and gives you the config to add to it by hand.";
+const UNATTENDED_LABEL = "Unattended";
+const UNATTENDED_NOTE = `, with no end date: it uses secrets there without asking, but never reveals one. Shells and interpreters still ask: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+
+/** Each AI tool Connect writes the config of, and whether it is connected to `vault`. Read
+ * again each time it is shown: a config may have been edited by hand meanwhile. */
+export function useAiTools(vault: VaultId) {
+  return useQuery({ queryKey: keys.aiTools(vault), queryFn: () => api.getAiTools(vault), refetchOnMount: "always" });
+}
+
+/** What a tool's row says about its config. */
+export function connectionText(tool: AiToolView): string {
+  switch (tool.connection.kind) {
+    case "none":
+      return `Not connected · ${tool.configPath}`;
+    case "here":
+      return `Connected as “${tool.connection.pairingName}” · ${tool.configPath}`;
+    case "elsewhere":
+      return `Its config reaches another Vault, or a pairing that was revoked: connecting replaces it · ${tool.configPath}`;
+    case "unreadable":
+      return tool.connection.message;
+  }
+}
+
+/** The rows of the AI tools card: each supported tool, then another tool. */
+export function AiToolRows({ vault }: { vault: VaultId }) {
+  const tools = useAiTools(vault).data;
+  const [connecting, setConnecting] = useState<{ tool: AiTool; name: string } | null>(null);
+  return (
+    <>
+      {tools?.map((tool) => (
+        <AiToolRow key={tool.tool} vault={vault} tool={tool} onConnect={() => setConnecting({ tool: tool.tool, name: tool.name })} />
+      ))}
+      <SettingRow label="Another tool" desc={OTHER_NOTE}>
+        <Button size="sm" onClick={() => setConnecting({ tool: "other", name: "another tool" })}>
+          <Plug /> <Hl>Connect…</Hl>
+        </Button>
+      </SettingRow>
+      {connecting && <ConnectDialog vault={vault} tool={connecting.tool} toolName={connecting.name} onClose={() => setConnecting(null)} />}
+    </>
+  );
+}
+
+function AiToolRow({ vault, tool, onConnect }: { vault: VaultId; tool: AiToolView; onConnect: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const connection = tool.connection;
+  const disconnect = (pairing: string) => {
+    setConfirming(false);
+    api.disconnectAiTool(vault, tool.tool, pairing).then((done) => {
+      if (done.left.length === 0) toast(`${tool.name} disconnected`, { icon: "check" });
+      else toast(`${tool.name}'s pairing is revoked. ${done.left.join(" ")}`, { icon: "error" });
+    }, fail);
+  };
+  return (
+    <div className="set-row pair">
+      <div className="pair-ico">{connection.kind === "unreadable" ? <TriangleAlert className="ico-sm" /> : connection.kind === "here" ? <PlugZap className="ico-sm" /> : <Plug className="ico-sm" />}</div>
+      <div className="txt">
+        <div className="lbl truncate">
+          <Hl>{tool.name}</Hl>
+        </div>
+        <div className="desc pair-meta truncate" title={connectionText(tool)}>
+          {connectionText(tool)}
+        </div>
+      </div>
+      <div className="ctl">
+        {connection.kind === "here" ? (
+          <Popover open={confirming} onOpenChange={setConfirming}>
+            <PopoverTrigger asChild>
+              <Button size="sm">Disconnect</Button>
+            </PopoverTrigger>
+            <ConfirmPop title={`Disconnect ${tool.name}?`} action="Disconnect" onCancel={() => setConfirming(false)} onConfirm={() => disconnect(connection.pairing)}>
+              keefast revokes its pairing “{connection.pairingName}”, then takes keefast out of {tool.configPath}. Its subgroup and Entries stay.
+            </ConfirmPop>
+          </Popover>
+        ) : (
+          <Button size="sm" disabled={connection.kind === "unreadable"} onClick={onConnect}>
+            <Plug /> <Hl>Connect…</Hl>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The Groups of `scope` by path, or null for the Whole Vault. */
+function scopePaths(settings: AgentSettingsView, scope: GroupId[]): string[] | null {
+  const groups = scope.map((id) => settings.groups.find((group) => group.id === id)).filter((group) => group !== undefined);
+  return groups.some((group) => group.depth === 0) ? null : groups.map((group) => group.path);
+}
+
+/** The Groups a Standing approval goes on when a tool connected with `scope` works unattended. */
+export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): string {
+  const paths = scopePaths(settings, scope);
+  if (paths === null) return "A Standing approval on the Whole Vault";
+  if (paths.length === 0) return "A Standing approval on its own subgroup";
+  return `A Standing approval on ${paths.join(", ")}`;
+}
+
+/** What a tool just connected with `scope` reaches. Its own subgroup may be new, so it isn't
+ * named by path. */
+export function reachesText(settings: AgentSettingsView, scope: GroupId[]): string {
+  const paths = scopePaths(settings, scope);
+  if (paths === null) return "It reaches the Whole Vault.";
+  if (paths.length === 0) return "It reaches its own subgroup only.";
+  return `It reaches its own subgroup and ${paths.join(", ")}.`;
+}
+
+/** Asks for the Vault, the Pairing scope and Unattended, connects the tool, then says what
+ * keefast wrote, or shows the snippet for another tool. */
+export function ConnectDialog({ vault, tool, toolName, onClose }: { vault: VaultId; tool: AiTool; toolName: string; onClose: () => void }) {
+  const vaults = (useWorkspace().data?.vaults ?? []).filter((candidate) => candidate.state === "unlocked");
+  const [chosen, setChosen] = useState<VaultId>(vault);
+  const settings = useAgentSettings(chosen).data;
+  const [name, setName] = useState("");
+  const [scope, setScope] = useState<GroupId[]>([]);
+  const [unattended, setUnattended] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [connected, setConnected] = useState<ConnectedAiTool | null>(null);
+  const other = tool === "other";
+  const vaultName = vaults.find((candidate) => candidate.id === chosen)?.name ?? "the Vault";
+  const ready = settings !== undefined && settings.agentGroup !== null && (!other || name.trim() !== "");
+
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setConnected(await api.connectAiTool(chosen, tool, other ? name : null, scope, unattended));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (connected !== null) {
+    return <ConnectedDialog toolName={other ? name.trim() : toolName} vaultName={vaultName} settings={settings} connected={connected} onClose={onClose} />;
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => next || onClose()}
+      title={other ? "Connect another tool" : `Connect ${toolName}`}
+      description={
+        other
+          ? "keefast pairs it with the Vault and gives you the config to add to it, with its token, once."
+          : `keefast pairs ${toolName} with the Vault and writes keefast into its MCP config, so its agent reaches the In-app host while keefast runs.`
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={busy || !ready} onClick={() => void connect()}>
+            Connect
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && ready) void connect();
+        }}
+      >
+        <Field label="Vault" error={settings && settings.agentGroup === null ? `Choose the Agent group of ${vaultName} first, in its settings.` : null}>
+          <Select
+            label="Vault"
+            value={String(chosen)}
+            onValueChange={(next) => {
+              setChosen(Number(next));
+              setScope([]);
+            }}
+            options={vaults.map((candidate) => ({ value: String(candidate.id), label: candidate.name }))}
+          />
+        </Field>
+        {other && (
+          <Field label="Name" htmlFor="ai-tool-name" hint="Its pairing's name, and its own subgroup's.">
+            <Input id="ai-tool-name" autoFocus value={name} placeholder="Zed" onChange={(event) => setName(event.target.value)} />
+          </Field>
+        )}
+        {settings && settings.agentGroup !== null && (
+          <>
+            <Field label="Pairing scope" hint={`Nothing ticked: only its own subgroup of ${settings.agentGroupName ?? "the Agent group"}. A Group brings its subgroups with it.`}>
+              <ScopePicker settings={settings} own={null} scope={scope} onChange={setScope} />
+            </Field>
+            <div className="flex flex-col gap-1">
+              <Check checked={unattended} onCheckedChange={setUnattended}>
+                {UNATTENDED_LABEL}
+              </Check>
+              <div className="hint">{`${unattended ? unattendedText(settings, scope) : "A Standing approval on its Pairing scope"}${UNATTENDED_NOTE}`}</div>
+            </div>
+          </>
+        )}
+        {error !== null && (
+          <div className="error-msg" role="alert">
+            {error}
+          </div>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+/** What Connect did: the config written, or the snippet with the token, shown only now. */
+function ConnectedDialog({
+  toolName,
+  vaultName,
+  settings,
+  connected,
+  onClose,
+}: {
+  toolName: string;
+  vaultName: string;
+  settings: AgentSettingsView | undefined;
+  connected: ConnectedAiTool;
+  onClose: () => void;
+}) {
+  const reaches = settings ? ` ${reachesText(settings, connected.pairing.scope)}` : "";
+  const copy = async (text: string) => {
+    try {
+      const copied = await api.copyText(text, true);
+      toast(copied.clearsInSeconds !== null ? <>Config copied<span className="subtle"> · clipboard clears in</span></> : "Config copied", {
+        icon: "clipboard",
+        seconds: copied.clearsInSeconds ?? undefined,
+      });
+    } catch {
+      toast("The config couldn't be copied: select it and copy it.", { icon: "error" });
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => next || onClose()}
+      title={`${toolName} is connected`}
+      description={`Paired with ${vaultName} as “${connected.pairing.name}”.${reaches}`}
+      footer={
+        <Button variant="primary" autoFocus onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        {connected.configPath !== null && (
+          <div className="hint">
+            keefast wrote its <code>keefast</code> server into <code>{connected.configPath}</code>. Restart {toolName}, or reload its MCP servers, for it to see keefast.
+          </div>
+        )}
+        {connected.shellFile !== null && (
+          <div className="hint">
+            Its shell gets <code>KEEFAST_AGENT_TOKEN</code> from <code>{connected.shellFile}</code>, for keefast-agent run and store.
+          </div>
+        )}
+        {connected.snippet !== null && (
+          <>
+            <div className="hint">Add this to the tool's MCP config. keefast shows its token only now: the Vault keeps only its hash.</div>
+            <textarea className="input mono h-auto py-1.5 whitespace-pre" rows={9} spellCheck={false} readOnly aria-label="Config" value={connected.snippet} onFocus={(event) => event.currentTarget.select()} />
+            <div>
+              <Button onClick={() => void copy(connected.snippet ?? "")}>
+                <Copy /> Copy
+              </Button>
+            </div>
+          </>
+        )}
+        {connected.notes.map((note) => (
+          <div key={note} className="hint [overflow-wrap:anywhere]">
+            {note}
+          </div>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
