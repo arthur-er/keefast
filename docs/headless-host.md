@@ -225,15 +225,6 @@ nothing until the Group is back.
 Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
 `Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
 Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
-A Vault an older keefast saved with a Default agent policy of always allow keeps working
-unattended: when the host unlocks it, and after any Merge that brings always allow back, it gives
-each Agent pairing that isn't revoked a Standing approval on its own subgroup and on each Group
-of its scope it reaches, with no end date and the shells box unticked, sets the policy to ask, and
-saves the Vault file at once. It never touches a Group the pairing already has an approval for,
-or had one removed from, and leaves Gateway pairings alone. If the Vault file can't be saved, the
-host still decides each use by the migrated settings and saves them with its next save; always
-allow never allows anything by itself.
-
 An approval written by a later keefast that this one can't read in full allows nothing and,
 like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
 Removing an approval holds from the next request, once the host has Merged the Vault file, as
@@ -243,6 +234,22 @@ removal made on a machine whose clock is behind can lose to the older approval
 host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
 until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
 so a Merge keeps those given on different desktops.
+
+A Vault an older keefast saved with a Default agent policy of always allow keeps working
+unattended. When the host unlocks it, and after any Merge that brings always allow back, each
+Agent pairing that isn't revoked gets a Standing approval with no end date and the shells box
+unticked on the outermost Groups it reaches among its own subgroup and the Groups of its scope: a
+Group inside another of them gets none, so a Whole Vault pairing gets one approval, on the top
+Group. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
+the pairing already has an approval for, or had one removed from, and leaves Gateway pairings
+alone. What it writes is dated from when always allow was stored, so a change you made since, on
+any machine, wins over it in a Merge. Narrowing the pairing's scope later removes the approval on
+a Group it no longer reaches, and its own subgroup then asks: add an approval there if it should
+keep working unattended. Always allow never allows anything by itself.
+
+If the Vault file can't be saved, the host still decides each use by the migrated settings, but it
+can't lock until the Vault file is writable again: `keefast-agent lock` fails, and `status` says
+the host is locking.
 
 ## Using a secret in an HTTP request
 

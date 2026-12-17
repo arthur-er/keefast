@@ -36,9 +36,10 @@ Standing approvals behave, is in [Running a Headless host](headless-host.md#work
 A use that nothing else answers follows the Vault's **Default agent policy**, under Vault
 settings → Agents: **Ask me** (the default) or **Always deny**. It never allows anything by
 itself. A Vault an older keefast set to always allow becomes, when keefast unlocks it, a Standing
-approval on each Group each Agent pairing reaches, with no end date and the shells box unticked,
-and its policy becomes ask, so its Agents keep working; shells and interpreters then ask. The
-change is autosaved like any other.
+approval for each Agent pairing on the outermost Groups it reaches, from its own subgroup to its
+scope, with no end date and the shells box unticked, and its policy becomes ask, so its Agents
+keep working; shells and interpreters then ask. The change is autosaved like any other, and dated
+from when always allow was set, so it never undoes a change you made since on another machine.
 
 What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:
 each Vault's own log, kept in keefast's data directory, never with a value. A use a Standing
