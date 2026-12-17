@@ -31,6 +31,10 @@ impl Timestamp {
         Self(seconds)
     }
 
+    pub(crate) fn plus_seconds(self, seconds: i64) -> Self {
+        Self(self.0.saturating_add(seconds))
+    }
+
     /// The KDBX 4 encoding: Base64 of the little-endian seconds.
     pub(crate) fn encode(self) -> String {
         BASE64.encode(self.0.to_le_bytes())

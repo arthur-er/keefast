@@ -371,11 +371,17 @@ impl Vault {
     /// Sets an item of the Vault's custom data, with when it changed as KDBX 4.1 records it,
     /// so a Merge keeps the newest value. A Merge never removes an item, so a setting undone
     /// is kept as an empty value rather than removed.
+    ///
+    /// The item is timed `now`, or a second after the time it had when that is later, so the
+    /// change wins a Merge against the value it replaced even when this machine's clock is
+    /// behind the one that wrote that value. Two changes made without seeing each other still
+    /// go by their clocks.
     pub fn set_vault_custom_data(&mut self, key: &str, value: &str, now: Timestamp) {
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         let custom_data = child_or_insert(meta, "CustomData", &[]);
         let item = set_custom_data(custom_data, key, value);
-        child_or_insert(item, "LastModificationTime", &["Value"]).set_text(now.encode());
+        let changed = item_modified(item).map_or(now, |previous| now.max(previous.plus_seconds(1)));
+        child_or_insert(item, "LastModificationTime", &["Value"]).set_text(changed.encode());
     }
 }
 

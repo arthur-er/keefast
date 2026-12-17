@@ -779,3 +779,22 @@ fn attachments_nothing_refers_to_are_dropped_after_a_merge() {
 
     assert_eq!(pool_size(&old), 1, "only kept.txt's contents are left");
 }
+
+#[test]
+fn a_vault_setting_changed_with_a_clock_behind_wins_against_the_value_it_replaced() {
+    let (mut ours, mut theirs) = two_copies();
+    ours.set_vault_custom_data("keefast_SETTING", "granted", at(10));
+    theirs.merge(&ours);
+    // The next change comes from a clock behind the one that made the first.
+    ours.set_vault_custom_data("keefast_SETTING", "revoked", at(2));
+
+    merge_both_ways(&mut ours, &mut theirs);
+
+    for vault in [&ours, &theirs] {
+        let value = vault
+            .custom_data()
+            .find(|(key, _)| key == "keefast_SETTING")
+            .map(|(_, value)| value);
+        assert_eq!(value.as_deref(), Some("revoked"));
+    }
+}
