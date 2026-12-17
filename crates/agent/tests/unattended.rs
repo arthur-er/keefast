@@ -11,7 +11,7 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use keefast_agent::host::{HeadlessHost, HostConfig};
+use keefast_agent::host::{HeadlessHost, HostConfig, HostState};
 use keefast_agent::listen::Listen;
 use keefast_agent::run::Connection;
 use keefast_agent::serve::McpEndpoint;
@@ -56,6 +56,12 @@ impl Served {
     /// Serves a Vault file holding `Dev/CI/deploy key` and `Personal/bank`, where `claude` works
     /// unattended as `unattended` says.
     async fn start(unattended: Unattended) -> Self {
+        Self::start_with(unattended, false).await
+    }
+
+    /// [`Self::start`], with the Vault file's folder read-only from before the host starts if
+    /// `read_only`, so the host can't save the Vault.
+    async fn start_with(unattended: Unattended, read_only: bool) -> Self {
         support::install_tls_provider();
         let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
         let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_000));
@@ -93,6 +99,11 @@ impl Served {
         }
         workspace.save_vault(vault).unwrap();
         drop(workspace);
+        if read_only {
+            // The audit log, appended to in place, is made first, as an operator's would be.
+            std::fs::write(file.path.with_file_name("audit.log"), b"").unwrap();
+            set_read_only(&file, true);
+        }
 
         let (host, _) = HeadlessHost::start(
             Workspace::new(Arc::new(LocalStorage)),
@@ -144,6 +155,19 @@ impl Served {
             .map(|values| values.iter().map(|v| v.value().to_owned()).collect());
         (values, started.elapsed())
     }
+}
+
+/// Makes the folder holding the Vault file read-only, or writable again.
+fn set_read_only(file: &VaultFile, read_only: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if read_only { 0o555 } else { 0o755 };
+        let folder = file.path.parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (file, read_only);
 }
 
 fn on(group: GroupId) -> StandingApproval {
@@ -304,4 +328,50 @@ async fn always_allow_a_merge_brings_back_is_migrated_by_the_headless_host_servi
         served.run_as(&codex.token, &[DEPLOY]).0.unwrap(),
         ["deploy key-secret-value"]
     );
+}
+
+/// A Vault file the host can't save, such as one on a read-only mount: the migration stays in
+/// the Vault the host holds, and decides uses, but the host can't lock until the file is
+/// writable again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_host_that_cant_save_the_migration_still_runs_unattended_by_it() {
+    let served = Served::start_with(Unattended::AlwaysAllow, true).await;
+    let probe = served.file.path.with_file_name("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        // Run as root, which writes to a read-only folder anyway: nothing to test.
+        let _ = std::fs::remove_file(probe);
+        set_read_only(&served.file, false);
+        return;
+    }
+
+    let (values, _) = served.run(&[DEPLOY]);
+
+    assert_eq!(values.unwrap(), ["deploy key-secret-value"]);
+    let decided: Vec<_> = served
+        .host
+        .audit_records(10)
+        .unwrap()
+        .iter()
+        .map(|record| (record.outcome, record.decided_by))
+        .collect();
+    assert_eq!(
+        decided,
+        [(AuditOutcome::Allowed, Some(DecidingRule::StandingApproval))]
+    );
+    let (saved, vault) = served.file.open(&FakeClock::at_unix_seconds(1_900_000_000));
+    let still_allow = saved
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .custom_data()
+        .any(|(key, value)| key == "keefast_DEFAULT_AGENT_POLICY" && value == "allow");
+    assert!(still_allow, "the Vault file was saved after all");
+    let host = Arc::clone(&served.host);
+    let locked = tokio::task::spawn_blocking(move || host.lock())
+        .await
+        .unwrap();
+    assert!(locked.is_err());
+    assert_eq!(served.host.status().state, HostState::Locking);
+    set_read_only(&served.file, false);
 }
