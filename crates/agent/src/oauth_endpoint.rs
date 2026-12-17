@@ -112,7 +112,7 @@ pub(crate) fn challenge(headers: &HeaderMap, uri: &Uri, tls: bool, invalid: bool
 /// Where a request came from: the peer, or when the peer is a reverse proxy on this machine,
 /// such as `tailscale serve`, the address it says it forwarded for (the last in
 /// `X-Forwarded-For`, the one it added itself).
-fn source(peer: std::net::IpAddr, headers: &HeaderMap) -> std::net::IpAddr {
+pub(crate) fn source(peer: std::net::IpAddr, headers: &HeaderMap) -> std::net::IpAddr {
     if !peer.is_loopback() {
         return peer;
     }

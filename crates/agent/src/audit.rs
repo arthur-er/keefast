@@ -46,6 +46,16 @@ pub enum AuditAction {
     CreateLogin,
     /// A Gateway's `PATCH /logins/{ref}`.
     UpdateLogin,
+    /// A tool on another machine asked for an Agent pairing (`keefast-agent connect`): allowed
+    /// when it was put to the Approvers, denied when it was refused at once. `pairing` is the
+    /// name it asked for, its claim, and `pairing_id` is empty.
+    PairingRequest,
+    /// A pairing request answered: allowed when an Approver approved it and the pairing was made,
+    /// denied when one denied it or nobody approved it in time.
+    Pair,
+    /// A pairing made for a request revoked: its requester couldn't write the tool's config, or
+    /// never took the token.
+    Revoke,
     /// One a later keefast logs and this one doesn't know.
     #[serde(other)]
     Other,
@@ -64,6 +74,9 @@ impl AuditAction {
             Self::Resolve => "resolve",
             Self::CreateLogin => "create_login",
             Self::UpdateLogin => "update_login",
+            Self::PairingRequest => "pairing_request",
+            Self::Pair => "pair",
+            Self::Revoke => "revoke",
             Self::Other => "other",
         }
     }
@@ -178,6 +191,15 @@ pub struct AuditRecord {
     /// Whom a Gateway said the call was for: its claim, unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_for: Option<ClaimedFor>,
+    /// The tool a pairing request named, by its id: the requester's claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The address a pairing request came from, as the host saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The Approver that answered a pairing request, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
 }
 
 impl AuditRecord {
@@ -203,6 +225,9 @@ impl AuditRecord {
             reason: None,
             decided_by: None,
             claimed_for: None,
+            tool: None,
+            source: None,
+            approver: None,
         }
     }
 }

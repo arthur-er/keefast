@@ -22,6 +22,7 @@
 //! keefast-agent pairing revoke-approver <name> [--admin-socket <path>]
 //! keefast-agent log [--lines <n>] [--admin-socket <path>]
 //! keefast-agent mcp
+//! keefast-agent connect <tool> --host <url> [--ca <path>] [--name <name>]
 //! keefast-agent run --env NAME=<Secret reference>... -- <program> [args...]
 //! keefast-agent store <Secret reference>#<field> < value
 //! ```
@@ -40,6 +41,18 @@ usage:
       unlocked. Give it the Agent pairing's token in $KEEFAST_AGENT_TOKEN. Configure it in the
       Agent, such as `claude mcp add keefast --env KEEFAST_AGENT_TOKEN=kfa_... --
       keefast-agent mcp`.
+
+  keefast-agent connect <tool> --host <url> [--ca <path>] [--name <name>]
+      Connects an AI tool on this machine to the Headless host at <url>: asks the host for an
+      Agent pairing, shows a code, and once you approve the request with that code on a
+      desktop keefast that approves for the host, choosing what the tool reaches and whether it
+      works unattended there, writes the tool's MCP config with the host's /mcp address and the
+      pairing's token. <tool> is claude-code, codex, cursor, vscode or gemini-cli. The config is
+      checked first and backed up before it changes; nothing is written if the request is
+      denied, expires or no Approver is online. --name names the pairing (the tool's name
+      otherwise). For a host with a self-signed certificate or its own CA, --ca names that
+      certificate's PEM file; --host and --ca default to $KEEFAST_AGENT_URL and
+      $KEEFAST_AGENT_CA.
 
   keefast-agent run --env NAME=<Secret reference>... -- <program> [args...]
       Runs <program> with the secrets the Secret references name in its environment, such as
@@ -150,6 +163,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("mcp") => mcp(&args[1..]),
+        Some("connect") => connect(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("store") => store(&args[1..]),
         #[cfg(unix)]
@@ -209,6 +223,164 @@ fn mcp(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `keefast-agent connect`: on any machine, as it only reaches a Headless host over HTTPS.
+fn connect(args: &[String]) -> ExitCode {
+    match connect_tool(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("keefast-agent: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn connect_tool(args: &[String]) -> Result<(), String> {
+    use keefast_agent::connect::{Home, Shell, Tool};
+    use keefast_agent::pairing_request_client::{
+        RemoteConnectError, RemoteHost, RequestError, connect_tool,
+    };
+
+    const NOTHING: &str = "Nothing was written.";
+    let mut tool = None;
+    let mut host = std::env::var("KEEFAST_AGENT_URL")
+        .ok()
+        .filter(|url| !url.is_empty());
+    let mut ca = std::env::var_os("KEEFAST_AGENT_CA")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from);
+    let mut name = String::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let mut value = || {
+            iter.next()
+                .cloned()
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
+        match arg.as_str() {
+            "--host" => host = Some(value()?),
+            "--ca" => ca = Some(std::path::PathBuf::from(value()?)),
+            "--name" => name = value()?,
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown option {flag}: see keefast-agent --help"));
+            }
+            id if tool.is_none() => tool = Some(id.to_owned()),
+            extra => return Err(format!("connect takes one tool, not also {extra}")),
+        }
+    }
+    let ids = || {
+        Tool::ALL
+            .into_iter()
+            .filter(|tool| tool.reaches_headless_host())
+            .map(Tool::id)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let tool = tool.ok_or_else(|| format!("connect needs a tool: one of {}", ids()))?;
+    let tool = Tool::from_id(&tool)
+        .ok_or_else(|| format!("keefast can't connect {tool}: give one of {}", ids()))?;
+    let host = host.ok_or("connect needs the Headless host's address: --host https://…")?;
+    let mut remote = RemoteHost::at(&host)?;
+    let ca = match ca {
+        None => None,
+        Some(path) => {
+            let pem = std::fs::read_to_string(&path).map_err(|error| {
+                format!(
+                    "the CA certificate {} can't be read: {error}",
+                    path.display()
+                )
+            })?;
+            remote = remote
+                .trusting(&pem)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            // The tool's shell reads it from wherever it runs.
+            Some(std::path::absolute(&path).unwrap_or(path))
+        }
+    };
+    let home = Home::for_current_user().ok_or("keefast can't find your home directory")?;
+    let connected = connect_tool(&home, tool, &remote, ca, &name, &mut |request| {
+        println!("Code: {}", request.code);
+        println!(
+            "Approve the request on a desktop keefast that approves for {host}, if it shows this \
+             code. It waits {} seconds.",
+            request.seconds_left
+        );
+    });
+    let connected = match connected {
+        Ok(connected) => connected,
+        Err(RemoteConnectError::Config(error)) => {
+            return Err(format!("{error}. Nothing was asked of the host."));
+        }
+        Err(RemoteConnectError::Request(error)) => {
+            let hint = match error {
+                RequestError::Expired => " Connect again, and approve it on your Approver sooner.",
+                _ => "",
+            };
+            return Err(format!("{error}.{hint} {NOTHING}"));
+        }
+        Err(RemoteConnectError::Write {
+            error,
+            pairing,
+            revoked,
+        }) => {
+            return Err(match revoked {
+                Ok(()) => format!(
+                    "{error}. The pairing “{pairing}” made for it is revoked on the host. {NOTHING}"
+                ),
+                Err(why) => format!(
+                    "{error}. The pairing “{pairing}” made for it couldn't be revoked on the host \
+                     ({why}): revoke it there by hand, with `keefast-agent pairing revoke` or in \
+                     the Vault's settings. {NOTHING}"
+                ),
+            });
+        }
+    };
+    let written = &connected.connected;
+    println!(
+        "Connected {} to {host} as the Agent pairing “{}”.",
+        tool.name(),
+        connected.pairing
+    );
+    if written.written == written.config {
+        println!(
+            "keefast wrote its keefast server into {}.",
+            written.config.display()
+        );
+    } else {
+        println!(
+            "keefast wrote its keefast server into {}, a link to {}, where the token now is.",
+            written.config.display(),
+            written.written.display()
+        );
+    }
+    if !written.backups.is_empty() {
+        let backups: Vec<String> = written
+            .backups
+            .iter()
+            .map(|backup| backup.display().to_string())
+            .collect();
+        println!("What it held before is in {}.", backups.join(", "));
+    }
+    match &written.shell {
+        Shell::Given { file } => println!(
+            "Its shell gets KEEFAST_AGENT_TOKEN and KEEFAST_AGENT_URL from {}, for keefast-agent \
+             run and store.",
+            file.display()
+        ),
+        Shell::NotGiven { reason } => println!(
+            "Its shell doesn't get KEEFAST_AGENT_TOKEN: {reason} For keefast-agent run and store, \
+             set it, and KEEFAST_AGENT_URL, yourself."
+        ),
+    }
+    for note in &written.notes {
+        println!("{note}");
+    }
+    println!(
+        "Restart {}, or reload its MCP servers, for it to see keefast.",
+        tool.name()
+    );
+    Ok(())
 }
 
 /// `keefast-agent run`: on Linux and Windows alike.
@@ -870,6 +1042,15 @@ mod operator {
             .filter_map(|(name, part)| part.as_ref().map(|part| format!("{name} {part}")))
             .collect();
             line += &format!(" for {} (claimed, unverified)", parts.join(", "));
+        }
+        if let Some(tool) = &record.tool {
+            line += &format!(" by {tool} (claimed, unverified)");
+        }
+        if let Some(source) = &record.source {
+            line += &format!(" from {source}");
+        }
+        if let Some(approver) = &record.approver {
+            line += &format!(" on the Approver {approver}");
         }
         line += match record.outcome {
             AuditOutcome::Allowed => "  allowed",

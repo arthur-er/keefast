@@ -24,6 +24,9 @@ fn record(n: i64) -> AuditRecord {
         reason: None,
         decided_by: Some(DecidingRule::AgentAccessDecision),
         claimed_for: None,
+        tool: None,
+        source: None,
+        approver: None,
     }
 }
 

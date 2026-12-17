@@ -66,7 +66,7 @@ const MAX_CLIENTS: usize = 256;
 /// A client never approved within this long is forgotten when room is needed.
 const UNAPPROVED_CLIENT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// The letters a consent code is made of: no 0/O, 1/I/L or U/V, which read alike.
-const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTWXYZ23456789";
+pub(crate) const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTWXYZ23456789";
 
 /// A client's registration request (RFC 7591 section 2), as far as keefast reads it.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1113,7 +1113,7 @@ fn normalise_code(code: &str) -> String {
         .collect()
 }
 
-fn random_text(bytes: usize) -> String {
+pub(crate) fn random_text(bytes: usize) -> String {
     let mut random = Zeroizing::new(vec![0u8; bytes]);
     getrandom::fill(&mut random).expect("the OS has randomness");
     URL_SAFE_NO_PAD.encode(&*random)

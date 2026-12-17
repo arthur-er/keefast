@@ -20,6 +20,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pairing_request::PairingRequestPrompt;
+
 /// Where a connected Approver's prompts stream from, as server-sent events: `prompt` and
 /// `dismissed`, each with an [`ApproverEvent`] as JSON.
 pub const APPROVER_EVENTS_PATH: &str = "/approver/events";
@@ -165,6 +167,15 @@ pub enum ApproverEvent {
         seconds_left: u32,
         consent: ConsentPrompt,
     },
+    /// A tool on another machine asks for an Agent pairing (`keefast-agent connect`): approve
+    /// it, choosing its Pairing scope and Unattended, if its code is the one the requester
+    /// shows, until it is answered, dismissed, or `seconds_left` pass. An Approver that doesn't
+    /// know this event ignores it.
+    PairingRequest {
+        id: String,
+        seconds_left: u32,
+        request: PairingRequestPrompt,
+    },
     /// The prompt was answered (here or by another Approver) or timed out: stop showing it.
     Dismissed { id: String },
 }
@@ -196,23 +207,39 @@ struct HubState {
     next: u64,
     approvers: HashMap<u64, Connected>,
     waiting: HashMap<String, Waiting>,
-    consents: HashMap<String, OfferedConsent>,
+    /// OAuth consents and pairing requests: nothing waits on them here.
+    offers: HashMap<String, Offered>,
 }
 
-struct OfferedConsent {
-    consent: ConsentPrompt,
+/// What an Approver is offered to approve, which nothing waits on in the hub.
+enum Offer {
+    Consent(ConsentPrompt),
+    PairingRequest(PairingRequestPrompt),
+}
+
+struct Offered {
+    offer: Offer,
     until: std::time::Instant,
 }
 
-impl OfferedConsent {
+impl Offered {
     fn event(&self, id: &str) -> ApproverEvent {
-        ApproverEvent::Consent {
-            id: id.to_owned(),
-            seconds_left: whole_seconds(
-                self.until
-                    .saturating_duration_since(std::time::Instant::now()),
-            ),
-            consent: self.consent.clone(),
+        let id = id.to_owned();
+        let seconds_left = whole_seconds(
+            self.until
+                .saturating_duration_since(std::time::Instant::now()),
+        );
+        match &self.offer {
+            Offer::Consent(consent) => ApproverEvent::Consent {
+                id,
+                seconds_left,
+                consent: consent.clone(),
+            },
+            Offer::PairingRequest(request) => ApproverEvent::PairingRequest {
+                id,
+                seconds_left,
+                request: request.clone(),
+            },
         }
     }
 }
@@ -285,8 +312,8 @@ impl ApproverHub {
             tell(&self.prompt_event(id, waiting));
         }
         let now = std::time::Instant::now();
-        state.consents.retain(|_, offered| offered.until > now);
-        for (id, offered) in &state.consents {
+        state.offers.retain(|_, offered| offered.until > now);
+        for (id, offered) in &state.offers {
             tell(&offered.event(id));
         }
         state.next += 1;
@@ -302,6 +329,11 @@ impl ApproverHub {
             hub: Arc::clone(self),
             id,
         }
+    }
+
+    /// How long a prompt waits for an answer.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Whether any Approver is connected.
@@ -324,19 +356,35 @@ impl ApproverHub {
     /// to approve as `id`. Nothing waits on it here: the answer goes to the host's OAuth
     /// server, which [`Self::withdraw_consent`]s it.
     pub fn offer_consent(&self, id: &str, consent: ConsentPrompt, lasts: Duration) {
-        let offered = OfferedConsent {
-            consent,
+        self.offer(id, Offer::Consent(consent), lasts);
+    }
+
+    /// Shows every Approver, and each that connects within `lasts`, a pairing request as `id`.
+    /// Nothing waits on it here: the answer goes to the host, which [`Self::withdraw`]s it.
+    pub fn offer_pairing_request(&self, id: &str, request: PairingRequestPrompt, lasts: Duration) {
+        self.offer(id, Offer::PairingRequest(request), lasts);
+    }
+
+    fn offer(&self, id: &str, offer: Offer, lasts: Duration) {
+        let offered = Offered {
+            offer,
             until: std::time::Instant::now() + lasts,
         };
         let mut state = self.state();
         broadcast(&state, &offered.event(id));
-        state.consents.insert(id.to_owned(), offered);
+        state.offers.insert(id.to_owned(), offered);
     }
 
     /// Tells every Approver to dismiss the consent `id`: approved, denied, or expired.
     pub fn withdraw_consent(&self, id: &str) {
+        self.withdraw(id);
+    }
+
+    /// Tells every Approver to dismiss the consent or pairing request `id`: approved, denied,
+    /// or expired.
+    pub fn withdraw(&self, id: &str) {
         let mut state = self.state();
-        if state.consents.remove(id).is_some() {
+        if state.offers.remove(id).is_some() {
             broadcast(&state, &ApproverEvent::Dismissed { id: id.to_owned() });
         }
     }

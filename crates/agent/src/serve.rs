@@ -213,6 +213,7 @@ fn router(host: Arc<HeadlessHost>, stop: CancellationToken, tls: bool) -> Router
     agents
         .merge(approvers)
         .merge(crate::gateway_endpoint::router(Arc::clone(&host)))
+        .merge(crate::pairing_request_endpoint::router(Arc::clone(&host)))
         .merge(crate::oauth_endpoint::router(host, tls))
 }
 
@@ -263,6 +264,7 @@ async fn approver_events(State(host): State<Arc<HeadlessHost>>, headers: HeaderM
         let name = match &event {
             ApproverEvent::Prompt { .. } => "prompt",
             ApproverEvent::Consent { .. } => "consent",
+            ApproverEvent::PairingRequest { .. } => "pairing_request",
             ApproverEvent::Dismissed { .. } => "dismissed",
         };
         let json = serde_json::to_string(&event).expect("an event is plain JSON");

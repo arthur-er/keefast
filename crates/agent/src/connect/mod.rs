@@ -638,44 +638,47 @@ pub fn found(home: &Home, tool: Tool) -> Result<Option<Found>, ConnectError> {
     }))
 }
 
-/// Checks that `tool`'s config can be changed: that it leads nowhere outside its directory and
-/// reads as the tool reads it. What it holds for keefast, if anything, is returned.
+/// Checks that `tool`'s config can be changed: that it leads nowhere outside its directory,
+/// reads as the tool reads it, and would hold a `keefast` server reaching `target` once
+/// [`connect`] changed it, as when it names no key twice. Nothing is written. What it holds for
+/// keefast, if anything, is returned.
 pub fn check(home: &Home, tool: Tool, target: &Target) -> Result<Option<Found>, ConnectError> {
     if matches!(target, Target::HeadlessHost { .. }) && !tool.reaches_headless_host() {
         return Err(ConnectError::NoHeadlessHost(tool.name()));
     }
-    found(home, tool)
-}
-
-/// Adds the `keefast` server reaching `target` with `token` to `tool`'s config under `home`, or
-/// replaces the one there, keeping everything else; and gives the tool's shell the token where
-/// the tool allows it. The new text is read as the tool reads it before it is written: if it
-/// doesn't hold the server as it should, as when the file names a key twice, nothing is
-/// written. The In-app host's command must be there.
-///
-/// A shell's variables that can't be given, as in a settings file that can't be read, don't
-/// undo the server: the result says why the shell didn't get them.
-pub fn connect(
-    home: &Home,
-    tool: Tool,
-    target: &Target,
-    token: &str,
-) -> Result<Connected, ConnectError> {
-    if let Target::InAppHost { command, .. } = target
-        && !command.is_file()
-    {
-        return Err(ConnectError::NoCommand {
-            path: command.clone(),
-        });
-    }
-    let server = server(Some(tool), target, token)?;
-    let expected = server.to_value();
+    let found = found(home, tool)?;
     let place = tool.place(home);
     let file = files::open(&place.path, &place.boundary)?;
-    let replaced = match server_in(file.text.as_deref(), place.format, &place.path)? {
-        None => Replaced::Nothing,
-        Some(old) => token_in(&old).map_or(Replaced::WithoutToken, Replaced::Token),
-    };
+    // A token of the shape a real one has, which is never written.
+    edited(
+        tool,
+        &place,
+        file.text.as_deref(),
+        target,
+        "kfa_checking-the-config-only",
+    )?;
+    Ok(found)
+}
+
+/// A config's new text, and what its tool's shell gets.
+struct Edited {
+    text: String,
+    shell: Shell,
+    notes: Vec<String>,
+}
+
+/// The text of `tool`'s config at `place`, now `text`, with the `keefast` server reaching
+/// `target` with `token`, and for Codex its shell's variables, read back as the tool reads it: if
+/// it doesn't hold the server as it should, as when the file names a key twice, an error.
+fn edited(
+    tool: Tool,
+    place: &Place,
+    text: Option<&str>,
+    target: &Target,
+    token: &str,
+) -> Result<Edited, ConnectError> {
+    let server = server(Some(tool), target, token)?;
+    let expected = server.to_value();
     let variables = target.shell_variables(token);
     let mut notes = Vec::new();
     let mut shell = match tool.shell() {
@@ -688,7 +691,7 @@ pub fn connect(
     };
     let text = match place.format {
         Format::Json(dialect) => json::edit(
-            file.text.as_deref(),
+            text,
             dialect,
             &[Edit {
                 at: SERVERS,
@@ -698,8 +701,7 @@ pub fn connect(
         )
         .map_err(unparseable(&place.path))?,
         Format::Toml => {
-            let mut document =
-                codex::parse(file.text.as_deref()).map_err(unparseable(&place.path))?;
+            let mut document = codex::parse(text).map_err(unparseable(&place.path))?;
             codex::set_server(&mut document, SERVER_NAME, Some(&server))
                 .map_err(unparseable(&place.path))?;
             let mut with_shell = document.clone();
@@ -725,8 +727,46 @@ pub fn connect(
     };
     let holds = server_in(Some(&text), place.format, &place.path)?;
     if holds.as_ref() != Some(&expected) {
-        return Err(ConnectError::NotEditable { path: place.path });
+        return Err(ConnectError::NotEditable {
+            path: place.path.clone(),
+        });
     }
+    Ok(Edited { text, shell, notes })
+}
+
+/// Adds the `keefast` server reaching `target` with `token` to `tool`'s config under `home`, or
+/// replaces the one there, keeping everything else; and gives the tool's shell the token where
+/// the tool allows it. The new text is read as the tool reads it before it is written: if it
+/// doesn't hold the server as it should, as when the file names a key twice, nothing is
+/// written. The In-app host's command must be there.
+///
+/// A shell's variables that can't be given, as in a settings file that can't be read, don't
+/// undo the server: the result says why the shell didn't get them.
+pub fn connect(
+    home: &Home,
+    tool: Tool,
+    target: &Target,
+    token: &str,
+) -> Result<Connected, ConnectError> {
+    if let Target::InAppHost { command, .. } = target
+        && !command.is_file()
+    {
+        return Err(ConnectError::NoCommand {
+            path: command.clone(),
+        });
+    }
+    let place = tool.place(home);
+    let file = files::open(&place.path, &place.boundary)?;
+    let replaced = match server_in(file.text.as_deref(), place.format, &place.path)? {
+        None => Replaced::Nothing,
+        Some(old) => token_in(&old).map_or(Replaced::WithoutToken, Replaced::Token),
+    };
+    let variables = target.shell_variables(token);
+    let Edited {
+        text,
+        mut shell,
+        mut notes,
+    } = edited(tool, &place, file.text.as_deref(), target, token)?;
     let mut backups = Vec::new();
     backups.extend(files::write(&file, &text, &home.backups_of(tool), true)?);
     if let Some(shell_place) = tool.shell_place(home) {

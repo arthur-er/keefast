@@ -851,6 +851,40 @@ fn a_config_naming_keefast_or_its_servers_twice_is_never_written() {
 }
 
 #[test]
+fn checking_a_config_connect_couldnt_change_refuses_it_and_writes_nothing() {
+    let text = r#"{"mcpServers": {"keefast": {"command": "a"}, "keefast": {"command": "b"}}}"#;
+    for target in [local(&temp_home()), remote()] {
+        let home = temp_home();
+        let path = install(&home.home, Tool::Cursor, text);
+
+        let refused = connect::check(&home.home, Tool::Cursor, &target);
+
+        assert!(
+            matches!(
+                refused,
+                Err(ConnectError::NotEditable { .. } | ConnectError::Unparseable { .. })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(backups_of(&home, Tool::Cursor).is_empty());
+    }
+}
+
+#[test]
+fn checking_a_config_connect_can_change_writes_nothing() {
+    let home = temp_home();
+    let text = config_fixture(Tool::Codex);
+    let path = install(&home.home, Tool::Codex, &text);
+
+    let checked = connect::check(&home.home, Tool::Codex, &remote()).unwrap();
+
+    assert!(checked.is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert!(backups_of(&home, Tool::Codex).is_empty());
+}
+
+#[test]
 fn disconnect_never_says_it_took_out_a_keefast_server_still_there() {
     let server = format!(r#"{{"command": "a", "env": {{"KEEFAST_AGENT_TOKEN": "{TOKEN}"}}}}"#);
     let docs = r#"{"command": "echo"}"#;

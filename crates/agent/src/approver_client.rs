@@ -21,6 +21,9 @@ use crate::approver::{
     APPROVER_ACTIVITY_PATH, APPROVER_CONSENTS_PATH, APPROVER_EVENTS_PATH, APPROVER_PROMPTS_PATH,
     AgentPrompt, ApproverAnswer, ApproverEvent, ConsentAnswer, ConsentPrompt,
 };
+use crate::pairing_request::{
+    APPROVER_PAIRING_REQUESTS_PATH, PairingRequestAnswer, PairingRequestPrompt,
+};
 
 /// A Headless host an Approver is paired with.
 #[derive(Clone)]
@@ -76,6 +79,13 @@ pub enum ApproverClientEvent {
         id: String,
         seconds_left: u32,
         consent: ConsentPrompt,
+    },
+    /// A tool on another machine asks for an Agent pairing (`keefast-agent connect`): approve it
+    /// if its code is the one the requester shows, choosing what it reaches.
+    PairingRequest {
+        id: String,
+        seconds_left: u32,
+        request: PairingRequestPrompt,
     },
     Dismissed {
         id: String,
@@ -162,13 +172,33 @@ pub fn answer_consent(
     id: &str,
     answer: &ConsentAnswer,
 ) -> Result<(), AnswerPromptError> {
+    let body = serde_json::to_string(answer).expect("an answer is plain JSON");
+    post_answer(host, &format!("{APPROVER_CONSENTS_PATH}/{id}"), body)
+}
+
+/// Answers the pairing request `id` on `host`: approving makes the pairing `answer` describes.
+pub fn answer_pairing_request(
+    host: &AgentHost,
+    id: &str,
+    answer: &PairingRequestAnswer,
+) -> Result<(), AnswerPromptError> {
+    let body = serde_json::to_string(answer).expect("an answer is plain JSON");
+    post_answer(
+        host,
+        &format!("{APPROVER_PAIRING_REQUESTS_PATH}/{id}"),
+        body,
+    )
+}
+
+/// POSTs an answer to `path`: refused as asked, the host's reason.
+fn post_answer(host: &AgentHost, path: &str, body: String) -> Result<(), AnswerPromptError> {
     let agent = host.agent(Duration::from_secs(15), Duration::from_secs(15));
-    let url = format!("{}{APPROVER_CONSENTS_PATH}/{id}", host.base());
+    let url = format!("{}{path}", host.base());
     let mut response = agent
         .post(&url)
         .header("Authorization", &host.authorization())
         .header("Content-Type", "application/json")
-        .send(serde_json::to_string(answer).expect("an answer is plain JSON"))
+        .send(body)
         .map_err(|error| AnswerPromptError::Unreachable(error.to_string()))?;
     match response.status().as_u16() {
         200..=299 => Ok(()),
@@ -322,6 +352,15 @@ fn read_stream(
                     id,
                     seconds_left,
                     consent,
+                }),
+                Ok(ApproverEvent::PairingRequest {
+                    id,
+                    seconds_left,
+                    request,
+                }) => on_event(ApproverClientEvent::PairingRequest {
+                    id,
+                    seconds_left,
+                    request,
                 }),
                 Ok(ApproverEvent::Dismissed { id }) => {
                     on_event(ApproverClientEvent::Dismissed { id });
