@@ -183,7 +183,8 @@ decides:
    approve `curl`, and a remembered deny wins over a Standing approval.
 2. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
    carries one (see [Working unattended](#working-unattended)).
-3. The Vault's **Default agent policy**.
+3. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
+   itself; set it in keefast on a desktop, under Vault settings → Agents.
 
 Shells and interpreters (`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can
 run anything, so no decision for them is ever remembered, and they ask unless a Standing approval
@@ -224,6 +225,15 @@ nothing until the Group is back.
 Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
 `Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
 Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
+A Vault an older keefast saved with a Default agent policy of always allow keeps working
+unattended: when the host unlocks it, and after any Merge that brings always allow back, it gives
+each Agent pairing that isn't revoked a Standing approval on its own subgroup and on each Group
+of its scope it reaches, with no end date and the shells box unticked, sets the policy to ask, and
+saves the Vault file at once. It never touches a Group the pairing already has an approval for,
+or had one removed from, and leaves Gateway pairings alone. If the Vault file can't be saved, the
+host still decides each use by the migrated settings and saves them with its next save; always
+allow never allows anything by itself.
+
 An approval written by a later keefast that this one can't read in full allows nothing and,
 like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
 Removing an approval holds from the next request, once the host has Merged the Vault file, as
