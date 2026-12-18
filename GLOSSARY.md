@@ -211,7 +211,7 @@ A pairing's approval, given by the user ahead of time, to use the Entries in one
 _Avoid_: Auto-allow, trusted subgroup, pre-authorization
 
 **Unattended**:
-What an Agent pairing is in the Groups where it has a Standing approval in force: its uses there aren't asked about. It is the switch in Connect that gives that approval, and what the pairing's row in Vault settings says; it is a way of saying the pairing has a Standing approval, not a setting or a state of its own.
+What an Agent pairing is in the Groups where it has a Standing approval in force: its uses there aren't asked about, except of an Entry marked Always ask. It is the switch in Connect that gives that approval, and what the pairing's row in Vault settings says; it is a way of saying the pairing has a Standing approval, not a setting or a state of its own.
 _Avoid_: Always allow, auto-allow, trusted, autonomous
 
 **Handle**:
