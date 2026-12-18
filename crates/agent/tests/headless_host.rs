@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use keefast_agent::admin::{AdminErrorKind, AdminGroup, AdminReply, AdminRequest, AdminSocket};
+use keefast_agent::admin::{
+    AdminErrorKind, AdminGroup, AdminReply, AdminRequest, AdminSocket, PairingCreate,
+};
 use keefast_agent::host::{HeadlessHost, HostConfig, HostState, UnattendedUnlock};
 use keefast_agent::{
     AgentCredential, AgentDecision, AgentSettingsExt, AgentUse, DefaultAgentPolicy, NewAgentPairing,
@@ -337,4 +339,46 @@ fn a_vault_with_agent_pairings_and_decisions_round_trips_through_serve_unchanged
         Some(AgentDecision::Allow)
     );
     assert_eq!(std::fs::read(&file.path).unwrap(), before);
+}
+
+#[test]
+fn pairing_list_names_no_group_hidden_from_agents_and_pairing_add_refuses_one() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let agents = desktop.create_group(vault, root, "Agents").unwrap();
+    let dev = desktop.create_group(vault, root, "Dev").unwrap();
+    let private = desktop.create_group(vault, root, "Private").unwrap();
+    desktop.create_group(vault, private, "Mail").unwrap();
+    desktop.set_agent_group(vault, agents).unwrap();
+    desktop
+        .create_agent_pairing(vault, "claude", vec![dev, private], false)
+        .unwrap();
+    desktop
+        .set_group_hidden_from_agents(vault, private, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    drop(desktop);
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+
+    let listed = served.ask(&AdminRequest::PairingList);
+    let refused = served.ask(&AdminRequest::PairingCreate(PairingCreate {
+        name: "codex".to_owned(),
+        reads: vec!["Private/Mail".to_owned()],
+        can_create: false,
+        agent_group: None,
+        kind: keefast_agent::PairingKind::Agent,
+    }));
+
+    let AdminReply::Pairings { pairings, .. } = listed else {
+        panic!("expected the pairings, got {listed:?}");
+    };
+    assert_eq!(pairings[0].reads, ["Dev"]);
+    let AdminReply::Error { kind, message } = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert_eq!(kind, AdminErrorKind::Pairing);
+    assert!(message.contains("Hidden from Agents"), "{message}");
 }

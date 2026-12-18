@@ -8,8 +8,8 @@
 //!
 //! An Agent sees only the Entries in its pairing's own subgroup of the Agent group and in the
 //! Groups it was given, anywhere in the Vault and up to the whole Vault, with their subgroups,
-//! never the Recycle Bin's: its [`PairingScope`] (ADR 0016), which a Gateway pairing's session
-//! shares. It never sees an Entry's notes:
+//! never the Recycle Bin's and never one Hidden from Agents: its [`PairingScope`] (ADR 0016),
+//! which a Gateway pairing's session shares. It never sees an Entry's notes:
 //! they are where prompt injection would hide, and they often hold secrets themselves. Each
 //! request reads the pairing afresh from the Vault, so revoking one takes effect at once.
 //!
@@ -1356,8 +1356,8 @@ fn redact(secrets: &[Zeroizing<Vec<u8>>], text: &str) -> String {
 }
 
 /// The Agent pairings that can use `entry`: those whose own subgroup, or a subgroup they read,
-/// holds it. The desktop app's Entry editor offers decisions for these; Gateway pairings take
-/// none, so they aren't among them.
+/// holds it; none while it is Hidden from Agents. The desktop app's Entry editor offers
+/// decisions for these; Gateway pairings take none, so they aren't among them.
 pub fn pairings_reading(vault: &Vault, entry: EntryId) -> Vec<AgentPairing> {
     AgentSettings::of(vault)
         .pairings()

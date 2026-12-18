@@ -15,7 +15,8 @@ vi.mock("@/api", () => ({
   },
 }));
 
-const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText } = await import("./AgentSettings");
+const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText, ownSubgroupHiddenText } =
+  await import("./AgentSettings");
 const { api } = await import("@/api");
 
 const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false };
@@ -37,6 +38,7 @@ const settings: AgentSettingsView = {
   ],
   pairings: [claude],
   gateways: [agentes],
+  hiddenGroups: [],
 };
 
 afterEach(() => {
@@ -286,5 +288,59 @@ describe("a Gateway pairing's row", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Whole Vault" }));
 
     await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared", "github"], true));
+  });
+});
+
+describe("a Group Hidden from Agents in a pairing's Access popover", () => {
+  function openAccess(scope: string[]) {
+    vi.mocked(api.setAgentPairingAccess).mockResolvedValue(null);
+    const hidden = { ...settings, gateways: [{ ...agentes, scope }], hiddenGroups: ["github"] };
+    const section = gatewaysSection(1, hidden);
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+  }
+
+  it("shows one the scope holds ticked and labelled, and takes it out when unticked", async () => {
+    openAccess(["shared", "github"]);
+    const github = await screen.findByRole("checkbox", { name: /^GitHub/ });
+
+    expect(github.getAttribute("aria-checked")).toBe("true");
+    expect((github as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("· Hidden from Agents")).toBeTruthy();
+    fireEvent.click(github);
+
+    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared"], true));
+  });
+
+  it("leaves one the scope doesn't hold unticked, and it can't be given", async () => {
+    openAccess(["shared"]);
+    const github = await screen.findByRole("checkbox", { name: /^GitHub/ });
+
+    expect(github.getAttribute("aria-checked")).toBe("false");
+    expect((github as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("· Hidden from Agents")).toBeTruthy();
+  });
+});
+
+describe("a pairing whose own subgroup is Hidden from Agents", () => {
+  it("says on an Agent's row that it reads and creates nothing there, marked or below a Group marked", () => {
+    const line = "Its own subgroup is Hidden from Agents, so it reads and creates nothing there";
+
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["claude"] }, "agent")).toBe(line);
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["agents"] }, "agent")).toBe(line);
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["dev"] }, "agent")).toBeNull();
+    expect(ownSubgroupHiddenText(claude, settings, "agent")).toBeNull();
+  });
+
+  it("says so on a Gateway's row, and nothing on one whose own subgroup isn't", () => {
+    const line = "Its own subgroup is Hidden from Agents, so it reads and writes nothing there";
+    const section = gatewaysSection(1, { ...settings, hiddenGroups: ["agentes"] });
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    expect(screen.getByText(line)).toBeTruthy();
+    cleanup();
+    const shown = gatewaysSection(1, settings);
+    render(<>{shown.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+    expect(screen.queryByText(line)).toBeNull();
   });
 });

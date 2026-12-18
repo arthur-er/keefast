@@ -70,7 +70,7 @@ pub use audit::{
 };
 pub use scope::{
     GroupPathError, Lookup, PairingScope, Readable, ReferenceError, ScopeError, WHOLE_VAULT,
-    group_at_path, group_path,
+    group_at_path, group_path, hidden_group, in_hidden_group,
 };
 pub use session::{
     AgentError, AgentReply, AgentRequest, AgentSession, CreateEntry, SecretListing,

@@ -31,19 +31,20 @@ const settings: AgentSettingsView = {
   ],
   pairings: [],
   gateways: [],
+  hiddenGroups: [],
 };
 
 const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false };
 
 const ON_DEV: StandingApprovalView = { group: "dev", path: "Dev", inScope: true, readable: true, endsAt: null, ended: false, shells: false };
 
-function show(approvals: StandingApprovalView[]) {
+function show(approvals: StandingApprovalView[], given: AgentSettingsView = settings) {
   vi.mocked(api.getStandingApprovals).mockResolvedValue(approvals);
   vi.mocked(api.setStandingApproval).mockResolvedValue(null);
   vi.mocked(api.removeStandingApproval).mockResolvedValue(null);
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <StandingApprovalsDialog vault={1} settings={settings} pairing={claude} onClose={() => {}} />
+      <StandingApprovalsDialog vault={1} settings={given} pairing={claude} onClose={() => {}} />
     </QueryClientProvider>,
   );
 }
@@ -176,6 +177,49 @@ describe("an Agent pairing's Standing approvals", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove the Standing approval on Dev" }));
 
     await waitFor(() => expect(api.removeStandingApproval).toHaveBeenCalledWith(1, "p1", "dev"));
+  });
+});
+
+describe("a Standing approval on a Group Hidden from Agents", () => {
+  const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["ci"] };
+  const ON_CI: StandingApprovalView = { ...ON_DEV, group: "ci", path: "Dev/CI" };
+
+  it("is listed as Hidden from Agents, allowing nothing while it is, and can be removed but not changed", async () => {
+    show([ON_DEV, ON_CI], hidden);
+
+    const list = await screen.findByRole("list", { name: "Standing approvals" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows[0]!.textContent).not.toContain("Hidden from Agents");
+    expect(rows[1]!.textContent).toContain("· Hidden from Agents");
+    expect(rows[1]!.textContent).toContain("Allows nothing while it is");
+    expect(screen.queryByRole("button", { name: "Change the Standing approval on Dev/CI" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove the Standing approval on Dev/CI" }));
+
+    await waitFor(() => expect(api.removeStandingApproval).toHaveBeenCalledWith(1, "p1", "ci"));
+  });
+
+  it("can't be added: with every Group the pairing reaches hidden, there is nowhere to add one", async () => {
+    show([], { ...settings, hiddenGroups: ["claude", "dev"] });
+
+    const add = await screen.findByRole("button", { name: /Add a Standing approval/ });
+    await waitFor(() => expect(api.getStandingApprovals).toHaveBeenCalled());
+    await screen.findByText(/No Standing approval/);
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("makes no pairing's row say it works unattended", async () => {
+    vi.mocked(api.getStandingApprovals).mockResolvedValue([ON_CI]);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <UnattendedLine vault={1} pairing="p1" hidden={new Set(["ci"])} />
+        <div>rendered</div>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("rendered");
+    await waitFor(() => expect(api.getStandingApprovals).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Works unattended/)).toBeNull();
   });
 });
 

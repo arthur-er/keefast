@@ -83,7 +83,9 @@ keefast-agent pairing revoke codex                      # its token stops workin
 **once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
 root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
 share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
-mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`.
+mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
+neither is a Group or an Entry marked **Hidden from Agents** in the desktop app, nor anything
+in such a Group: `--read` refuses a hidden Group, and `pairing list` doesn't name one.
 `--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
 that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
 pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
@@ -119,7 +121,9 @@ Approve that code either
   ```
 
   Without `--name`, the pairing is named as the client calls itself. Here `--read` names a
-  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. To
+  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. A
+  subgroup Hidden from Agents is refused here as `--read` refuses it there, and the Approver's
+  dialog doesn't offer it. To
   give an OAuth-paired Agent Groups elsewhere, or the whole Vault, change its scope afterwards in
   Vault settings → Agents.
 

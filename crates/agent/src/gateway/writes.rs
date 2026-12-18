@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::items::{GatewayItem, ItemDetails, LOGIN_TAG, gateway_item, is_https};
 use super::session::{Call, GatewayError, GatewaySession};
 use crate::audit::{AuditAction, ClaimedFor};
-use crate::scope::PairingScope;
+use crate::scope::{PairingScope, hidden_group};
 use crate::{AgentPairing, PairingKind, VaultAccess};
 
 /// The longest title a login may have, in characters: agentes-chat drops an item with a longer
@@ -231,6 +231,10 @@ impl GatewaySession {
                     let pairing = scope.pairing();
                     let refusal = if !pairing.can_create() {
                         Some("the pairing may not write")
+                    } else if scope.own_path().is_none()
+                        && hidden_group(scope.vault(), scope.settings(), pairing.group())
+                    {
+                        Some("the pairing's own subgroup is Hidden from Agents")
                     } else if scope.own_path().is_none() {
                         Some("the pairing's own subgroup is gone")
                     } else {
