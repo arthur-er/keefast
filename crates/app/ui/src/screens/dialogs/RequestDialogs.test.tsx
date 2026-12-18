@@ -546,6 +546,12 @@ describe("a tool on another machine asking an Agent host for a pairing", () => {
     expect(screen.getByRole("note").textContent).toMatch(/2 more requests wait: the code you have may be for one of them\./);
   });
 
+  it("says, when one more waits, that the code may be for it", () => {
+    show(pairingRequest({ more: 1 }));
+
+    expect(screen.getByRole("note").textContent).toMatch(/1 more request waits: the code you have may be for it\./);
+  });
+
   it("says nothing of other requests when none wait", () => {
     show(pairingRequest());
 

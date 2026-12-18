@@ -888,7 +888,8 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
             <span>
               This keefast didn't ask for it: anyone who can reach {request.hostName} can ask. Type the code <code>keefast-agent connect</code> printed
               on the machine you are connecting. Don't recognise it? Deny it: denying needs no code.
-              {request.more > 0 && ` ${request.more} more ${request.more === 1 ? "request waits" : "requests wait"}: the code you have may be for one of them.`}
+              {request.more > 0 &&
+                ` ${request.more} more ${request.more === 1 ? "request waits: the code you have may be for it." : "requests wait: the code you have may be for one of them."}`}
             </span>
           </div>
           <div className="field">
