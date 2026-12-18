@@ -1,6 +1,8 @@
 // What Vault settings → Agents shows of an Agent pairing's Standing approvals (ADR 0016): the
 // Groups it may use unattended, each with its end date and its shells box, and the Groups a new
-// one can go on: those the pairing reaches.
+// one can go on: those the pairing reaches. A Group Hidden from Agents, or one below it, is
+// reached by no pairing: no new approval goes on it, and one already there allows nothing while
+// it is, as the scope picker shows such a Group never reached.
 //
 // An end date is a day the user picks. The approval allows through the end of that day in this
 // computer's time zone: it is stored as the instant the next day starts here, which every host
@@ -9,13 +11,18 @@
 
 import type { AgentPairingView, AgentSettingsView, GroupId, ScopeGroup, StandingApprovalView } from "@/bindings";
 
+import { hiddenGroups } from "./hidden";
 import { isWholeVault, scopeMarks } from "./PairingScope";
+
+/** No Group Hidden from Agents. */
+const NONE_HIDDEN: ReadonlySet<GroupId> = new Set();
 
 /** The Groups a Standing approval can go on for `pairing`: those it reaches, in tree order. */
 export function approvableGroups(settings: AgentSettingsView, pairing: AgentPairingView): ScopeGroup[] {
-  if (isWholeVault(settings, pairing.scope)) return settings.groups;
+  const hidden = hiddenGroups(settings);
+  if (isWholeVault(settings, pairing.scope)) return settings.groups.filter((group) => !hidden.has(group.id));
   const marks = scopeMarks(settings, pairing.group, pairing.scope);
-  return settings.groups.filter((group) => (marks.get(group.id) ?? "out") !== "out");
+  return settings.groups.filter((group) => !hidden.has(group.id) && (marks.get(group.id) ?? "out") !== "out");
 }
 
 /** A Group as an approval names it: its path from the root, the Whole Vault for the root. */
@@ -89,15 +96,17 @@ export function endText(approval: Shown, now = Date.now() / 1000): string {
   return ended ? `Ended ${moment}` : `Until ${moment}`;
 }
 
-/** Whether an approval still lets the pairing work unattended at `now`. */
-export function inForce(approval: StandingApprovalView, now = Date.now() / 1000): boolean {
-  return approval.readable && approval.inScope && !hasEnded(approval, now);
+/** Whether an approval still lets the pairing work unattended at `now`: never on a Group in
+ * `hidden`, Hidden from Agents. */
+export function inForce(approval: StandingApprovalView, now = Date.now() / 1000, hidden = NONE_HIDDEN): boolean {
+  return approval.readable && approval.inScope && !hidden.has(approval.group) && !hasEnded(approval, now);
 }
 
 /** Whether an approval allows nothing, yet still answers for its Group, ended or unreadable: its
- * Entries ask, whatever an approval on a Group above allows. */
-export function holdsBack(approval: StandingApprovalView, now = Date.now() / 1000): boolean {
-  return approval.inScope && !inForce(approval, now);
+ * Entries ask, whatever an approval on a Group above allows. Not one on a Group in `hidden`,
+ * whose Entries no pairing reaches at all. */
+export function holdsBack(approval: StandingApprovalView, now = Date.now() / 1000, hidden = NONE_HIDDEN): boolean {
+  return approval.inScope && !hidden.has(approval.group) && !inForce(approval, now, hidden);
 }
 
 /** Whether the Group at `path` is inside the one at `above`. */
@@ -107,13 +116,13 @@ function inside(path: string, above: string): boolean {
 
 /** What a pairing's row says of its Standing approvals at `now`, or null when none is in force:
  * the Groups it works unattended in, and those inside them that ask all the same. */
-export function unattendedText(approvals: readonly StandingApprovalView[], now = Date.now() / 1000): string | null {
-  const live = approvals.filter((approval) => inForce(approval, now));
+export function unattendedText(approvals: readonly StandingApprovalView[], now = Date.now() / 1000, hidden = NONE_HIDDEN): string | null {
+  const live = approvals.filter((approval) => inForce(approval, now, hidden));
   if (live.length === 0) return null;
   const names = (some: readonly StandingApprovalView[]) => some.map((approval) => groupLabel(approval.path)).join(", ");
   const except = approvals.filter(
     (approval) =>
-      holdsBack(approval, now) && approval.path !== null && live.some((above) => above.path !== null && inside(approval.path!, above.path)),
+      holdsBack(approval, now, hidden) && approval.path !== null && live.some((above) => above.path !== null && inside(approval.path!, above.path)),
   );
   return `Works unattended in ${names(live)}${except.length > 0 ? `, except ${names(except)}` : ""}`;
 }

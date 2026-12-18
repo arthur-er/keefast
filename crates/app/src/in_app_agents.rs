@@ -448,6 +448,222 @@ mod tests {
         assert!(app.core.agent_hosts().front().is_none());
     }
 
+    fn use_github(app: &App) -> Result<String, AgentError> {
+        let reply = handle(
+            &app.core,
+            &app.token,
+            AgentRequest::UseSecrets(UseSecrets {
+                references: vec!["Agents/claude/GitHub#password".to_owned()],
+                command: vec!["gh".to_owned()],
+            }),
+        )?;
+        Ok(reply.into_values()[0].value().to_owned())
+    }
+
+    fn set_always_allow(workspace: &mut Workspace, vault: VaultId) {
+        workspace
+            .set_vault_custom_data(
+                vault,
+                &[(
+                    "keefast_DEFAULT_AGENT_POLICY".to_owned(),
+                    "allow".to_owned(),
+                )],
+            )
+            .unwrap();
+    }
+
+    /// Whether the last use in the Vault's Activity was allowed by a Standing approval.
+    fn last_use_by_standing_approval(app: &App) -> bool {
+        let records = activity(&app.core, app.vault, 10).unwrap();
+        records.last().is_some_and(|record| {
+            record.outcome == keefast_agent::AuditOutcome::Allowed
+                && record.decided_by == Some(keefast_agent::DecidingRule::StandingApproval)
+        })
+    }
+
+    #[test]
+    fn unlocking_a_vault_saved_with_always_allow_lets_its_agents_work_unasked() {
+        let app = app();
+        let location = app.core.read(|workspace| {
+            let open = workspace.vault(app.vault).unwrap();
+            open.location().clone()
+        });
+        app.core.update(|workspace| {
+            set_always_allow(workspace, app.vault);
+            workspace.save_vault(app.vault).unwrap();
+        });
+        app.core
+            .lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+
+        let pending = app
+            .core
+            .read(|workspace| {
+                workspace.begin_open(location, UnlockSecrets::password("fixture-password"))
+            })
+            .unwrap();
+        let unlocked = app.core.add_unlocked(pending.unlock().unwrap());
+
+        assert_eq!(unlocked, Some(app.vault));
+        assert_eq!(use_github(&app).unwrap(), "ghp_s3cr3t-value-0123456789");
+        assert!(app.core.agent_hosts().front().is_none());
+        assert!(last_use_by_standing_approval(&app));
+    }
+
+    /// The Vault file as another keefast reads it: its stored Default agent policy, and the
+    /// Groups the pairing `claude` has Standing approvals on, by name.
+    fn saved_migration(app: &App, location: &VaultLocation) -> (Option<String>, Vec<String>) {
+        let clock: Arc<dyn Clock> = app.clock.clone();
+        let mut elsewhere = Workspace::with_clock(Arc::new(LocalStorage), clock);
+        let vault = elsewhere
+            .open_vault(location, &UnlockSecrets::password("fixture-password"))
+            .unwrap();
+        let open = elsewhere.readable_vault(vault).unwrap().vault();
+        let policy = open
+            .custom_data()
+            .find(|(key, _)| key == "keefast_DEFAULT_AGENT_POLICY")
+            .map(|(_, value)| value);
+        let settings = elsewhere.agent_settings(vault).unwrap();
+        let claude = settings.pairings()[0].id();
+        let groups = settings
+            .standing_approvals(claude)
+            .filter_map(|item| Some(open.group(item.group())?.name().to_owned()))
+            .collect();
+        (policy, groups)
+    }
+
+    #[test]
+    fn the_migration_made_on_unlocking_is_autosaved() {
+        let app = app();
+        let location = app.core.read(|workspace| {
+            let open = workspace.vault(app.vault).unwrap();
+            open.location().clone()
+        });
+        app.core.update(|workspace| {
+            workspace.set_autosave(true);
+            set_always_allow(workspace, app.vault);
+            workspace.save_vault(app.vault).unwrap();
+        });
+        app.core
+            .lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+        let pending = app
+            .core
+            .read(|workspace| {
+                workspace.begin_open(
+                    location.clone(),
+                    UnlockSecrets::password("fixture-password"),
+                )
+            })
+            .unwrap();
+
+        app.core.add_unlocked(pending.unlock().unwrap());
+
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let saved = loop {
+            let saved = saved_migration(&app, &location);
+            if saved.0.as_deref() == Some("ask") || std::time::Instant::now() > until {
+                break saved;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(saved, (Some("ask".to_owned()), vec!["claude".to_owned()]));
+    }
+
+    /// A Merge made while the Vault waits for the user to say whether to save before it locks,
+    /// whose save then fails, is migrated once the user cancels the lock.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_made_while_the_vault_waits_to_lock_is_migrated_when_the_lock_is_cancelled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use keefast_workspace::UnsavedLock;
+
+        let app = app();
+        let location = app.core.read(|workspace| {
+            let open = workspace.vault(app.vault).unwrap();
+            open.location().clone()
+        });
+        let VaultLocation::Local(path) = &location else {
+            unreachable!("the test Vault is a local file");
+        };
+        let folder = path.parent().unwrap().to_path_buf();
+        app.core
+            .update(|workspace| workspace.save_vault(app.vault))
+            .unwrap();
+        app.core.update(|workspace| {
+            let root = workspace.vault(app.vault).unwrap().vault().root().id();
+            workspace.create_group(app.vault, root, "Unsaved").unwrap();
+        });
+        app.core
+            .lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+        assert!(
+            app.core
+                .read(|workspace| workspace.vault(app.vault).unwrap().is_locking())
+        );
+        app.clock.advance(Duration::from_secs(60));
+        let clock: Arc<dyn Clock> = app.clock.clone();
+        let mut older = Workspace::with_clock(Arc::new(LocalStorage), clock);
+        let elsewhere = older
+            .open_vault(&location, &UnlockSecrets::password("fixture-password"))
+            .unwrap();
+        set_always_allow(&mut older, elsewhere);
+        older.save_vault(elsewhere).unwrap();
+        // The Merge goes through, but the save after it fails: the Vault still waits.
+        let read_only = |read_only: bool| {
+            let mode = if read_only { 0o555 } else { 0o755 };
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        read_only(true);
+        if std::fs::write(folder.join("probe"), b"").is_ok() {
+            // Run as root, which writes to a read-only folder anyway: nothing to test.
+            read_only(false);
+            return;
+        }
+        let check = app
+            .core
+            .update(|workspace| workspace.check_vault_file(app.vault))
+            .unwrap()
+            .unwrap();
+        let finished = check.run();
+        let failed = app.core.update(|workspace| workspace.finish_save(finished));
+        read_only(false);
+        assert!(failed.is_err());
+
+        app.core.answer_lock(app.vault, UnsavedLock::Cancel);
+
+        assert_eq!(use_github(&app).unwrap(), "ghp_s3cr3t-value-0123456789");
+        assert!(app.core.agent_hosts().front().is_none());
+        assert!(last_use_by_standing_approval(&app));
+    }
+
+    #[test]
+    fn a_merge_that_brings_in_always_allow_lets_the_agents_work_unasked() {
+        let app = app();
+        let location = app.core.read(|workspace| {
+            let open = workspace.vault(app.vault).unwrap();
+            open.location().clone()
+        });
+        app.core
+            .update(|workspace| workspace.save_vault(app.vault))
+            .unwrap();
+        app.clock.advance(Duration::from_secs(60));
+        let clock: Arc<dyn Clock> = app.clock.clone();
+        let mut older = Workspace::with_clock(Arc::new(LocalStorage), clock);
+        let elsewhere = older
+            .open_vault(&location, &UnlockSecrets::password("fixture-password"))
+            .unwrap();
+        set_always_allow(&mut older, elsewhere);
+        older.save_vault(elsewhere).unwrap();
+        app.clock.advance(Duration::from_secs(60));
+
+        app.core
+            .update(|workspace| workspace.save_vault(app.vault))
+            .unwrap();
+
+        assert_eq!(use_github(&app).unwrap(), "ghp_s3cr3t-value-0123456789");
+        assert!(app.core.agent_hosts().front().is_none());
+        assert!(last_use_by_standing_approval(&app));
+    }
+
     #[test]
     fn the_vaults_own_log_is_its_agent_activity() {
         let app = app();

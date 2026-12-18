@@ -1,5 +1,6 @@
 // Vault settings → Agents (ADR 0012, ADR 0016): the Agent group, which holds each pairing's own
-// subgroup, and the Agent pairings: each owns a subgroup by its name, reaches the Groups it was
+// subgroup, the Default agent policy, which asks or always denies and never allows, and the Agent
+// pairings: each owns a subgroup by its name, reaches the Groups it was
 // given as its Pairing scope, anywhere up to the Whole Vault, and may create Entries in its own.
 // Pairing an Agent shows its bearer token once; the Vault keeps only its hash. Gateway pairings
 // (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
@@ -9,16 +10,17 @@
 // an AI tool and writes its MCP config, lists the tools in a card of its own (./ConnectAiTool.tsx).
 
 import { type ReactNode, useState } from "react";
-import { Bot, Copy, History, Plug, Plus, Waypoints } from "lucide-react";
+import { Bot, Copy, EyeOff, History, Plug, Plus, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AgentPairingView, AgentSettingsView, GroupId, VaultId } from "@/bindings";
-import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, toast } from "@/kit";
+import type { AgentPairingView, AgentPolicy, AgentSettingsView, GroupId, VaultId } from "@/bindings";
+import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, toast } from "@/kit";
 
 import { ActivityDialog } from "./AgentHostSettings";
 import { AI_TOOLS_NOTE, AiToolRows } from "./ConnectAiTool";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
+import { hiddenGroups } from "./hidden";
 import { ScopePicker, scopeSummary } from "./PairingScope";
 import { StandingApprovalsDialog, UnattendedLine } from "./StandingApprovals";
 import { Hl, SettingRow, type SettingsSection } from "./SettingsLayout";
@@ -28,6 +30,12 @@ const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
 const SECTION_NOTE =
   "AI agents reach this Vault through keefast's MCP server. Each sees only its scope: its own subgroup and the Groups you give it, never the Recycle Bin, and never an Entry's notes.";
 const GROUP_NOTE = "Each pairing gets its own subgroup of it, where what it creates is saved. What a pairing reaches is its scope, chosen for each one.";
+const POLICY_NOTE =
+  "When an Agent uses an Entry that no remembered decision or Standing approval covers. It never allows: give a pairing a Standing approval to let it work unattended.";
+const POLICIES: readonly { value: AgentPolicy; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "alwaysDeny", label: "Always deny" },
+];
 const CREATE_LABEL = "Creates Entries in its own subgroup";
 const CREATE_NOTE = "It can save secrets it mints, and set their fields. It never deletes, and its changes stay in each Entry's history.";
 const GATEWAYS_NOTE =
@@ -46,6 +54,13 @@ export function readsText(pairing: AgentPairingView, settings: AgentSettingsView
 /** What a Gateway pairing reaches, its own subgroup first, and whether it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
   return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${pairing.canCreate ? "writes logins" : "read only"}`;
+}
+
+/** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
+ * Group marked, such as the Agent group: it reads and writes nothing there until it is cleared. */
+export function ownSubgroupHiddenText(pairing: AgentPairingView, settings: AgentSettingsView, kind: "agent" | "gateway"): string | null {
+  if (!hiddenGroups(settings).has(pairing.group)) return null;
+  return `Its own subgroup is Hidden from Agents, so it reads and ${kind === "agent" ? "creates" : "writes"} nothing there`;
 }
 
 /** The own subgroup a pairing called `name` gets: the Agent group's subgroup by that name, if
@@ -79,6 +94,20 @@ export function agentsSection(vault: VaultId, settings: AgentSettingsView, vault
                 menuLabel="Agents reach Entries here"
                 binNote="The Agent group can't be in the Recycle Bin."
                 onPick={(group) => void api.setAgentGroup(vault, group).catch(fail)}
+              />
+            </SettingRow>
+          ),
+        },
+        {
+          id: "agentPolicy",
+          search: `Default agent policy ${POLICY_NOTE} ask deny unattended`,
+          render: () => (
+            <SettingRow label="Default agent policy" desc={POLICY_NOTE}>
+              <Segmented
+                label="Default agent policy"
+                value={settings.defaultAgentPolicy}
+                options={POLICIES}
+                onValueChange={(policy) => void api.setDefaultAgentPolicy(vault, policy).catch(fail)}
               />
             </SettingRow>
           ),
@@ -421,6 +450,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
           <Hl>{pairing.name}</Hl>
         </div>
         <div className="desc pair-meta truncate">{gatewayText(pairing, settings)}</div>
+        <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "gateway")} />
       </div>
       <div className="ctl">
         <Popover open={reading} onOpenChange={setReading}>
@@ -457,6 +487,16 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
   );
 }
 
+function OwnSubgroupHidden({ text }: { text: string | null }) {
+  if (text === null) return null;
+  return (
+    <div className="desc pair-meta pair-hidden">
+      <EyeOff className="ico-sm flex-none" aria-hidden />
+      {text}
+    </div>
+  );
+}
+
 /** Whether a pairing creates Entries in its own subgroup, with what that lets it do. */
 function CreateCheck({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
   return (
@@ -489,7 +529,8 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
           <Hl>{pairing.name}</Hl>
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
-        <UnattendedLine vault={vault} pairing={pairing.id} />
+        <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
+        <UnattendedLine vault={vault} pairing={pairing.id} hidden={hiddenGroups(settings)} />
       </div>
       <div className="ctl">
         <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>

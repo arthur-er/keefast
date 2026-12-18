@@ -84,7 +84,7 @@ impl StandingApprovalItem {
     }
 }
 
-fn key(pairing: &AgentPairingId, group: GroupId) -> String {
+pub(crate) fn key(pairing: &AgentPairingId, group: GroupId) -> String {
     format!("{STANDING_PREFIX}{}_{}", pairing.as_str(), group.to_hex())
 }
 
@@ -130,7 +130,7 @@ fn terms(value: &str) -> Option<(Option<Timestamp>, bool)> {
 }
 
 /// `approval` as [`terms`] reads it.
-fn written(approval: &StandingApproval) -> String {
+pub(crate) fn written(approval: &StandingApproval) -> String {
     serde_json::json!({
         "ends_at": approval.ends_at.map(Timestamp::unix_seconds),
         "shells": approval.shells,
@@ -139,7 +139,7 @@ fn written(approval: &StandingApproval) -> String {
 }
 
 /// The Group ids from the root Group down to `group`, both included, if the Vault has it.
-fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
+pub(crate) fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
     fn find(at: &Group, group: GroupId, path: &mut Vec<GroupId>) -> bool {
         path.push(at.id());
         if at.id() == group || at.groups().iter().any(|child| find(child, group, path)) {

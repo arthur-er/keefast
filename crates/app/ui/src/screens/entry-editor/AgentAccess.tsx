@@ -5,29 +5,45 @@
 // `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, the
 // "Agents may reveal" mark, which lets `reveal_secret` hand a value to a model, asking each time.
 // All are kept in the Vault, not in the Entry, so each change applies at once and makes no Entry
-// history.
+// history. A decision for a program keefast never remembers, as one that can run any program,
+// was remembered before keefast knew it as one: its allow no longer applies and its deny still
+// holds. The backend says which (`neverRemembered`), and the only change offered is forgetting it.
+// An Entry Hidden from Agents shows only that mark (HiddenFromAgents.tsx): while it is, no pairing
+// reaches it, so nothing else here applies.
 
 import { useState } from "react";
 import { Bot, Globe, Plus, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/api";
+import { useAgentSettings } from "@/api/queries";
 import type { AgentDecisionView, AgentUseKind, EntryDetail, EntryAgentAccess } from "@/bindings";
 import { Badge, Button, Input, Select, Switch, toast } from "@/kit";
 
+import { agentsInUse } from "@/screens/settings/hidden";
+
+import { HiddenFromAgentsRow, HiddenFromAgentsSection, isHiddenFromAgents, useEntryHiddenFromAgents } from "./HiddenFromAgents";
+
 export const entryAgentAccessKey = (entry: EntryDetail) => ["entryAgentAccess", entry.vault, entry.id] as const;
 
-/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown only for an Entry
- * some Agent pairing can use, or that has decisions left. */
+/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown for an Entry some
+ * Agent pairing can use, or that has decisions left; otherwise, where Agents are in use in its
+ * Vault, only its Hidden from Agents mark. */
 export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
   const access = useQuery({
     queryKey: entry ? entryAgentAccessKey(entry) : ["entryAgentAccess", "new"],
     queryFn: () => api.getEntryAgentAccess(entry!.vault, entry!.id),
     enabled: entry !== null,
   });
+  const hidden = useEntryHiddenFromAgents(entry);
+  const settings = useAgentSettings(entry?.vault);
   if (!entry || !access.data) return null;
+  if (isHiddenFromAgents(hidden.data)) return <HiddenFromAgentsSection entry={entry} />;
   const { pairings, decisions, allowedHosts, agentsMayReveal } = access.data;
-  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) return null;
+  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal) {
+    // No pairing reaches it, but one may later: where Agents are in use, it can be marked now.
+    return settings.data && agentsInUse(settings.data) ? <HiddenFromAgentsSection entry={entry} /> : null;
+  }
   return <AgentAccessSection entry={entry} access={access.data} />;
 }
 
@@ -79,16 +95,30 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
             <span className="nm truncate">
               {decision.pairingName} <span className="subtle">{decision.kind === "host" ? "at" : "with"}</span>{" "}
               <code>{decision.name}</code>
+              {decision.neverRemembered && (
+                <span className="why truncate">
+                  {decision.allow
+                    ? `${decision.name} can run any program: this allow no longer applies.`
+                    : `${decision.name} can run any program: this deny still holds.`}
+                </span>
+              )}
             </span>
-            <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            {decision.neverRemembered && decision.allow ? (
+              <Badge tone="warn">Asks every time</Badge>
+            ) : (
+              <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            )}
             <span className="ee-att-acts">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
-              >
-                {decision.allow ? "Deny" : "Allow"}
-              </Button>
+              {/* keefast refuses to remember either answer for a program that can run any program. */}
+              {!decision.neverRemembered && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
+                >
+                  {decision.allow ? "Deny" : "Allow"}
+                </Button>
+              )}
               <Button variant="dangerGhost" size="sm" onClick={() => void forget(decision)}>
                 Forget
               </Button>
@@ -117,9 +147,11 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
         </div>
         <Switch label="Agents may reveal" checked={access.agentsMayReveal} onCheckedChange={(on) => void setMayReveal(on)} />
       </div>
+      <HiddenFromAgentsRow entry={entry} />
       <div className="ee-agent-note">
         Agents use this Entry with <code>keefast-agent run</code>, or ask keefast to send it in an HTTP request, only to the
-        hosts above. Shells and interpreters, such as bash or python, are never remembered: they ask every time.
+        hosts above. Shells, interpreters and programs that run others, such as bash, python, cargo or vim, are never remembered:
+        they ask every time.
       </div>
     </div>
   );

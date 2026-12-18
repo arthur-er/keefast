@@ -161,7 +161,8 @@ With unattended unlock, restarting the service unlocks it too. The host is locke
 ## Which Entries agentes-chat sees
 
 keefast lists the Entries in the pairing's scope, the Groups it was given and the Groups below
-them, never the Recycle Bin's, as agentes-chat's
+them, never the Recycle Bin's and never one **Hidden from Agents** (or in a Group that is), which
+agentes-chat is told of only as `not_found`, as agentes-chat's
 logins and keys, by these rules:
 
 - **A login** is an Entry with a non-empty password and an `https://` URL. Its websites are that

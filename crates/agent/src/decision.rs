@@ -8,10 +8,14 @@
 //!
 //! 1. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
+//!    One may still have been remembered by a keefast that didn't yet know its program as a
+//!    shell or interpreter: its deny still holds, and its allow is ignored.
 //! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
 //! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
 //!    pairing, in force by the Workspace's clock ([`crate::standing`]).
-//! 4. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//! 4. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
+//!    set to always allow reads as ask until it is migrated to Standing approvals
+//!    ([`crate::always_allow`]).
 //!
 //! ADR 0016 puts Always ask before all of these, and makes a gateway's Groups Standing
 //! approvals; each is one more rule in [`decide`]'s chain.
@@ -83,13 +87,13 @@ fn remembered_decision(
     let Use::Agent(agent_use) = used else {
         return None;
     };
-    if used.is_shell_or_interpreter() {
-        return None;
-    }
     let verdict = match scope
         .settings()
         .decision(entry, scope.pairing().id(), agent_use)?
     {
+        // Remembered before keefast knew the program as a shell or interpreter: an allow would
+        // let it run anything unasked, so it is ignored, while a deny is as safe as it was.
+        AgentDecision::Allow if used.is_shell_or_interpreter() => return None,
         AgentDecision::Allow => Verdict::Allow,
         AgentDecision::Deny => Verdict::Deny,
     };
@@ -107,21 +111,19 @@ fn gateway_groups(used: &Use<'_>) -> Option<Decision> {
     })
 }
 
-/// The Default agent policy, when nothing else answered. A shell or an interpreter asks even
-/// where the policy allows, unless it denies everything, and the user's answer about one is
-/// never remembered.
+/// The Default agent policy, when nothing else answered: it denies, or asks, and the user's
+/// answer about a shell or an interpreter is never remembered. It never allows.
 fn default_agent_policy(scope: &PairingScope<'_>, used: &Use<'_>) -> Decision {
-    let shell = used.is_shell_or_interpreter();
-    let verdict = match scope.settings().default_agent_policy() {
-        DefaultAgentPolicy::Deny => Verdict::Deny,
-        DefaultAgentPolicy::Allow if !shell => Verdict::Allow,
-        DefaultAgentPolicy::Allow | DefaultAgentPolicy::Ask => Verdict::Ask {
-            can_remember: !shell,
+    match scope.settings().default_agent_policy() {
+        DefaultAgentPolicy::Deny => Decision {
+            verdict: Verdict::Deny,
+            by: DecidingRule::DefaultAgentPolicy,
         },
-    };
-    let by = match verdict {
-        Verdict::Ask { .. } => DecidingRule::Prompt,
-        Verdict::Allow | Verdict::Deny => DecidingRule::DefaultAgentPolicy,
-    };
-    Decision { verdict, by }
+        DefaultAgentPolicy::Ask => Decision {
+            verdict: Verdict::Ask {
+                can_remember: !used.is_shell_or_interpreter(),
+            },
+            by: DecidingRule::Prompt,
+        },
+    }
 }

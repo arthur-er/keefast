@@ -114,6 +114,8 @@ export interface MockVault {
   tagColors?: Record<string, Color>;
   /** The Agent group's id, once chosen. */
   agentGroup?: string | null;
+  /** The Default agent policy; ask when never set. */
+  agentPolicy?: "ask" | "alwaysDeny";
   agentPairings?: MockAgentPairing[];
   /** Agent access decisions: an Agent pairing using an Entry with a program or at a host. */
   agentDecisions?: MockAgentDecision[];
@@ -121,6 +123,8 @@ export interface MockVault {
   agentAllowedHosts?: Record<string, string[]>;
   /** The Entries marked "Agents may reveal", by id. */
   agentsMayReveal?: string[];
+  /** The Groups and Entries marked Hidden from Agents, by id. */
+  hiddenFromAgents?: string[];
 }
 
 export interface MockAgentDecision {
@@ -338,6 +342,7 @@ export function fakeVaults(): MockVault[] {
         { id: "agent-claude", name: "claude", parent: "agents", icon: 0 },
         { id: "agent-agentes", name: "agentes-chat", parent: "agents", icon: 0 },
         { id: "agent-shared", name: "shared", parent: "agents", icon: 0 },
+        { id: "agent-codex", name: "codex", parent: "agents", icon: 0 },
         { id: "bin", name: "Recycle Bin", parent: "root", icon: 43 },
       ],
       agentGroup: "agents",
@@ -346,7 +351,8 @@ export function fakeVaults(): MockVault[] {
           id: "ap-claude",
           name: "claude",
           group: "agent-claude",
-          scope: ["agent-shared", "infra"],
+          // Given Servers too, before Servers were hidden.
+          scope: ["agent-shared", "infra", "servers"],
           canCreate: false,
           standingApprovals: [
             { group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false },
@@ -355,8 +361,12 @@ export function fakeVaults(): MockVault[] {
             { group: "agent-shared", endsAt: null, shells: false, unreadable: true },
           ],
         },
+        { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
+      // The production servers stay out of every pairing's reach, the Whole Vault's included,
+      // though claude was given them before they were hidden; and so does codex's own subgroup.
+      hiddenFromAgents: ["servers", "agent-codex"],
       recycleBin: "bin",
       recycleBinEnabled: true,
       browserGroup: null,

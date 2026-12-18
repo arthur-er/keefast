@@ -33,6 +33,8 @@ const settings: AgentSettingsView = {
   ],
   pairings: [],
   gateways: [],
+  defaultAgentPolicy: "ask",
+  hiddenGroups: [],
 };
 
 const workspace = { vaults: [{ id: 1, name: "Work", state: "unlocked" }, { id: 2, name: "Home", state: "locked" }] } as unknown as WorkspaceSnapshot;
