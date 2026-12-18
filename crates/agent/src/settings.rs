@@ -160,7 +160,7 @@ pub enum AgentSettingsError {
     #[error("a Standing approval ends between 1970 and the end of 9999")]
     EndOutOfRange,
     #[error(
-        "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
+        "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
     )]
     NeverRemembered(String),

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,7 +30,7 @@ vi.mock("@/api", () => ({
       async (_vault: number, _entry: string, pairing: string, kind: "program" | "host", name: string, allow: boolean) => {
         if (name === "bash") throw new Error("bash is a shell or interpreter, which can run anything");
         vault.decisions = vault.decisions.filter((d) => !(d.pairing === pairing && d.kind === kind && d.name === name));
-        vault.decisions.push({ pairing, pairingName: "claude", kind, name, allow });
+        vault.decisions.push({ pairing, pairingName: "claude", kind, name, allow, neverRemembered: false });
         return null;
       },
     ),
@@ -96,7 +96,7 @@ describe("The Entry editor's Agents section", () => {
   });
 
   it("turns an allowed program into a denied one, and forgets it", async () => {
-    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true }];
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
     show();
 
     fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
@@ -106,6 +106,34 @@ describe("The Entry editor's Agents section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forget" }));
     await waitFor(() => expect(screen.queryByText("Denied")).toBeNull());
     expect(api.forgetAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "program", "gh");
+  });
+
+  it("shows that an allow for a program keefast never remembers no longer applies, and only offers to forget it", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "cargo", allow: true, neverRemembered: true }];
+    show();
+
+    const row = (await screen.findByText("cargo")).closest(".ee-agent") as HTMLElement;
+    expect(within(row).getByText("Asks every time")).toBeTruthy();
+    expect(within(row).getByText("cargo can run any program: this allow no longer applies.")).toBeTruthy();
+    expect(within(row).queryByText("Allowed")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Forget" }));
+    await waitFor(() => expect(screen.queryByText("cargo")).toBeNull());
+    expect(api.forgetAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "program", "cargo");
+  });
+
+  it("keeps showing a deny for a program keefast never remembers, which still holds, and only offers to forget it", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "just", allow: false, neverRemembered: true }];
+    show();
+
+    const row = (await screen.findByText("just")).closest(".ee-agent") as HTMLElement;
+    expect(within(row).getByText("Denied")).toBeTruthy();
+    expect(within(row).getByText("just can run any program: this deny still holds.")).toBeTruthy();
+    expect(within(row).queryByText("Asks every time")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Forget" })).toBeTruthy();
   });
 
   it("shows why a shell can't be remembered and keeps the form open", async () => {
@@ -149,7 +177,7 @@ describe("The Entry editor's Agents section", () => {
   });
 
   it("allows a host ahead of time, and shows it apart from programs", async () => {
-    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true }];
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
     show();
 
     fireEvent.click(await screen.findByRole("button", { name: "Host" }));
