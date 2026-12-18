@@ -6,8 +6,8 @@
 //! what is undone when one fails.
 //!
 //! - **Connect pairs, then writes.** The tool's config is first checked (it can be read, and
-//!   leads nowhere outside the home directory), then the pairing is made, with a Standing
-//!   approval on each Group of its scope when it works unattended, then the config is written.
+//!   leads nowhere outside the home directory), then the pairing is made, with Standing
+//!   approvals on its scope when it is Unattended, then the config is written.
 //!   If the write fails, the new pairing is revoked: no pairing is left that nothing uses, and no
 //!   config holds a token of a pairing that doesn't exist.
 //! - **Connecting a tool again to the same Vault keeps its pairing.** When the tool's config holds
@@ -325,8 +325,9 @@ pub struct Choice {
     /// The Groups of its Pairing scope besides its own subgroup: none for the default, its own
     /// subgroup alone; the root Group for the Whole Vault.
     pub scope: Vec<keefast_core::GroupId>,
-    /// Whether it works unattended: a Standing approval on each Group of its scope, or on its
-    /// own subgroup when it has none, with no end date and the shells box unticked.
+    /// Whether it is Unattended: a Standing approval, with no end date and the shells box
+    /// unticked, on the Groups of its scope that [`keefast_agent::unattended_groups`] keeps, or
+    /// on its own subgroup when it has none.
     pub unattended: bool,
 }
 
@@ -529,7 +530,9 @@ fn written(
 }
 
 /// Gives `pairing` a Standing approval, with no end date and the shells box unticked, on each
-/// Group of `scope`, or on its own subgroup `own` when `scope` has none.
+/// Group of `scope`, or on its own subgroup `own` when `scope` has none, as
+/// [`keefast_agent::unattended_groups`] keeps them: none on a Group Hidden from Agents, and none
+/// on a Group inside another that gets one, since only the nearest approval counts.
 fn give_standing_approvals(
     workspace: &mut Workspace,
     vault: keefast_workspace::VaultId,
@@ -537,10 +540,22 @@ fn give_standing_approvals(
     own: keefast_core::GroupId,
     scope: &[keefast_core::GroupId],
 ) -> Result<(), keefast_agent::AgentSettingsError> {
-    let groups = if scope.is_empty() {
+    let candidates = if scope.is_empty() {
         vec![own]
     } else {
         scope.to_vec()
+    };
+    let groups = {
+        let settings = workspace
+            .agent_settings(vault)
+            .ok_or(keefast_workspace::EditVaultError::VaultNotOpen)?;
+        let paired = settings
+            .pairing(pairing)
+            .ok_or(keefast_agent::AgentSettingsError::PairingNotFound)?;
+        let open = workspace
+            .readable_vault(vault)
+            .ok_or(keefast_workspace::EditVaultError::VaultNotOpen)?;
+        keefast_agent::unattended_groups(open.vault(), &settings, paired, &candidates)
     };
     for group in groups {
         workspace.set_standing_approval(
@@ -957,19 +972,54 @@ mod tests {
 
     /// The Agent's use of `Dev/GitHub` with `gh`, on a thread of its own.
     fn using(app: &App, token: &str) -> std::thread::JoinHandle<Result<String, AgentError>> {
+        using_with(app, token, "Dev/GitHub#password", "gh")
+    }
+
+    /// The Agent's use of `reference` with `program`, on a thread of its own.
+    fn using_with(
+        app: &App,
+        token: &str,
+        reference: &str,
+        program: &str,
+    ) -> std::thread::JoinHandle<Result<String, AgentError>> {
         let core = Arc::clone(&app.core);
         let token = token.to_owned();
+        let reference = reference.to_owned();
+        let program = program.to_owned();
         std::thread::spawn(move || {
             in_app_agents::handle(
                 &core,
                 &token,
                 AgentRequest::UseSecrets(UseSecrets {
-                    references: vec!["Dev/GitHub#password".to_owned()],
-                    command: vec!["gh".to_owned(), "auth".to_owned(), "status".to_owned()],
+                    references: vec![reference],
+                    command: vec![program, "--version".to_owned()],
                 }),
             )
             .map(|reply| reply.into_values()[0].value().to_owned())
         })
+    }
+
+    /// Waits for the prompt `using` raises, failing the test if the use is answered without
+    /// one or none comes within [`PATIENCE`]; then answers it with `allow`.
+    fn prompted<T>(app: &App, using: std::thread::JoinHandle<T>, allow: bool) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        let prompt = loop {
+            if let Some(prompt) = app.core.agent_hosts().front().cloned() {
+                break prompt;
+            }
+            assert!(!using.is_finished(), "the use was answered without asking");
+            assert!(Instant::now() < deadline, "no prompt after {PATIENCE:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        crate::agent_hosts::answer(
+            &app.core,
+            in_app_agents::LOCAL_HOST,
+            &prompt.id,
+            allow,
+            false,
+        )
+        .unwrap();
+        finished(using)
     }
 
     /// The Agent's use of `Dev/GitHub`, which must be answered without a prompt.
@@ -1059,24 +1109,88 @@ mod tests {
         let token = app.claude_code_token();
         assert_eq!(listed(&app, &token), ["Dev/GitHub"]);
         let using = using(&app, &token);
-        let deadline = Instant::now() + PATIENCE;
-        let prompt = loop {
-            if let Some(prompt) = app.core.agent_hosts().front().cloned() {
-                break prompt;
-            }
-            assert!(!using.is_finished(), "the use was answered without asking");
-            assert!(Instant::now() < deadline, "no prompt after {PATIENCE:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        crate::agent_hosts::answer(
-            &app.core,
-            in_app_agents::LOCAL_HOST,
-            &prompt.id,
-            false,
-            false,
-        )
-        .unwrap();
-        assert!(finished(using).is_err(), "the user said no");
+        assert!(prompted(&app, using, false).is_err(), "the user said no");
+    }
+
+    #[test]
+    fn without_unattended_under_a_default_agent_policy_of_always_deny_a_use_is_refused_unasked() {
+        let app = app();
+        let dev = app.group("Dev");
+        let vault = app.vault_id();
+        app.core
+            .update(|workspace| {
+                workspace.set_default_agent_policy(vault, keefast_agent::DefaultAgentPolicy::Deny)
+            })
+            .unwrap();
+
+        app.connect(AiTool::ClaudeCode, vec![dev], false).unwrap();
+
+        let token = app.claude_code_token();
+        assert!(matches!(used(&app, &token), Err(AgentError::Denied { .. })));
+        assert!(app.core.agent_hosts().front().is_none(), "nobody was asked");
+    }
+
+    #[test]
+    fn unattended_on_the_whole_vault_reaches_nothing_hidden_and_cargo_still_asks() {
+        let app = app();
+        let vault = app.vault_id();
+        let (dev, personal) = (
+            app.group("Dev"),
+            app.core.update(|workspace| {
+                let root = workspace.vault(vault).unwrap().vault().root().id();
+                let personal = workspace.create_group(vault, root, "Banking").unwrap();
+                let fields = EntryFields {
+                    title: "bank".to_owned(),
+                    password: SecretString::from("bank-s3cr3t-value"),
+                    ..EntryFields::default()
+                };
+                workspace.create_entry(vault, personal, &fields).unwrap();
+                workspace
+                    .set_group_hidden_from_agents(vault, personal, true)
+                    .unwrap();
+                personal
+            }),
+        );
+        let root = app.group("");
+
+        // The Whole Vault as the scope picker sends it once Groups were ticked before it.
+        app.connect(AiTool::ClaudeCode, vec![dev, root, personal], true)
+            .unwrap();
+
+        assert_eq!(app.approvals("Claude Code"), [String::new()]);
+        let token = app.claude_code_token();
+        let listing = listed(&app, &token);
+        assert!(listing.contains(&"Dev/GitHub".to_owned()), "{listing:?}");
+        assert!(
+            !listing.iter().any(|path| path.starts_with("Banking")),
+            "{listing:?}"
+        );
+        let hidden = finished(using_with(&app, &token, "Banking/bank#password", "gh"));
+        assert!(
+            matches!(hidden, Err(AgentError::UnknownReference(_))),
+            "{hidden:?}"
+        );
+        assert_eq!(used(&app, &token).unwrap(), "ghp_s3cr3t-value-0123456789");
+        let cargo = using_with(&app, &token, "Dev/GitHub#password", "cargo");
+        assert_eq!(
+            prompted(&app, cargo, true).unwrap(),
+            "ghp_s3cr3t-value-0123456789"
+        );
+    }
+
+    #[test]
+    fn unattended_on_groups_one_inside_another_approves_the_outer_one_only() {
+        let app = app();
+        let dev = app.group("Dev");
+        let vault = app.vault_id();
+        let ci = app
+            .core
+            .update(|workspace| workspace.create_group(vault, dev, "CI"))
+            .unwrap();
+
+        app.connect(AiTool::Codex, vec![ci, dev], true).unwrap();
+
+        assert_eq!(app.approvals("Codex"), ["Dev"]);
     }
 
     #[test]

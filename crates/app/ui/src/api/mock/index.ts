@@ -2174,7 +2174,9 @@ export function createMockBackend(): Backend & {
       const known = AI_TOOLS.find((candidate) => candidate.tool === tool);
       const notes: string[] = [];
       const approve = (pairing: MockAgentPairing) => {
-        pairing.standingApprovals = unattended ? (scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false })) : [];
+        pairing.standingApprovals = unattended
+          ? unattendedGroups(v, scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false }))
+          : [];
       };
       const shellNote = known?.shellNotGiven
         ? `Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`
@@ -2631,6 +2633,18 @@ export function createMockBackend(): Backend & {
       if (marked.includes(at.id)) return true;
     }
     return false;
+  }
+
+  /** Of `groups`, those Unattended puts a Standing approval on, as `unattended_groups` does:
+   * none Hidden from Agents, and none inside another of them, since the nearest counts. */
+  function unattendedGroups(v: MockVault, groups: string[]): string[] {
+    const kept = [...new Set(groups)].filter((group) => !inHiddenGroup(v, group));
+    const above = (group: string) => {
+      const out: string[] = [];
+      for (let at = v.groups.find((g) => g.id === group)?.parent; at; at = v.groups.find((g) => g.id === at)?.parent) out.push(at);
+      return out;
+    };
+    return kept.filter((group) => !above(group).some((up) => kept.includes(up)));
   }
 
   /** Whether the Entry `e` is Hidden from Agents: marked, or in a Group that is. */

@@ -86,4 +86,5 @@ pub use settings::{
 };
 pub use standing::{
     LATEST_END, StandingApproval, StandingApprovalItem, StandingApprovalsExt, reaches_group,
+    unattended_groups,
 };

@@ -116,6 +116,18 @@ describe("the Connect dialog", () => {
     expect(screen.getByText(/^A Standing approval on its own subgroup, with no end date/)).toBeTruthy();
   });
 
+  it("says what Unattended off and on mean under a Default agent policy of Always deny", async () => {
+    vi.mocked(api.getAgentSettings).mockResolvedValue({ ...settings, defaultAgentPolicy: "alwaysDeny" });
+    withQueries(<ConnectDialog vault={1} tool="codex" toolName="Codex" onClose={() => {}} />);
+    await connectButton();
+
+    expect(screen.getByText(/^Off: this Vault's Default agent policy is Always deny, so each use of a secret is refused without asking you/)).toBeTruthy();
+    expect(screen.queryByText(/asks you/)).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+    expect(screen.getByText(/Shells and interpreters are still refused/)).toBeTruthy();
+    expect(screen.queryByText(/still ask/)).toBeNull();
+  });
+
   it("says before connecting which pairing its config's token belongs to, and what becomes of it", async () => {
     withQueries(
       <ConnectDialog
@@ -239,6 +251,9 @@ describe("Unattended's Standing approvals", () => {
     expect(unattendedText(settings, [])).toBe("A Standing approval on its own subgroup");
     expect(unattendedText(settings, ["dev", "ops"])).toBe("A Standing approval on Dev, Ops");
     expect(unattendedText(settings, ["dev", "root"])).toBe("A Standing approval on the Whole Vault");
+    // As the backend gives them: the outer of two Groups one inside the other, none hidden.
+    expect(unattendedText(settings, ["github", "dev"])).toBe("A Standing approval on Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["ops"] }, ["dev", "ops"])).toBe("A Standing approval on Dev");
   });
 
   it("match what the tool reaches", () => {

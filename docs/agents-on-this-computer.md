@@ -14,10 +14,13 @@ the AI tools. The dialog asks three things:
 - **Vault**: any unlocked Vault with an Agent group; the one whose settings are open by default.
 - **Pairing scope**: nothing ticked by default, so the tool reaches only its own subgroup of the
   Agent group. Tick Groups, or the Whole Vault, to give it more.
-- **Unattended**: off by default. On, the pairing gets a Standing approval with no end date on
-  each Group ticked, or on its own subgroup when none is, or on the Whole Vault. The approval's
-  "also shells and interpreters" box stays unticked: tick it later under **Standing
-  approvals…** if you want that.
+- **Unattended**: off by default, so each use asks you, or is refused unasked when the Vault's
+  Default agent policy is Always deny. On, the pairing gets a Standing approval with no end date
+  on the Whole Vault, or on each Group ticked, or on its own subgroup when none is; never on a
+  Group inside another ticked one, since the nearest approval counts, nor on one Hidden from
+  Agents. The approval's "also shells and interpreters" box stays unticked, so shells and
+  interpreters, `cargo` among them, still ask (or are refused under Always deny): tick it later
+  under **Standing approvals…** if you want that.
 
 keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
 taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`

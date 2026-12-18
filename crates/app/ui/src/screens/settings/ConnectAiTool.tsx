@@ -2,8 +2,9 @@
 // with a Vault and writes the tool's MCP config, so that its agent reaches the In-app host
 // through `keefast-agent mcp` with the pairing's token. The dialog asks for the Vault, the
 // Pairing scope (nothing ticked: its own subgroup only) and Unattended, off by default: on, it
-// gives a Standing approval on each Group of the scope, or on its own subgroup, with no end date
-// and the shells box unticked. A tool keefast can't write the config of gets the snippet to add
+// gives a Standing approval on the Groups of the scope, none Hidden from Agents or inside
+// another, or on its own subgroup, with no end date and the shells box unticked. Off, or for a
+// shell, a use goes to the Vault's Default agent policy, which asks or denies. A tool keefast can't write the config of gets the snippet to add
 // by hand. Before the user confirms, the dialog says what happens to a keefast server the
 // config holds already, and whose pairing is revoked. Disconnect revokes the pairing and takes
 // keefast out of the config.
@@ -14,10 +15,11 @@ import { Copy, Plug, PlugZap, TriangleAlert } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import { keys, useAgentSettings, useWorkspace } from "@/api/queries";
-import type { AgentSettingsView, AiTool, AiToolConnection, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
+import type { AgentPolicy, AgentSettingsView, AiTool, AiToolConnection, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
 import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Select, toast } from "@/kit";
 
 import { ConfirmPop } from "./ConfirmPop";
+import { hiddenGroups } from "./hidden";
 import { ScopePicker } from "./PairingScope";
 import { SHELLS_LABEL } from "./StandingApprovals";
 import { Hl, SettingRow } from "./SettingsLayout";
@@ -28,8 +30,21 @@ export const AI_TOOLS_NOTE =
   "Connect pairs an AI tool with a Vault and writes keefast into its MCP config, so its agent reaches the In-app host through keefast-agent mcp. keefast backs the config up first, and changes nothing else in it.";
 const OTHER_NOTE = "keefast pairs it and gives you the config to add to it by hand.";
 const UNATTENDED_LABEL = "Unattended";
-const UNATTENDED_OFF = "Off: each use of a secret asks you first. You can give it Standing approvals later.";
-const UNATTENDED_ON = `, with no end date: it uses secrets there without asking you, but never reveals one. Shells and interpreters still ask: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+
+/** What Unattended off means: a use no Standing approval covers goes to the Vault's Default
+ * agent policy, which asks or denies and never allows. */
+export function unattendedOffText(policy: AgentPolicy): string {
+  return policy === "alwaysDeny"
+    ? "Off: this Vault's Default agent policy is Always deny, so each use of a secret is refused without asking you. Give it Standing approvals to let it work."
+    : "Off: each use of a secret asks you first. You can give it Standing approvals later.";
+}
+
+/** What follows the Groups of a Standing approval Unattended gives: a shell or an
+ * interpreter is left to the Default agent policy, as the shells box is unticked. */
+function unattendedOnText(policy: AgentPolicy): string {
+  const shells = policy === "alwaysDeny" ? "Shells and interpreters are still refused, as this Vault's Default agent policy is Always deny" : "Shells and interpreters still ask";
+  return `, with no end date: it uses secrets there without asking you, but never reveals one. ${shells}: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+}
 
 /** Each AI tool Connect writes the config of, and whether it is connected to `vault`. Read
  * again each time it is shown: a config may have been edited by hand meanwhile. */
@@ -150,12 +165,19 @@ function scopePaths(settings: AgentSettingsView, scope: GroupId[]): string[] | n
   return groups.some((group) => group.depth === 0) ? null : groups.map((group) => group.path);
 }
 
-/** The Groups a Standing approval goes on when a tool connected with `scope` works unattended. */
+/** The Groups a Standing approval goes on when a tool connected with `scope` works unattended,
+ * as the backend gives them: none on a Group Hidden from Agents, and none on a Group inside
+ * another that gets one, since only the nearest approval counts. */
 export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): string {
-  const paths = scopePaths(settings, scope);
+  const hidden = hiddenGroups(settings);
+  const paths = scopePaths(
+    settings,
+    scope.filter((id) => !hidden.has(id)),
+  );
   if (paths === null) return "A Standing approval on the Whole Vault";
-  if (paths.length === 0) return "A Standing approval on its own subgroup";
-  return `A Standing approval on ${paths.join(", ")}`;
+  const outermost = paths.filter((path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)));
+  if (outermost.length === 0) return "A Standing approval on its own subgroup";
+  return `A Standing approval on ${outermost.join(", ")}`;
 }
 
 /** What a tool just connected with `scope` reaches. Its own subgroup may be new, so it isn't
@@ -270,10 +292,10 @@ export function ConnectDialog({
               {unattended && wholeVault ? (
                 <div className="set-note warn rounded-md" role="note">
                   <TriangleAlert />
-                  <span>{`${unattendedText(settings, scope)}${UNATTENDED_ON}`}</span>
+                  <span>{`${unattendedText(settings, scope)}${unattendedOnText(settings.defaultAgentPolicy)}`}</span>
                 </div>
               ) : (
-                <div className="hint">{unattended ? `${unattendedText(settings, scope)}${UNATTENDED_ON}` : UNATTENDED_OFF}</div>
+                <div className="hint">{unattended ? `${unattendedText(settings, scope)}${unattendedOnText(settings.defaultAgentPolicy)}` : unattendedOffText(settings.defaultAgentPolicy)}</div>
               )}
             </div>
           </>
