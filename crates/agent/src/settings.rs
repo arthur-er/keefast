@@ -1,6 +1,6 @@
 //! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
-//! group, its Default agent policy, its Agent pairings with their Pairing scopes, and its Agent
-//! access decisions.
+//! group, its Default agent policy, its Agent pairings with their Pairing scopes and Standing
+//! approvals ([`crate::standing`]), and its Agent access decisions.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::hosts::normalize_allowed_host;
 use crate::programs::is_shell_or_interpreter;
+use crate::standing::{self, StandingApprovalItem};
 
 /// The Agent group, as its UUID in hex.
 const AGENT_GROUP_KEY: &str = "keefast_AGENT_GROUP";
@@ -152,6 +153,12 @@ pub enum AgentSettingsError {
     PairingNotFound,
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
+    /// A Standing approval goes only on a Group the Agent pairing reaches.
+    #[error("a Standing approval goes on a Group of the pairing's Pairing scope")]
+    NotInPairingScope,
+    /// A Standing approval's end is before 1970 or after 9999.
+    #[error("a Standing approval ends between 1970 and the end of 9999")]
+    EndOutOfRange,
     #[error(
         "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
@@ -209,6 +216,11 @@ impl AgentPairingId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The id as an item's key holds it.
+    pub(crate) fn from_stored(id: &str) -> Self {
+        Self(id.to_owned())
     }
 }
 
@@ -469,6 +481,7 @@ pub struct AgentSettings {
     decisions: Vec<AgentAccessDecision>,
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
+    standing_approvals: Vec<(AgentPairingId, StandingApprovalItem)>,
 }
 
 impl AgentSettings {
@@ -537,7 +550,34 @@ impl AgentSettings {
                 .filter(|(_, value)| value.as_str() == "true")
                 .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(REVEAL_PREFIX)?))
                 .collect(),
+            standing_approvals: items
+                .iter()
+                .filter_map(|(key, value)| standing::read(key, value))
+                .collect(),
         }
+    }
+
+    /// The Standing approval `pairing` has on `group` itself, if any, whether it has ended or
+    /// this version can't read it.
+    pub fn standing_approval(
+        &self,
+        pairing: &AgentPairingId,
+        group: GroupId,
+    ) -> Option<&StandingApprovalItem> {
+        self.standing_approvals(pairing)
+            .find(|item| item.group() == group)
+    }
+
+    /// `pairing`'s Standing approvals, ended and unreadable ones included, whether or not their
+    /// Groups are still in its reach.
+    pub fn standing_approvals(
+        &self,
+        pairing: &AgentPairingId,
+    ) -> impl Iterator<Item = &StandingApprovalItem> {
+        self.standing_approvals
+            .iter()
+            .filter(move |(of, _)| of == pairing)
+            .map(|(_, item)| item)
     }
 
     /// The decision remembered for `pairing` using `entry` with `agent_use`, if there is one.
@@ -859,6 +899,27 @@ impl AgentSettingsExt for Workspace {
             // stored with: a Group taken out of the scope leaves the list too, so that it never
             // reaches more than was left. None is added, so it never reaches more than before.
             stored.readable.retain(|group| scope.contains(group));
+            // A Standing approval on a Group the narrower scope no longer reaches is left empty,
+            // so a later wider scope doesn't bring it back. One on a Group out of reach already,
+            // as one in the Recycle Bin, isn't this change's to remove: it answers again once
+            // its Group is back.
+            let open = self
+                .readable_vault(vault)
+                .ok_or(EditVaultError::VaultNotOpen)?;
+            let narrowed = AgentPairing {
+                scope: scope.clone(),
+                ..pairing.clone()
+            };
+            let reaches = |pairing: &AgentPairing, group: GroupId| {
+                standing::reaches_group(open.vault(), pairing, settings.agent_group, group)
+            };
+            items.extend(
+                settings
+                    .standing_approvals(&pairing.id)
+                    .map(StandingApprovalItem::group)
+                    .filter(|group| reaches(pairing, *group) && !reaches(&narrowed, *group))
+                    .map(|group| standing::removed_item(&pairing.id, group)),
+            );
         }
         if stored.create != pairing.stored.create || stored.readable != pairing.stored.readable {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
@@ -881,8 +942,14 @@ impl AgentSettingsExt for Workspace {
         let pairing = settings
             .pairing(pairing)
             .ok_or(AgentSettingsError::PairingNotFound)?;
-        let key = format!("{REVOKED_PREFIX}{}", pairing.id.0);
-        Ok(self.set_vault_custom_data(vault, &[item(key, pairing.name())])?)
+        // Its Standing approvals are left empty too, so none outlives it, though no later pairing
+        // could take them on: ids are never reused.
+        let mut items = standing::removed_items(&settings.standing_approvals, &pairing.id);
+        items.push(item(
+            format!("{REVOKED_PREFIX}{}", pairing.id.0),
+            pairing.name(),
+        ));
+        Ok(self.set_vault_custom_data(vault, &items)?)
     }
 
     fn remember_agent_decision(

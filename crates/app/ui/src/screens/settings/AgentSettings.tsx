@@ -4,7 +4,8 @@
 // Pairing an Agent shows its bearer token once; the Vault keeps only its hash. Gateway pairings
 // (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
 // section: made by hand only, never by OAuth, with the same scopes and a write right that lets
-// them create and change logins in their own subgroup.
+// them create and change logins in their own subgroup. An Agent pairing's Standing approvals,
+// which let it work unattended, open from its row (./StandingApprovals.tsx).
 
 import { type ReactNode, useState } from "react";
 import { Bot, Copy, History, Plus, Waypoints } from "lucide-react";
@@ -17,6 +18,7 @@ import { ActivityDialog } from "./AgentHostSettings";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
 import { ScopePicker, scopeSummary } from "./PairingScope";
+import { StandingApprovalsDialog, UnattendedLine } from "./StandingApprovals";
 import { Hl, SettingRow, type SettingsSection } from "./SettingsLayout";
 
 const fail = (error: unknown) => toast(errorMessage(error), { icon: "error" });
@@ -29,6 +31,7 @@ const CREATE_NOTE = "It can save secrets it mints, and set their fields. It neve
 const GATEWAYS_NOTE =
   "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Groups you give it. It gets a value each time it uses one, without asking, and every use is logged. A Headless host serving this Vault answers it.";
 const SCOPE_NOTE = "Besides its own subgroup. A Group brings its subgroups with it.";
+const AGENT_SCOPE_NOTE = `${SCOPE_NOTE} Taking a Group out removes its Standing approvals on the Groups it no longer reaches.`;
 const WRITE_LABEL = "Creates and changes logins in its own subgroup";
 const WRITE_NOTE = "It can save logins its agents make and change their passwords. It never deletes, and its changes stay in each Entry's history.";
 
@@ -92,7 +95,7 @@ export function agentsSection(vault: VaultId, settings: AgentSettingsView, vault
       settings.pairings.length > 0
         ? settings.pairings.map((pairing) => ({
             id: `agent-${pairing.id}`,
-            search: `${pairing.name} Agent pairing scope groups whole vault creates entries revoke`,
+            search: `${pairing.name} Agent pairing scope groups whole vault creates entries revoke Standing approval unattended`,
             render: () => <AgentPairingRow vault={vault} settings={settings} pairing={pairing} />,
           }))
         : [{
@@ -447,10 +450,11 @@ function CreateCheck({ checked, onChange }: { checked: boolean; onChange: (on: b
   );
 }
 
-/** A paired Agent: what it reads and whether it creates Entries, which the user can change, and
- * Revoke once confirmed. */
+/** A paired Agent: what it reads and whether it creates Entries, which the user can change, its
+ * Standing approvals, and Revoke once confirmed. */
 function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; settings: AgentSettingsView; pairing: AgentPairingView }) {
   const [reading, setReading] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const revoke = () => {
     setRevoking(false);
@@ -466,8 +470,13 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
           <Hl>{pairing.name}</Hl>
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
+        <UnattendedLine vault={vault} pairing={pairing.id} />
       </div>
       <div className="ctl">
+        <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>
+          Standing approvals…
+        </Button>
+        {approving && <StandingApprovalsDialog vault={vault} settings={settings} pairing={pairing} onClose={() => setApproving(false)} />}
         <Popover open={reading} onOpenChange={setReading}>
           <PopoverTrigger asChild>
             <Button size="sm" variant="ghost">
@@ -476,7 +485,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
           </PopoverTrigger>
           <RowPop onClose={() => setReading(false)}>
             <h4>What “{pairing.name}” reaches</h4>
-            <p>{SCOPE_NOTE}</p>
+            <p>{AGENT_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
               own={pairing.group}

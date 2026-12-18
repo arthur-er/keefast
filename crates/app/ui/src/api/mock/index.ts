@@ -2072,8 +2072,47 @@ export function createMockBackend(): Backend & {
       const v = vault(id);
       const pairing = v.agentPairings?.find((p) => p.id === pairingId);
       if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+      // A narrower scope removes the Standing approvals on Groups it no longer reaches.
+      const before = reachedGroups(v, pairing);
       pairing.scope = [...new Set(scope)];
       pairing.canCreate = canCreate;
+      const after = reachedGroups(v, pairing);
+      pairing.standingApprovals = pairing.standingApprovals?.filter((approval) => !before.has(approval.group) || after.has(approval.group));
+      edited(v);
+      return null;
+    }),
+    getStandingApprovals: command((id, pairingId) => {
+      const v = vault(id);
+      const pairing = agentPairing(v, pairingId);
+      const groups = scopeGroups(v);
+      const reached = reachedGroups(v, pairing);
+      const now = Date.now() / 1000;
+      return [...(pairing.standingApprovals ?? [])]
+        .sort((a, b) => groups.findIndex((g) => g.id === a.group) - groups.findIndex((g) => g.id === b.group))
+        .map((approval) => ({
+          group: approval.group,
+          path: groups.find((g) => g.id === approval.group)?.path ?? null,
+          inScope: reached.has(approval.group),
+          readable: !approval.unreadable,
+          endsAt: approval.unreadable ? null : approval.endsAt,
+          ended: !approval.unreadable && approval.endsAt !== null && approval.endsAt <= now,
+          shells: !approval.unreadable && approval.shells,
+        }));
+    }),
+    setStandingApproval: command((id, pairingId, groupId, endsAt, shells) => {
+      const v = vault(id);
+      const pairing = agentPairing(v, pairingId);
+      if (!reachedGroups(v, pairing).has(groupId))
+        throw new MockError("invalid", "A Standing approval goes on a Group this Agent reaches: give it the Group first.");
+      const others = (pairing.standingApprovals ?? []).filter((approval) => approval.group !== groupId);
+      pairing.standingApprovals = [...others, { group: groupId, endsAt, shells }];
+      edited(v);
+      return null;
+    }),
+    removeStandingApproval: command((id, pairingId, groupId) => {
+      const v = vault(id);
+      const pairing = agentPairing(v, pairingId);
+      pairing.standingApprovals = (pairing.standingApprovals ?? []).filter((approval) => approval.group !== groupId);
       edited(v);
       return null;
     }),
@@ -2414,6 +2453,28 @@ export function createMockBackend(): Backend & {
     return { pairing: pairingView(pairing), token };
   }
 
+  /** The Agent pairing `pairingId`, still paired. */
+  function agentPairing(v: MockVault, pairingId: string) {
+    const pairing = v.agentPairings?.find((p) => p.id === pairingId && !p.gateway);
+    if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+    return pairing;
+  }
+
+  /** The Groups `pairing` reaches: its own subgroup while in the Agent group, the Groups it was
+   * given, and everything inside them, never the Recycle Bin. */
+  function reachedGroups(v: MockVault, pairing: MockAgentPairing): Set<string> {
+    const reached = new Set<string>();
+    const walk = (g: MockGroup, inherited: boolean, inAgentGroup: boolean) => {
+      if (g.id === v.recycleBin) return;
+      const reads = inherited || pairing.scope.includes(g.id) || (inAgentGroup && g.id === pairing.group);
+      if (reads) reached.add(g.id);
+      for (const child of v.groups.filter((c) => c.parent === g.id)) walk(child, reads, inAgentGroup || g.id === v.agentGroup);
+    };
+    const root = v.groups.find((g) => g.parent === null);
+    if (root) walk(root, false, false);
+    return reached;
+  }
+
   /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
   function pairingView(pairing: MockAgentPairing) {
     return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
@@ -2438,18 +2499,21 @@ export function createMockBackend(): Backend & {
   function mockActivity(): AgentActivityRecord[] {
     const now = Math.floor(Date.now() / 1000);
     const at = (minutesAgo: number) => now - minutesAgo * 60;
-    const base = { pairing: "claude", kind: "agent", entryUuid: "e1", program: null, method: null, httpHost: null, field: null, reason: null, claimedFor: null } as const;
+    const base = { pairing: "claude", kind: "agent", entryUuid: "e1", program: null, method: null, httpHost: null, field: null, reason: null, decidedBy: null, claimedFor: null } as const;
     const gateway = { ...base, pairing: "agentes-chat", kind: "gateway" } as const;
     return [
-      { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
-      { ...base, time: at(2), action: "reveal", entryTitle: "Wallet seed", field: "password", outcome: "denied", reason: "denied once at a prompt" },
+      { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", decidedBy: "gatewayGroups", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
+      { ...base, time: at(1), action: "use", entryTitle: "prod-db-01", program: "psql", outcome: "allowed", decidedBy: "standingApproval" },
+      { ...base, time: at(2), action: "reveal", entryTitle: "Wallet seed", field: "password", outcome: "denied", reason: "denied once at a prompt", decidedBy: "prompt" },
+      { ...base, time: at(3), action: "http_request", entryTitle: "Cloudflare", method: "GET", httpHost: "api.cloudflare.com", outcome: "allowed", decidedBy: "standingApproval" },
       { ...gateway, time: at(5), action: "update_login", entryTitle: "Linear", outcome: "allowed", claimedFor: { agent: "researcher", person: null, run: null } },
       { ...gateway, time: at(6), action: "create_login", entryTitle: "Hacker News", outcome: "allowed", claimedFor: { agent: "researcher", person: "arthur", run: null } },
       { ...gateway, time: at(7), action: "resolve", entryUuid: null, entryTitle: null, outcome: "denied", reason: "not found" },
       { ...base, time: at(9), action: "create", entryTitle: "Fly.io deploy", outcome: "allowed" },
-      { ...base, time: at(14), action: "http_request", entryTitle: "deploy token", method: "GET", httpHost: "api.github.com", outcome: "allowed", reason: "allowed once at a prompt" },
-      { ...base, time: at(15), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", reason: "allowed and remembered at a prompt" },
-      { ...base, pairing: "codex", time: at(40), action: "use", entryTitle: "publish", program: "bash", outcome: "denied", reason: "nobody answered the prompt in time" },
+      { ...base, time: at(14), action: "http_request", entryTitle: "deploy token", method: "GET", httpHost: "api.github.com", outcome: "allowed", reason: "allowed once at a prompt", decidedBy: "prompt" },
+      { ...base, time: at(15), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", reason: "allowed and remembered at a prompt", decidedBy: "prompt" },
+      { ...base, time: at(20), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", decidedBy: "agentAccessDecision" },
+      { ...base, pairing: "codex", time: at(40), action: "use", entryTitle: "publish", program: "bash", outcome: "denied", reason: "nobody answered the prompt in time", decidedBy: "prompt" },
       { ...base, time: at(41), action: "list", entryUuid: null, entryTitle: null, outcome: "allowed" },
     ];
   }

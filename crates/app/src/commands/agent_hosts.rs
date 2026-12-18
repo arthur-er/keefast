@@ -272,6 +272,39 @@ pub enum AgentActivityOutcome {
     Denied,
 }
 
+/// The rule that allowed or denied a use (ADR 0016 "One order decides"), as the Activity view
+/// names it beside the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivityRule {
+    /// An Agent access decision remembered for the Entry and the program or host.
+    AgentAccessDecision,
+    /// A Gateway pairing's Groups.
+    GatewayGroups,
+    /// A Standing approval on the Entry's Group or one above it.
+    StandingApproval,
+    /// The Default agent policy.
+    DefaultAgentPolicy,
+    /// The user's answer at a prompt, or the lack of one.
+    Prompt,
+    /// One a later host logs and this keefast doesn't know.
+    Other,
+}
+
+impl From<keefast_agent::DecidingRule> for AgentActivityRule {
+    fn from(rule: keefast_agent::DecidingRule) -> Self {
+        use keefast_agent::DecidingRule;
+        match rule {
+            DecidingRule::AgentAccessDecision => Self::AgentAccessDecision,
+            DecidingRule::GatewayGroups => Self::GatewayGroups,
+            DecidingRule::StandingApproval => Self::StandingApproval,
+            DecidingRule::DefaultAgentPolicy => Self::DefaultAgentPolicy,
+            DecidingRule::Prompt => Self::Prompt,
+            DecidingRule::Other => Self::Other,
+        }
+    }
+}
+
 /// Whom a Gateway said a call was for: its claim, which keefast can't verify, so the Activity
 /// view marks it unverified.
 #[derive(Debug, Clone, Serialize, Type)]
@@ -306,6 +339,8 @@ pub struct AgentActivityRecord {
     pub outcome: AgentActivityOutcome,
     /// What decided it, such as "allowed once at a prompt", when the host says.
     pub reason: Option<String>,
+    /// The rule that decided a use, when the host names one: none for a list or a write.
+    pub decided_by: Option<AgentActivityRule>,
     /// Whom a Gateway said it was for, unverified.
     pub claimed_for: Option<AgentActivityClaim>,
 }
@@ -332,6 +367,7 @@ impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
                 keefast_agent::AuditOutcome::Denied => AgentActivityOutcome::Denied,
             },
             reason: record.reason,
+            decided_by: record.decided_by.map(Into::into),
             claimed_for: record.claimed_for.map(|claim| AgentActivityClaim {
                 agent: claim.agent,
                 person: claim.person,
@@ -359,10 +395,10 @@ pub async fn get_agent_activity(
 #[cfg(test)]
 mod tests {
     use keefast_agent::{
-        AuditAction, AuditEntry, AuditOutcome, AuditRecord, ClaimedFor, PairingKind,
+        AuditAction, AuditEntry, AuditOutcome, AuditRecord, ClaimedFor, DecidingRule, PairingKind,
     };
 
-    use super::{AgentActivityAction, AgentActivityRecord, AgentPairingKind};
+    use super::{AgentActivityAction, AgentActivityRecord, AgentActivityRule, AgentPairingKind};
 
     fn gateway_record(action: AuditAction) -> AuditRecord {
         AuditRecord {
@@ -425,5 +461,18 @@ mod tests {
 
         assert_eq!(shown.kind, AgentPairingKind::Agent);
         assert!(shown.claimed_for.is_none());
+    }
+
+    #[test]
+    fn a_use_shows_the_rule_that_decided_it() {
+        let mut record = gateway_record(AuditAction::Use);
+        record.kind = PairingKind::Agent;
+        record.decided_by = Some(DecidingRule::StandingApproval);
+
+        let shown = AgentActivityRecord::from(record);
+        let listed = AgentActivityRecord::from(gateway_record(AuditAction::List));
+
+        assert_eq!(shown.decided_by, Some(AgentActivityRule::StandingApproval));
+        assert_eq!(listed.decided_by, None);
     }
 }

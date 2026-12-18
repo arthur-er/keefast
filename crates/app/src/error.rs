@@ -115,6 +115,12 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
+            AgentSettingsError::NotInPairingScope => Self::invalid(
+                "A Standing approval goes on a Group this Agent reaches: give it the Group first.",
+            ),
+            AgentSettingsError::EndOutOfRange => {
+                Self::invalid("Choose a last day between 1970 and 2106.")
+            }
             AgentSettingsError::NotAHost(host) => Self::invalid(format!(
                 "{host} isn't a host: write a host name such as api.github.com, *. and a domain \
                  for its subdomains, or an IP address, without a port."
