@@ -1086,3 +1086,45 @@ fn a_cleared_hidden_from_agents_mark_stays_cleared_through_a_merge_with_a_copy_t
         assert_eq!(settings.default_agent_policy(), DefaultAgentPolicy::Deny);
     }
 }
+
+/// Hiding an Entry, clearing the mark and hiding it again all within one second, as a user
+/// toggling the switch does, Merge in the order they were made: each is timed after the one it
+/// replaces, so a copy that saw only the first never wins against the later ones.
+#[test]
+fn hidden_from_agents_set_and_cleared_within_one_second_merges_in_the_order_it_was_made() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, false)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let cleared = host
+        .agent_settings(host_vault)
+        .unwrap()
+        .entry_marked_hidden(entry);
+
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Ask)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let hidden_again = host
+        .agent_settings(host_vault)
+        .unwrap()
+        .entry_marked_hidden(entry);
+
+    assert!(!cleared);
+    assert!(hidden_again);
+}

@@ -12,8 +12,8 @@ use std::sync::{Arc, MutexGuard};
 use keefast_agent::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin, Resolve};
 use keefast_agent::http::HttpRequest;
 use keefast_agent::{
-    AgentError, AgentRequest, AgentSession, AgentSettingsExt, Approval, AuditRecord, CreateEntry,
-    DefaultAgentPolicy, StoreSecret, UseSecrets, WrittenEntry,
+    AgentDecision, AgentError, AgentRequest, AgentSession, AgentSettingsExt, AgentUse, Approval,
+    AuditRecord, CreateEntry, DefaultAgentPolicy, StoreSecret, UseSecrets, WrittenEntry,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::{VaultId, Workspace};
@@ -399,6 +399,63 @@ fn a_hidden_entry_is_unknown_to_run_by_path_and_by_uuid_as_one_that_doesnt_exist
         ))
     );
     assert_eq!(hidden[1].0, Err(AgentError::UnknownReference(by_uuid)));
+}
+
+/// The one decision never sees a Hidden Entry: one with a remembered deny, under a Default
+/// agent policy that denies, is still unknown to `run`, not denied by a rule, and its audit record
+/// names no deciding rule, as for an Entry that doesn't exist.
+#[test]
+fn a_hidden_entry_a_rule_would_deny_is_unknown_to_run_not_denied() {
+    let fixture = Fixture::new();
+    let github = fixture.add(fixture.github, "GitHub");
+    let claude = fixture.agent.pairing().clone();
+    {
+        let mut workspace = fixture.workspace();
+        workspace
+            .remember_agent_decision(
+                fixture.vault,
+                github,
+                &claude,
+                &AgentUse::Program("gh".to_owned()),
+                AgentDecision::Deny,
+            )
+            .unwrap();
+        workspace
+            .set_default_agent_policy(fixture.vault, DefaultAgentPolicy::Deny)
+            .unwrap();
+    }
+    let reference = "Dev/GitHub/GitHub#password";
+    let denied = fixture.audited(|| fixture.use_secrets(&[reference]));
+    fixture.hide_entry(github, true);
+
+    let hidden = fixture.audited(|| fixture.use_secrets(&[reference]));
+    fixture.delete_for_good(github);
+    let absent = fixture.audited(|| fixture.use_secrets(&[reference]));
+
+    assert!(
+        matches!(denied.0, Err(AgentError::Denied { .. })),
+        "{:?}",
+        denied.0
+    );
+    assert!(
+        denied
+            .1
+            .iter()
+            .any(|record| record.get("decided_by").is_some())
+    );
+    assert_eq!(hidden, absent);
+    assert_eq!(
+        hidden.0,
+        Err(AgentError::UnknownReference(reference.to_owned()))
+    );
+    assert!(
+        hidden
+            .1
+            .iter()
+            .all(|record| record.get("decided_by").is_none()),
+        "{:?}",
+        hidden.1
+    );
 }
 
 #[test]
