@@ -27,8 +27,8 @@ use keefast_agent::pairing_request_client::{
 };
 use keefast_agent::serve::McpEndpoint;
 use keefast_agent::{
-    AgentPairing, AgentSettingsExt, ApproverCredentials, ApproverHub, AuditAction, AuditOutcome,
-    StandingApproval, StandingApprovalItem,
+    AgentError, AgentPairing, AgentReply, AgentRequest, AgentSettingsExt, ApproverCredentials,
+    ApproverHub, AuditAction, AuditOutcome, StandingApproval, StandingApprovalItem, UseSecrets,
 };
 use keefast_core::{EntryFields, GroupId};
 use keefast_workspace::{LocalStorage, UnlockSecrets, Workspace};
@@ -428,6 +428,17 @@ fn standing(served: &Served, pairing: &AgentPairing) -> Vec<StandingApproval> {
         .collect()
 }
 
+/// `approvals`, in the order of their Groups' UUIDs.
+fn by_group(mut approvals: Vec<StandingApproval>) -> Vec<StandingApproval> {
+    approvals.sort_by_key(|approval| approval.group.to_hex());
+    approvals
+}
+
+/// `pairing`'s Standing approvals, in the order of their Groups' UUIDs.
+fn standing_by_group(served: &Served, pairing: &AgentPairing) -> Vec<StandingApproval> {
+    by_group(standing(served, pairing))
+}
+
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Whether `text` holds `code` in any form an Approver could read it in: as printed, without its
@@ -680,6 +691,313 @@ async fn too_many_wrong_codes_deny_the_request_and_connect_is_told_it_was_denied
     assert!(!holds_code(&log, &wrong), "{log}");
 }
 
+/// What the Vault holds besides `Dev/GitHub` for the Unattended tests: `Dev/Inner/npm`, inside
+/// a Group inside `Dev`; `Dev/Prod key`, marked Always ask; `Dev/Hidden token`, marked Hidden
+/// from Agents; and `Private`, a Group marked Hidden from Agents, holding `Private/Bank`.
+struct UnattendedVault {
+    inner: GroupId,
+    private: GroupId,
+}
+
+fn add_unattended_vault(served: &Served) -> UnattendedVault {
+    let (made, saved) = served
+        .host
+        .edit(|workspace, vault| {
+            let entry = |title: &str| EntryFields {
+                title: title.to_owned(),
+                password: SecretString::from(format!("{title}-value-0123")),
+                ..EntryFields::default()
+            };
+            let inner = workspace.create_group(vault, served.dev, "Inner").unwrap();
+            workspace.create_entry(vault, inner, &entry("npm")).unwrap();
+            let prod = workspace
+                .create_entry(vault, served.dev, &entry("Prod key"))
+                .unwrap();
+            workspace.set_always_ask(vault, prod, true).unwrap();
+            let hidden = workspace
+                .create_entry(vault, served.dev, &entry("Hidden token"))
+                .unwrap();
+            workspace
+                .set_entry_hidden_from_agents(vault, hidden, true)
+                .unwrap();
+            let private = workspace
+                .create_group(vault, served.root, "Private")
+                .unwrap();
+            workspace
+                .create_entry(vault, private, &entry("Bank"))
+                .unwrap();
+            workspace
+                .set_group_hidden_from_agents(vault, private, true)
+                .unwrap();
+            UnattendedVault { inner, private }
+        })
+        .unwrap();
+    saved.unwrap();
+    made
+}
+
+/// What the Agent with `token` got for `reference` used with `program`, through the host as
+/// `serve` hands it an Agent's request, and whether keefast asked: a use that asks is denied by
+/// the `laptop` Approver, which `approver` is the stream of.
+async fn use_as(
+    served: &Served,
+    approver: &mut ApproverStream,
+    token: &str,
+    reference: &str,
+    program: &str,
+) -> (Option<Value>, Result<Vec<String>, AgentError>) {
+    let host = Arc::clone(&served.host);
+    let request = AgentRequest::UseSecrets(UseSecrets {
+        references: vec![reference.to_owned()],
+        command: vec![program.to_owned(), "--version".to_owned()],
+    });
+    let token = token.to_owned();
+    let mut used = tokio::task::spawn_blocking(move || host.handle_agent(&token, request));
+    let values = |reply: Result<AgentReply, AgentError>| {
+        reply.map(|reply| {
+            reply
+                .into_values()
+                .iter()
+                .map(|value| value.value().to_owned())
+                .collect()
+        })
+    };
+    tokio::select! {
+        biased;
+        reply = &mut used => (None, values(reply.unwrap())),
+        (event, asked) = approver.next() => {
+            assert_eq!(event, "prompt", "{asked}");
+            let id = asked["id"].as_str().unwrap();
+            let response = reqwest::Client::new()
+                .post(served.url(&format!("/approver/prompts/{id}")))
+                .header("authorization", format!("Bearer {}", served.laptop))
+                .header("content-type", "application/json")
+                .body(json!({ "allow": false }).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{}", response.status());
+            let (event, dismissed) = approver.next().await;
+            assert_eq!((event.as_str(), &dismissed["id"]), ("dismissed", &asked["id"]));
+            (Some(asked["prompt"].clone()), values(used.await.unwrap()))
+        }
+    }
+}
+
+/// Connects Cursor as "build box", approved by `laptop` with `answer` and the code it printed:
+/// the new pairing and the token Cursor's config got.
+async fn connect_approved_with(
+    served: &Served,
+    approver: &mut ApproverStream,
+    answer: Value,
+) -> (AgentPairing, String) {
+    let (codes, running) = served.connect(Tool::Cursor, "build box");
+    shown_code(codes).await;
+    let (_, offered) = approver.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+    let (status, reply) = served.answer(&id, answer).await;
+    assert_eq!(status, 204, "{reply}");
+    running.await.unwrap().unwrap();
+    let (event, _) = approver.next().await;
+    assert_eq!(event, "dismissed");
+    let pairing = served.pairing("build box").expect("the pairing is made");
+    let token = bearer(&cursor_server(served.home.path()).unwrap());
+    (pairing, token)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_approval_covers_the_outermost_groups_of_the_whole_scope_and_shells_ask() {
+    let served = Served::start(TIMEOUT).await;
+    let vault = add_unattended_vault(&served);
+    let mut approver = served.approver_stream().await;
+
+    // The Approver is told which Groups are hidden, and choosing one is refused, as `pairing
+    // add` refuses it; the request waits on.
+    let (codes, running) = served.connect(Tool::Cursor, "build box");
+    shown_code(codes).await;
+    let (_, offered) = approver.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        offered["request"]["hidden_groups"],
+        json!([vault.private.to_hex()]),
+        "{offered}"
+    );
+    let (status, reply) = served
+        .answer(
+            &id,
+            json!({
+                "approve": true,
+                "scope": [served.dev.to_hex(), vault.private.to_hex()],
+                "unattended": true,
+            }),
+        )
+        .await;
+    assert_eq!(status, 422, "{reply}");
+    assert!(reply.contains("Private is Hidden from Agents"), "{reply}");
+    let (status, reply) = served
+        .answer(
+            &id,
+            json!({
+                "approve": true,
+                "scope": [served.dev.to_hex(), vault.inner.to_hex()],
+                "unattended": true,
+            }),
+        )
+        .await;
+    assert_eq!(status, 204, "{reply}");
+    running.await.unwrap().unwrap();
+    let (event, _) = approver.next().await;
+    assert_eq!(event, "dismissed");
+    let pairing = served.pairing("build box").expect("the pairing is made");
+    let token = bearer(&cursor_server(served.home.path()).unwrap());
+
+    // On its own subgroup and Dev, not on Dev/Inner inside it; the shells box as it was left.
+    assert_eq!(pairing.scope(), &[served.dev, vault.inner]);
+    let unattended = |group| StandingApproval {
+        group,
+        ends_at: None,
+        shells: false,
+    };
+    assert_eq!(
+        standing_by_group(&served, &pairing),
+        by_group(vec![unattended(pairing.group()), unattended(served.dev)])
+    );
+    let settings = served.host.agent_settings().unwrap();
+    let expected = served
+        .host
+        .with_vault(|workspace, vault| {
+            let open = workspace.readable_vault(vault).unwrap();
+            keefast_agent::unattended_scope(open.vault(), &settings, &pairing)
+        })
+        .unwrap();
+    assert_eq!(
+        by_group(expected.into_iter().map(unattended).collect()),
+        standing_by_group(&served, &pairing),
+        "the pairing gets exactly what unattended_scope gives"
+    );
+
+    // Its own subgroup's Entries and Dev's, below it too, are used without asking.
+    served
+        .host
+        .edit(|workspace, vault| {
+            let fields = EntryFields {
+                title: "own".to_owned(),
+                password: SecretString::from("own-value-0123"),
+                ..EntryFields::default()
+            };
+            workspace
+                .create_entry(vault, pairing.group(), &fields)
+                .unwrap();
+        })
+        .unwrap()
+        .1
+        .unwrap();
+    for (reference, value) in [
+        ("Agents/build box/own#password", "own-value-0123"),
+        ("Dev/GitHub#password", "ghp_dev-secret-value-0123"),
+        ("Dev/Inner/npm#password", "npm-value-0123"),
+    ] {
+        let (asked, got) = use_as(&served, &mut approver, &token, reference, "gh").await;
+        assert_eq!(asked, None, "{reference}");
+        assert_eq!(got, Ok(vec![value.to_owned()]), "{reference}");
+    }
+    // A program keefast newly lists as running any program asks, the shells box unticked.
+    let (asked, got) = use_as(
+        &served,
+        &mut approver,
+        &token,
+        "Dev/GitHub#password",
+        "cargo",
+    )
+    .await;
+    let asked = asked.expect("cargo asks");
+    assert_eq!(asked["program"], "cargo");
+    assert_eq!(asked["can_remember"], false);
+    assert!(matches!(got, Err(AgentError::Denied { .. })), "{got:?}");
+    // An Always ask Entry asks.
+    let (asked, got) = use_as(
+        &served,
+        &mut approver,
+        &token,
+        "Dev/Prod key#password",
+        "gh",
+    )
+    .await;
+    assert_eq!(asked.expect("Always ask asks")["always_ask"], true);
+    assert!(matches!(got, Err(AgentError::Denied { .. })), "{got:?}");
+    // A hidden Entry, and a hidden Group's, are unknown to it, and nothing asks.
+    for reference in ["Dev/Hidden token#password", "Private/Bank#password"] {
+        let (asked, got) = use_as(&served, &mut approver, &token, reference, "gh").await;
+        assert_eq!(asked, None, "{reference}");
+        assert_eq!(
+            got,
+            Err(AgentError::UnknownReference(reference.to_owned())),
+            "{reference}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_approval_gives_none_on_a_hidden_own_subgroup_and_shells_ticked_let_cargo_through()
+ {
+    let served = Served::start(TIMEOUT).await;
+    add_unattended_vault(&served);
+    let agents = served.host.agent_settings().unwrap().agent_group().unwrap();
+    served
+        .host
+        .edit(|workspace, vault| {
+            workspace
+                .set_group_hidden_from_agents(vault, agents, true)
+                .unwrap();
+        })
+        .unwrap()
+        .1
+        .unwrap();
+    let mut approver = served.approver_stream().await;
+
+    let (pairing, token) = connect_approved_with(
+        &served,
+        &mut approver,
+        json!({
+            "approve": true,
+            "scope": [served.dev.to_hex()],
+            "unattended": true,
+            "shells": true,
+        }),
+    )
+    .await;
+
+    // Its own subgroup is hidden with the Agent group: no Standing approval goes there.
+    assert_eq!(
+        standing(&served, &pairing),
+        vec![StandingApproval {
+            group: served.dev,
+            ends_at: None,
+            shells: true,
+        }]
+    );
+    let (asked, got) = use_as(
+        &served,
+        &mut approver,
+        &token,
+        "Dev/GitHub#password",
+        "cargo",
+    )
+    .await;
+    assert_eq!(asked, None);
+    assert_eq!(got, Ok(vec!["ghp_dev-secret-value-0123".to_owned()]));
+    let (asked, got) = use_as(
+        &served,
+        &mut approver,
+        &token,
+        "Dev/Prod key#password",
+        "cargo",
+    )
+    .await;
+    assert_eq!(asked.expect("Always ask still asks")["always_ask"], true);
+    assert!(matches!(got, Err(AgentError::Denied { .. })), "{got:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_with_a_scope_and_unattended_makes_that_pairing_and_the_tool_gets_its_config() {
     let served = Served::start(TIMEOUT).await;
@@ -712,13 +1030,21 @@ async fn an_approval_with_a_scope_and_unattended_makes_that_pairing_and_the_tool
         !pairing.can_create(),
         "Connect never lets a pairing create Entries"
     );
+    // Unattended covers the whole Pairing scope, its own subgroup too (`unattended_scope`).
     assert_eq!(
-        standing(&served, &pairing),
-        vec![StandingApproval {
-            group: served.dev,
-            ends_at: None,
-            shells: true,
-        }]
+        standing_by_group(&served, &pairing),
+        by_group(vec![
+            StandingApproval {
+                group: pairing.group(),
+                ends_at: None,
+                shells: true,
+            },
+            StandingApproval {
+                group: served.dev,
+                ends_at: None,
+                shells: true,
+            },
+        ])
     );
     let server = cursor_server(served.home.path()).expect("Cursor's config has keefast");
     assert_eq!(server["url"], served.url("/mcp"));

@@ -79,6 +79,9 @@ pub struct PendingAgentPrompt {
     /// For a `reveal_secret`: allowing it hands the value to the Agent, and so to the model
     /// behind it. It can never be remembered.
     pub reveal: bool,
+    /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
+    /// remembered, whatever the program.
+    pub always_ask: bool,
     /// When the host denies it unanswered, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many prompts wait besides this one.
@@ -100,6 +103,7 @@ impl PendingAgentPrompt {
             can_remember: prompt.can_remember,
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
+            always_ask: prompt.always_ask,
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
@@ -169,6 +173,9 @@ pub struct PendingAgentPairingRequest {
     pub groups: Vec<ScopeGroup>,
     /// The host's Agent group, if its Vault has one.
     pub agent_group: Option<GroupId>,
+    /// The Groups of the host's Vault marked Hidden from Agents: no pairing reaches them or the
+    /// Groups below them, so the scope picker offers none of them.
+    pub hidden_groups: Vec<GroupId>,
     /// When the host forgets it, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many pairing requests wait besides this one.
@@ -202,6 +209,7 @@ impl PendingAgentPairingRequest {
                 })
                 .collect(),
             agent_group: request.agent_group.clone().map(GroupId),
+            hidden_groups: request.hidden_groups.iter().cloned().map(GroupId).collect(),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
             started_here,
@@ -384,6 +392,9 @@ pub enum AgentActivityOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentActivityRule {
+    /// The Entry is marked Always ask: the user's answer at a prompt that never remembers it, or
+    /// the lack of one, which the record's reason says.
+    AlwaysAsk,
     /// An Agent access decision remembered for the Entry and the program or host.
     AgentAccessDecision,
     /// A Gateway pairing's Groups.
@@ -402,6 +413,7 @@ impl From<keefast_agent::DecidingRule> for AgentActivityRule {
     fn from(rule: keefast_agent::DecidingRule) -> Self {
         use keefast_agent::DecidingRule;
         match rule {
+            DecidingRule::AlwaysAsk => Self::AlwaysAsk,
             DecidingRule::AgentAccessDecision => Self::AgentAccessDecision,
             DecidingRule::GatewayGroups => Self::GatewayGroups,
             DecidingRule::StandingApproval => Self::StandingApproval,
@@ -593,5 +605,16 @@ mod tests {
 
         assert_eq!(shown.decided_by, Some(AgentActivityRule::StandingApproval));
         assert_eq!(listed.decided_by, None);
+    }
+
+    #[test]
+    fn a_use_of_an_entry_marked_always_ask_shows_always_ask_as_its_rule() {
+        let mut record = gateway_record(AuditAction::Use);
+        record.kind = PairingKind::Agent;
+        record.decided_by = Some(DecidingRule::AlwaysAsk);
+
+        let shown = AgentActivityRecord::from(record);
+
+        assert_eq!(shown.decided_by, Some(AgentActivityRule::AlwaysAsk));
     }
 }

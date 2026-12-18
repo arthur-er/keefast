@@ -9,6 +9,11 @@
 //! Like the desktop app, it Merges changes made to the Vault file elsewhere: a local Vault file
 //! is watched, and a Dropbox one checked on the Workspace's schedule. It never calls
 //! `note_activity`, and never idle-locks: nobody is at its keyboard.
+//!
+//! A Vault an older keefast set to always allow is migrated to Standing approvals when it is
+//! unlocked, and again after each Merge, which can bring always allow back, then saved at once
+//! ([`AgentSettingsExt::migrate_always_allow`]). If it can't be saved, the migrated Vault still
+//! decides each use, and the save is retried with the next one.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -38,6 +43,7 @@ use crate::pairing_request::{
     PairingRequestAnswer, PairingRequestAsk, PairingRequestError, PairingRequestPrompt,
     PairingRequestState, PairingRequests, PendingPairingRequest, RequestGroup, shown_name,
 };
+use crate::scope::{GroupPathError, group_path, hidden_group};
 use crate::{
     AgentError, AgentPairingId, AgentReply, AgentRequest, AgentSession, AgentSettings,
     AgentSettingsError, AgentSettingsExt, PairingKind, StandingApproval, StandingApprovalsExt,
@@ -108,6 +114,9 @@ pub enum ConsentApprovalError {
     Pairing(#[from] AgentSettingsError),
     #[error("the Agent group has no subgroup called {0}")]
     NoSubgroup(String),
+    /// A subgroup named is Hidden from Agents, refused as `pairing add` refuses it.
+    #[error(transparent)]
+    Scope(#[from] GroupPathError),
     #[error("{0}")]
     Save(String),
 }
@@ -124,6 +133,8 @@ pub enum PairingAnswerError {
     NoAgentGroup,
     #[error("the Vault has no Group {0} outside the Recycle Bin")]
     NoGroup(String),
+    #[error("{0} is Hidden from Agents: no pairing reaches it while it is")]
+    HiddenGroup(String),
     #[error("that isn't the code keefast-agent connect printed: type the code it printed")]
     WrongCode,
     #[error(
@@ -319,11 +330,15 @@ impl HeadlessHost {
         };
         // Deriving the key is slow: status requests are answered meanwhile.
         let unlocked = pending.unlock()?;
-        let mut inner = self.lock_inner();
-        // A Headless host never sees the OS lock, so the unlock is always added.
-        if let Some(id) = inner.workspace.add_unlocked(unlocked) {
-            inner.vault = Some(id);
-        }
+        let saves = {
+            let mut inner = self.lock_inner();
+            // A Headless host never sees the OS lock, so the unlock is always added.
+            if let Some(id) = inner.workspace.add_unlocked(unlocked) {
+                inner.vault = Some(id);
+            }
+            inner.migrate_always_allow()
+        };
+        report(self.run_saves(saves));
         Ok(())
     }
 
@@ -493,6 +508,7 @@ impl HeadlessHost {
                         group
                             .groups()
                             .iter()
+                            .filter(|child| !hidden_group(open.vault(), &settings, child.id()))
                             .map(|child| child.name().to_owned())
                             .collect()
                     })
@@ -575,6 +591,13 @@ impl HeadlessHost {
                     .ok_or(ConsentApprovalError::Locked)?;
                 let reads = subgroups_named(open.vault(), agent_group, &choice.reads)
                     .map_err(ConsentApprovalError::NoSubgroup)?;
+                if let Some(hidden) = reads
+                    .iter()
+                    .find(|group| hidden_group(open.vault(), &settings, **group))
+                {
+                    let path = group_path(open.vault(), *hidden).unwrap_or_default();
+                    return Err(GroupPathError::HiddenFromAgents(path).into());
+                }
                 // Unnamed, it is named as the client calls itself.
                 let name = match choice.name.trim() {
                     "" => consent.client_name.replace('/', "-"),
@@ -656,13 +679,23 @@ impl HeadlessHost {
             .with_vault(|workspace, vault| {
                 let open = workspace.readable_vault(vault)?;
                 let settings = AgentSettings::of(open.vault());
+                let groups = request_groups(open.vault());
+                let hidden_groups = groups
+                    .iter()
+                    .filter(|group| {
+                        GroupId::from_hex(&group.id)
+                            .is_some_and(|id| settings.group_marked_hidden(id))
+                    })
+                    .map(|group| group.id.clone())
+                    .collect();
                 Some((
-                    request_groups(open.vault()),
+                    groups,
                     settings.agent_group().map(GroupId::to_hex),
+                    hidden_groups,
                 ))
             })
             .flatten();
-        let Some((groups, agent_group)) = shown else {
+        let Some((groups, agent_group, hidden_groups)) = shown else {
             return Err(refused(PairingRequestError::Locked));
         };
         if !self.approvers.is_connected() {
@@ -678,6 +711,7 @@ impl HeadlessHost {
                 source: request.source.map(|source| source.to_string()),
                 groups,
                 agent_group,
+                hidden_groups,
             },
             self.pairing_requests.lifetime(),
         );
@@ -969,17 +1003,22 @@ impl HeadlessHost {
     fn run_saves(&self, mut saves: Vec<PendingSave>) -> Result<(), String> {
         let mut outcome = Ok(());
         while !saves.is_empty() {
+            let mut migrated = Vec::new();
             for save in saves {
                 let finished = save.run();
-                if let Err(error) = self.lock_inner().workspace.finish_save(finished) {
+                let mut inner = self.lock_inner();
+                if let Err(error) = inner.workspace.finish_save(finished) {
                     outcome = Err(format!("the Vault couldn't be saved: {error}"));
                 }
+                // The save may have Merged in always allow from an older keefast's copy.
+                migrated.extend(inner.migrate_always_allow());
             }
-            saves = if outcome.is_ok() {
-                self.lock_inner().workspace.begin_autosaves()
-            } else {
-                Vec::new()
-            };
+            // A migration's save runs even after a failed one: it was begun, and the migration
+            // is done, so it isn't begun again.
+            if outcome.is_ok() {
+                migrated.extend(self.lock_inner().workspace.begin_autosaves());
+            }
+            saves = migrated;
         }
         outcome
     }
@@ -1054,6 +1093,19 @@ impl VaultAccess for HeadlessHost {
 }
 
 impl Inner {
+    /// Migrates the served Vault's Default agent policy of always allow to Standing approvals,
+    /// if it has one, and begins saving the change. Nothing to save if the Vault is locked, or
+    /// if a save is running: the save asked for then follows it.
+    fn migrate_always_allow(&mut self) -> Vec<PendingSave> {
+        let Some(id) = self.unlocked() else {
+            return Vec::new();
+        };
+        match self.workspace.migrate_always_allow(id) {
+            Ok(true) => self.workspace.begin_save(id).ok().into_iter().collect(),
+            Ok(false) | Err(_) => Vec::new(),
+        }
+    }
+
     /// The served Vault, if it is unlocked and not waiting to lock.
     fn unlocked(&self) -> Option<VaultId> {
         let id = self.vault?;
@@ -1116,8 +1168,9 @@ fn request_groups(vault: &Vault) -> Vec<RequestGroup> {
 }
 
 /// The Groups `scope`, by UUID in hex, as an Approver chose them for a pairing request's
-/// Pairing scope: each must be a Group of the Vault outside the Recycle Bin, and the Vault must
-/// have an Agent group for the pairing's own subgroup.
+/// Pairing scope: each must be a Group of the Vault outside the Recycle Bin and not Hidden from
+/// Agents, as `pairing add` and an OAuth consent refuse one, and the Vault must have an Agent
+/// group for the pairing's own subgroup.
 fn approved_scope(
     workspace: &Workspace,
     vault: VaultId,
@@ -1126,18 +1179,28 @@ fn approved_scope(
     let open = workspace
         .readable_vault(vault)
         .ok_or(PairingAnswerError::Locked)?;
-    if AgentSettings::of(open.vault()).agent_group().is_none() {
+    let settings = AgentSettings::of(open.vault());
+    if settings.agent_group().is_none() {
         return Err(PairingAnswerError::NoAgentGroup);
     }
     let groups = request_groups(open.vault());
     scope
         .iter()
         .map(|id| {
-            groups
+            let group = groups
                 .iter()
                 .find(|group| group.id.eq_ignore_ascii_case(id.trim()))
-                .and_then(|group| GroupId::from_hex(&group.id))
-                .ok_or_else(|| PairingAnswerError::NoGroup(shown_name(id).unwrap_or_default()))
+                .ok_or_else(|| PairingAnswerError::NoGroup(shown_name(id).unwrap_or_default()))?;
+            let found = GroupId::from_hex(&group.id)
+                .ok_or_else(|| PairingAnswerError::NoGroup(shown_name(id).unwrap_or_default()))?;
+            if hidden_group(open.vault(), &settings, found) {
+                let path = match group.path.as_str() {
+                    "" => crate::WHOLE_VAULT,
+                    path => path,
+                };
+                return Err(PairingAnswerError::HiddenGroup(path.to_owned()));
+            }
+            Ok(found)
         })
         .collect()
 }
@@ -1175,10 +1238,15 @@ fn make_requested_pairing(
         credential,
     )?;
     if approval.unattended {
-        let groups = if approval.scope.is_empty() {
-            vec![pairing.group()]
-        } else {
-            approval.scope.clone()
+        // What Unattended covers is one rule, the desktop's Connect's and the migration's too.
+        let groups = {
+            let settings = workspace
+                .agent_settings(vault)
+                .ok_or(PairingConfirmError::Locked)?;
+            let open = workspace
+                .readable_vault(vault)
+                .ok_or(PairingConfirmError::Locked)?;
+            crate::unattended_scope(open.vault(), &settings, &pairing)
         };
         for group in groups {
             let given = workspace.set_standing_approval(

@@ -26,8 +26,10 @@ use serde_json::Value;
 
 use crate::audit::DecidingRule;
 use crate::decision::{Decision, Use, Verdict};
-use crate::scope::PairingScope;
-use crate::{AgentPairing, AgentPairingId, AgentSettingsError, AgentSettingsExt, PairingKind};
+use crate::scope::{PairingScope, hidden_group};
+use crate::{
+    AgentPairing, AgentPairingId, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind,
+};
 
 /// Each Standing approval, under this prefix plus `<pairing id>_<Group UUID in lowercase hex>`,
 /// as JSON (see [`terms`]); empty once removed.
@@ -84,7 +86,7 @@ impl StandingApprovalItem {
     }
 }
 
-fn key(pairing: &AgentPairingId, group: GroupId) -> String {
+pub(crate) fn key(pairing: &AgentPairingId, group: GroupId) -> String {
     format!("{STANDING_PREFIX}{}_{}", pairing.as_str(), group.to_hex())
 }
 
@@ -130,7 +132,7 @@ fn terms(value: &str) -> Option<(Option<Timestamp>, bool)> {
 }
 
 /// `approval` as [`terms`] reads it.
-fn written(approval: &StandingApproval) -> String {
+pub(crate) fn written(approval: &StandingApproval) -> String {
     serde_json::json!({
         "ends_at": approval.ends_at.map(Timestamp::unix_seconds),
         "shells": approval.shells,
@@ -139,7 +141,7 @@ fn written(approval: &StandingApproval) -> String {
 }
 
 /// The Group ids from the root Group down to `group`, both included, if the Vault has it.
-fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
+pub(crate) fn groups_down_to(vault: &Vault, group: GroupId) -> Option<Vec<GroupId>> {
     fn find(at: &Group, group: GroupId, path: &mut Vec<GroupId>) -> bool {
         path.push(at.id());
         if at.id() == group || at.groups().iter().any(|child| find(child, group, path)) {
@@ -202,6 +204,53 @@ pub fn reaches_group(
 ) -> bool {
     groups_down_to(vault, group)
         .is_some_and(|groups| !reached(vault, pairing, agent_group, &groups).is_empty())
+}
+
+/// Of `groups`, the Groups a Standing approval for `pairing` goes on when it is given unattended
+/// work on all of them at once, as Connect's Unattended and the migration of always allow give
+/// it: those it reaches, none Hidden from Agents, which no pairing reaches, and none inside
+/// another of them, since only the nearest approval counts and one there would keep that Group
+/// on these terms whatever the user later sets above it. In the order of `groups`, once each.
+pub fn unattended_groups(
+    vault: &Vault,
+    settings: &AgentSettings,
+    pairing: &AgentPairing,
+    groups: &[GroupId],
+) -> Vec<GroupId> {
+    let mut reached: Vec<GroupId> = Vec::new();
+    for group in groups.iter().copied() {
+        if !reached.contains(&group)
+            && reaches_group(vault, pairing, settings.agent_group(), group)
+            && !hidden_group(vault, settings, group)
+        {
+            reached.push(group);
+        }
+    }
+    reached
+        .iter()
+        .copied()
+        .filter(|group| {
+            let above = groups_down_to(vault, *group).unwrap_or_default();
+            !reached
+                .iter()
+                .any(|other| other != group && above.contains(other))
+        })
+        .collect()
+}
+
+/// The Groups Unattended gives `pairing` a Standing approval on: its whole Pairing scope, its
+/// own subgroup and the Groups it was given, as [`unattended_groups`] keeps them. Connect's
+/// Unattended and the migration of always allow both give exactly these (a coordinator decision
+/// of 2026-12-18), so a pairing given Groups still uses the Entries it stores in its own subgroup
+/// without asking.
+pub fn unattended_scope(
+    vault: &Vault,
+    settings: &AgentSettings,
+    pairing: &AgentPairing,
+) -> Vec<GroupId> {
+    let mut groups = vec![pairing.group()];
+    groups.extend(pairing.scope().iter().copied());
+    unattended_groups(vault, settings, pairing, &groups)
 }
 
 /// The rule of [`crate::decision`] for Standing approvals: `Allow`, by

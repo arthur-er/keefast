@@ -10,11 +10,13 @@ vi.mock("@/api", () => ({
     createGatewayPairing: vi.fn(),
     revokeAgentPairing: vi.fn(),
     setAgentPairingAccess: vi.fn(),
+    setDefaultAgentPolicy: vi.fn(),
     copyText: vi.fn(),
   },
 }));
 
-const { gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText } = await import("./AgentSettings");
+const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText, ownSubgroupHiddenText } =
+  await import("./AgentSettings");
 const { api } = await import("@/api");
 
 const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false };
@@ -24,6 +26,7 @@ const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes",
 const settings: AgentSettingsView = {
   agentGroup: "agents",
   agentGroupName: "Agents",
+  defaultAgentPolicy: "ask",
   groups: [
     { id: "root", name: "Vault", path: "", depth: 0 },
     { id: "agents", name: "Agents", path: "Agents", depth: 1 },
@@ -35,6 +38,7 @@ const settings: AgentSettingsView = {
   ],
   pairings: [claude],
   gateways: [agentes],
+  hiddenGroups: [],
 };
 
 afterEach(() => {
@@ -44,6 +48,34 @@ afterEach(() => {
   vi.mocked(api.revokeAgentPairing).mockReset();
   vi.mocked(api.setAgentPairingAccess).mockReset();
   vi.mocked(api.copyText).mockReset();
+  vi.mocked(api.setDefaultAgentPolicy).mockReset();
+});
+
+describe("the Default agent policy", () => {
+  function showPolicy(given: AgentSettingsView) {
+    const card = agentsSection(1, given, "Work")
+      .cards.flat()
+      .find((item) => item.id === "agentPolicy")!;
+    render(<>{card.render()}</>);
+  }
+
+  it("offers ask and always deny, never always allow", () => {
+    showPolicy({ ...settings, defaultAgentPolicy: "alwaysDeny" });
+
+    const options = screen.getAllByRole("radio").map((radio) => radio.textContent);
+    expect(options).toEqual(["Ask me", "Always deny"]);
+    expect(screen.getByRole("radio", { name: "Always deny" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(/It never allows: give a pairing a Standing approval/)).toBeTruthy();
+  });
+
+  it("sets the policy the user picks", async () => {
+    vi.mocked(api.setDefaultAgentPolicy).mockResolvedValue(null);
+    showPolicy(settings);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Always deny" }));
+
+    await waitFor(() => expect(api.setDefaultAgentPolicy).toHaveBeenCalledWith(1, "alwaysDeny"));
+  });
 });
 
 describe("Pair an Agent", () => {
@@ -256,5 +288,59 @@ describe("a Gateway pairing's row", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Whole Vault" }));
 
     await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared", "github"], true));
+  });
+});
+
+describe("a Group Hidden from Agents in a pairing's Access popover", () => {
+  function openAccess(scope: string[]) {
+    vi.mocked(api.setAgentPairingAccess).mockResolvedValue(null);
+    const hidden = { ...settings, gateways: [{ ...agentes, scope }], hiddenGroups: ["github"] };
+    const section = gatewaysSection(1, hidden);
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+  }
+
+  it("shows one the scope holds ticked and labelled, and takes it out when unticked", async () => {
+    openAccess(["shared", "github"]);
+    const github = await screen.findByRole("checkbox", { name: /^GitHub/ });
+
+    expect(github.getAttribute("aria-checked")).toBe("true");
+    expect((github as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("· Hidden from Agents")).toBeTruthy();
+    fireEvent.click(github);
+
+    await waitFor(() => expect(api.setAgentPairingAccess).toHaveBeenCalledWith(1, "g1", ["shared"], true));
+  });
+
+  it("leaves one the scope doesn't hold unticked, and it can't be given", async () => {
+    openAccess(["shared"]);
+    const github = await screen.findByRole("checkbox", { name: /^GitHub/ });
+
+    expect(github.getAttribute("aria-checked")).toBe("false");
+    expect((github as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("· Hidden from Agents")).toBeTruthy();
+  });
+});
+
+describe("a pairing whose own subgroup is Hidden from Agents", () => {
+  it("says on an Agent's row that it reads and creates nothing there, marked or below a Group marked", () => {
+    const line = "Its own subgroup is Hidden from Agents, so it reads and creates nothing there";
+
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["claude"] }, "agent")).toBe(line);
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["agents"] }, "agent")).toBe(line);
+    expect(ownSubgroupHiddenText(claude, { ...settings, hiddenGroups: ["dev"] }, "agent")).toBeNull();
+    expect(ownSubgroupHiddenText(claude, settings, "agent")).toBeNull();
+  });
+
+  it("says so on a Gateway's row, and nothing on one whose own subgroup isn't", () => {
+    const line = "Its own subgroup is Hidden from Agents, so it reads and writes nothing there";
+    const section = gatewaysSection(1, { ...settings, hiddenGroups: ["agentes"] });
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    expect(screen.getByText(line)).toBeTruthy();
+    cleanup();
+    const shown = gatewaysSection(1, settings);
+    render(<>{shown.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+    expect(screen.queryByText(line)).toBeNull();
   });
 });

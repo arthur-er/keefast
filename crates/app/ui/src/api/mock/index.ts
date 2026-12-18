@@ -94,6 +94,7 @@ import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene }
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
 
 import { parseQuery, type Searchable, searchEntry } from "./search";
+import { isShellOrInterpreter, programName } from "./programs";
 import { facetsOf, facetTemplates, formatOwned, listLabel, shortcutsOf, validateOwned } from "./plugins";
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: ApiError };
@@ -469,11 +470,13 @@ export type MockScene =
   | "agentPrompt-shell"
   | "agentPrompt-http"
   | "agentPrompt-reveal"
+  | "agentPrompt-alwaysAsk"
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
   | "agentPairingRequest"
   | "agentPairingRequest-stranger"
+  | "agentDecisions-old"
   | "updates-asked"
   | "update-available"
   | "update-manual"
@@ -2094,15 +2097,23 @@ export function createMockBackend(): Backend & {
       return {
         agentGroup: agentGroup?.id ?? null,
         agentGroupName: agentGroup?.name ?? null,
+        defaultAgentPolicy: v.agentPolicy ?? "ask",
         groups: scopeGroups(v),
         pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
         gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
+        hiddenGroups: markedHidden(v),
       };
     }),
     setAgentGroup: command((id, groupId) => {
       const v = vault(id);
       group(v, groupId);
       v.agentGroup = groupId;
+      edited(v);
+      return null;
+    }),
+    setDefaultAgentPolicy: command((id, policy) => {
+      const v = vault(id);
+      v.agentPolicy = policy;
       edited(v);
       return null;
     }),
@@ -2180,7 +2191,9 @@ export function createMockBackend(): Backend & {
       const known = AI_TOOLS.find((candidate) => candidate.tool === tool);
       const notes: string[] = [];
       const approve = (pairing: MockAgentPairing) => {
-        pairing.standingApprovals = unattended ? (scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false })) : [];
+        pairing.standingApprovals = unattended
+          ? unattendedGroups(v, [pairing.group, ...scope]).map((group) => ({ group, endsAt: null, shells: false }))
+          : [];
       };
       const shellNote = known?.shellNotGiven
         ? `Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`
@@ -2254,13 +2267,16 @@ export function createMockBackend(): Backend & {
       const pairings = (v.agentPairings ?? []).filter((p) =>
         !p.gateway &&
         !inBin(v, e.group) &&
+        !hiddenFromAgents(v, e) &&
         [p.group, ...p.scope].some((g) => v.groups.some((x) => x.id === g) && descendants(v, g).has(e.group)),
       );
       const decisions = (v.agentDecisions ?? [])
         .filter((d) => d.entry === e.id)
         .flatMap((d) => {
           const pairing = v.agentPairings?.find((p) => p.id === d.pairing);
-          return pairing ? [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow }] : [];
+          if (!pairing) return [];
+          const neverRemembered = d.kind === "program" && isShellOrInterpreter(d.name);
+          return [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow, neverRemembered }];
         })
         .sort(
           (a, b) =>
@@ -2270,17 +2286,18 @@ export function createMockBackend(): Backend & {
         );
       const allowedHosts = [...(v.agentAllowedHosts?.[e.id] ?? [])];
       const agentsMayReveal = (v.agentsMayReveal ?? []).includes(e.id);
-      return { pairings: pairings.map(pairingView), decisions, allowedHosts, agentsMayReveal };
+      const alwaysAsk = (v.agentAlwaysAsk ?? []).includes(e.id);
+      return { pairings: pairings.map(pairingView), decisions, allowedHosts, agentsMayReveal, alwaysAsk };
     }),
     rememberAgentDecision: command((id, entryId, pairingId, kind, given, allow) => {
       const [v, e] = entryOf(id, entryId);
       if (!v.agentPairings?.some((p) => p.id === pairingId)) throw new MockError("invalid", "This Agent pairing was revoked.");
       let name: string;
       if (kind === "program") {
-        name = given.trim().split(/[\\/]/).pop()!.replace(/\.exe$/i, "");
+        name = programName(given.trim());
         if (!name) throw new MockError("invalid", "Name the program, such as gh.");
-        if (/^(sh|bash|zsh|fish|dash|pwsh|powershell|cmd|node|deno|bun|ruby|perl|php|env|xargs|python.*)$/i.test(name)) {
-          throw new MockError("invalid", `${name} is a shell or interpreter, which can run anything, so keefast asks every time it is used and never remembers an answer.`);
+        if (isShellOrInterpreter(name)) {
+          throw new MockError("invalid", `${name} can run any program, as a shell or interpreter does, so keefast asks every time it is used and never remembers an answer.`);
         }
       } else {
         const host = mockHost(given);
@@ -2324,6 +2341,28 @@ export function createMockBackend(): Backend & {
       const others = (v.agentsMayReveal ?? []).filter((marked) => marked !== e.id);
       v.agentsMayReveal = mayReveal ? [...others, e.id] : others;
       edited(v);
+      return null;
+    }),
+    setEntryAlwaysAsk: command((id, entryId, alwaysAsk) => {
+      const [v, e] = entryOf(id, entryId);
+      const others = (v.agentAlwaysAsk ?? []).filter((marked) => marked !== e.id);
+      v.agentAlwaysAsk = alwaysAsk ? [...others, e.id] : others;
+      edited(v);
+      return null;
+    }),
+    getEntryHiddenFromAgents: command((id, entryId) => {
+      const [v, e] = entryOf(id, entryId);
+      return { marked: (v.hiddenFromAgents ?? []).includes(e.id), byGroup: inHiddenGroup(v, e.group) };
+    }),
+    setEntryHiddenFromAgents: command((id, entryId, hidden) => {
+      const [v, e] = entryOf(id, entryId);
+      markHiddenFromAgents(v, e.id, hidden);
+      return null;
+    }),
+    setGroupHiddenFromAgents: command((id, groupId, hidden) => {
+      const v = vault(id);
+      group(v, groupId);
+      markHiddenFromAgents(v, groupId, hidden);
       return null;
     }),
     dropboxStatus: command(() => ({ available: true, account: state.dropboxAccount, connecting: state.dropboxConnecting !== null })),
@@ -2488,6 +2527,7 @@ export function createMockBackend(): Backend & {
         source: "100.64.0.12",
         groups: v ? scopeGroups(v) : [],
         agentGroup: v?.agentGroup ?? null,
+        hiddenGroups: v ? markedHidden(v) : [],
         expires: Date.now() / 1000 + 60,
         startedHere: true,
         wrongCodes: 0,
@@ -2687,6 +2727,46 @@ export function createMockBackend(): Backend & {
     return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
   }
 
+  /** Whether the Group `groupId`, or one above it, is marked Hidden from Agents. */
+  function inHiddenGroup(v: MockVault, groupId: string): boolean {
+    const marked = v.hiddenFromAgents ?? [];
+    for (let at = v.groups.find((g) => g.id === groupId); at; at = v.groups.find((g) => g.id === at!.parent)) {
+      if (marked.includes(at.id)) return true;
+    }
+    return false;
+  }
+
+  /** Of `groups`, a pairing's own subgroup and its scope, those Unattended puts a Standing
+   * approval on, as `unattended_scope` does: none Hidden from Agents, and none inside another of
+   * them, since the nearest counts. */
+  function unattendedGroups(v: MockVault, groups: string[]): string[] {
+    const kept = [...new Set(groups)].filter((group) => !inHiddenGroup(v, group));
+    const above = (group: string) => {
+      const out: string[] = [];
+      for (let at = v.groups.find((g) => g.id === group)?.parent; at; at = v.groups.find((g) => g.id === at)?.parent) out.push(at);
+      return out;
+    };
+    return kept.filter((group) => !above(group).some((up) => kept.includes(up)));
+  }
+
+  /** Whether the Entry `e` is Hidden from Agents: marked, or in a Group that is. */
+  /** The Groups of `v` marked Hidden from Agents, as Agent settings and a pairing request list them. */
+  function markedHidden(v: MockVault): string[] {
+    return scopeGroups(v)
+      .map((g) => g.id)
+      .filter((g) => (v.hiddenFromAgents ?? []).includes(g));
+  }
+
+  function hiddenFromAgents(v: MockVault, e: { id: string; group: string }): boolean {
+    return (v.hiddenFromAgents ?? []).includes(e.id) || inHiddenGroup(v, e.group);
+  }
+
+  function markHiddenFromAgents(v: MockVault, id: string, hidden: boolean) {
+    const others = (v.hiddenFromAgents ?? []).filter((marked) => marked !== id);
+    v.hiddenFromAgents = hidden ? [...others, id] : others;
+    edited(v);
+  }
+
   /** Every Group outside the Recycle Bin, in tree order from the root Group, with its path from
    * the root, as a Pairing scope picks them. */
   function scopeGroups(v: MockVault) {
@@ -2760,7 +2840,7 @@ export function createMockBackend(): Backend & {
   }
 
   /** A prompt from the build server, denied by itself after a minute as the host would. */
-  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null) {
+  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
@@ -2773,9 +2853,10 @@ export function createMockBackend(): Backend & {
       reference,
       program,
       command,
-      canRemember: !["bash", "sh", "zsh", "python3", "node", "reveal_secret"].includes(program),
+      canRemember: !alwaysAsk && !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
+      alwaysAsk,
       expires: Date.now() / 1000 + 60,
     };
     state.agentPrompts.push(prompt);
@@ -2830,6 +2911,7 @@ export function createMockBackend(): Backend & {
       source: claims.source,
       groups: v ? scopeGroups(v) : [],
       agentGroup: v?.agentGroup ?? null,
+      hiddenGroups: v ? markedHidden(v) : [],
       expires: Date.now() / 1000 + 60,
       startedHere: false,
       wrongCodes: 0,
@@ -2878,6 +2960,19 @@ export function createMockBackend(): Backend & {
         agentPairingRequest({ code: "Q3VB-7KMZ", tool: "claude-code", toolName: "Claude Code", source: "203.0.113.9" });
         agentPairingRequest();
         break;
+      case "agentDecisions-old": {
+        // Decisions remembered for Cloudflare by a keefast that didn't yet know `cargo` and `just`
+        // as programs that run any program: the allow no longer applies, the deny still holds.
+        const work = vault(1);
+        work.agentPairings?.find((p) => p.id === "ap-claude")?.scope.push("infra");
+        work.agentDecisions = [
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "cargo", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "just", allow: false },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "wrangler", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "host", name: "api.cloudflare.com", allow: true },
+        ];
+        break;
+      }
       case "agentPrompt-http":
         agentPrompt(
           ["POST", "https://api.github.com/repos/acme/web/issues/212/comments"],
@@ -2888,6 +2983,9 @@ export function createMockBackend(): Backend & {
         break;
       case "agentPrompt-reveal":
         agentPrompt(["reveal_secret", "Agents/claude/deploy/Wallet seed#password"], "Agents/claude/deploy/Wallet seed#password", "Wallet seed");
+        break;
+      case "agentPrompt-alwaysAsk":
+        agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/deploy token#password", "deploy token", null, true);
         break;
       case "agentPrompt-many":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/GitHub/deploy token#password", "deploy token");

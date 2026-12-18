@@ -91,6 +91,7 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       canRemember: true,
       httpHost: null,
       reveal: false,
+      alwaysAsk: false,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -129,6 +130,7 @@ const pairingRequest = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingA
         { id: "dev", name: "Dev", path: "Dev", depth: 1 },
       ],
       agentGroup: "agents",
+      hiddenGroups: [],
       expires: NOW / 1000 + 60,
       more: 0,
       startedHere: false,
@@ -373,6 +375,19 @@ describe("an Agent host's prompt", () => {
 
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText(/can run anything, so keefast asks every time/)).toBeTruthy();
+  });
+
+  it("offers only allow once or deny for an Entry marked Always ask, and says why", () => {
+    show(agent({ canRemember: false, alwaysAsk: true }));
+
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByText(/can run anything/)).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
   });
 
   it("shows an HTTP request's method and URL, and remembers the answer for its host", () => {
@@ -743,6 +758,58 @@ describe("a tool on another machine asking an Agent host for a pairing", () => {
     fireEvent.click(button(/^Approve/));
 
     expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "ABCDEFGH", "cursor on the laptop", ["dev"], true, true);
+  });
+
+  it("offers a Group Hidden from Agents unticked and unpickable, and the Groups below it, as the scope picker does", () => {
+    show(
+      pairingRequest({
+        groups: [
+          { id: "root", name: "Vault", path: "", depth: 0 },
+          { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+          { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+          { id: "private", name: "Private", path: "Private", depth: 1 },
+          { id: "bank", name: "Bank", path: "Private/Bank", depth: 2 },
+        ],
+        hiddenGroups: ["private"],
+      }),
+    );
+
+    for (const name of ["Private", "Bank"]) {
+      const box = screen.getByRole("checkbox", { name: new RegExp(`^${name}.*Hidden from Agents`) });
+      expect(box.getAttribute("aria-checked")).toBe("false");
+      expect((box as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.getByText(/never the Recycle Bin or what is Hidden from Agents/)).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /^Dev/ }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("says what Unattended covers in Connect's words: its own subgroup and the outermost Groups ticked, none hidden", () => {
+    show(
+      pairingRequest({
+        groups: [
+          { id: "root", name: "Vault", path: "", depth: 0 },
+          { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+          { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+          { id: "ops", name: "Ops", path: "Ops", depth: 1 },
+        ],
+        hiddenGroups: ["ops"],
+      }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Dev/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+
+    expect(screen.getByText(/A Standing approval on its own subgroup and on Dev, with no end date/).textContent).toBe(
+      "A Standing approval on its own subgroup and on Dev, with no end date: it uses secrets there without asking you, except an Entry marked Always ask, and never reveals one. Shells and interpreters are left to the Default agent policy of Build server's Vault, which asks or denies: tick “Also shells and interpreters” to let them through.",
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /shells and interpreters/ }));
+    expect(screen.getByText(/A Standing approval on its own subgroup and on Dev, with no end date/).textContent).toMatch(/never reveals one\. Shells and interpreters too\.$/);
+  });
+
+  it("says no Standing approval goes on its own subgroup when the Agent group is Hidden from Agents", () => {
+    show(pairingRequest({ hiddenGroups: ["agents"] }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+
+    expect(screen.getByText(/^No Standing approval, as its own subgroup is Hidden from Agents, and nothing else is chosen\.$/)).toBeTruthy();
   });
 
   it("denies with Escape, with no code", () => {

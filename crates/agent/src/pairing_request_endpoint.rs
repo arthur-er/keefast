@@ -285,9 +285,9 @@ async fn answer(
     let (status, kind) = match &error {
         PairingAnswerError::Gone => (StatusCode::CONFLICT, "gone"),
         PairingAnswerError::Locked => (StatusCode::SERVICE_UNAVAILABLE, "locked"),
-        PairingAnswerError::NoAgentGroup | PairingAnswerError::NoGroup(_) => {
-            (StatusCode::UNPROCESSABLE_ENTITY, "pairing")
-        }
+        PairingAnswerError::NoAgentGroup
+        | PairingAnswerError::NoGroup(_)
+        | PairingAnswerError::HiddenGroup(_) => (StatusCode::UNPROCESSABLE_ENTITY, "pairing"),
         PairingAnswerError::WrongCode => (StatusCode::UNPROCESSABLE_ENTITY, "wrong_code"),
         PairingAnswerError::TooManyWrongCodes => (StatusCode::CONFLICT, "denied"),
     };

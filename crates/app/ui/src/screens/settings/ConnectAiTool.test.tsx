@@ -37,6 +37,8 @@ const settings: AgentSettingsView = {
   ],
   pairings: [],
   gateways: [],
+  defaultAgentPolicy: "ask",
+  hiddenGroups: [],
 };
 
 const workspace = { vaults: [{ id: 1, name: "Work", state: "unlocked" }, { id: 2, name: "Home", state: "locked" }] } as unknown as WorkspaceSnapshot;
@@ -136,6 +138,18 @@ describe("the Connect dialog", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Whole Vault" }));
     expect(screen.queryByRole("note")).toBeNull();
     expect(screen.getByText(/^A Standing approval on its own subgroup, with no end date/)).toBeTruthy();
+  });
+
+  it("says what Unattended off and on mean under a Default agent policy of Always deny", async () => {
+    vi.mocked(api.getAgentSettings).mockResolvedValue({ ...settings, defaultAgentPolicy: "alwaysDeny" });
+    withQueries(<ConnectDialog vault={1} tool="codex" toolName="Codex" onClose={() => {}} />);
+    await connectButton();
+
+    expect(screen.getByText(/^Off: this Vault's Default agent policy is Always deny, so each use of a secret is refused without asking you/)).toBeTruthy();
+    expect(screen.queryByText(/asks you/)).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+    expect(screen.getByText(/Shells and interpreters are still refused/)).toBeTruthy();
+    expect(screen.queryByText(/still ask/)).toBeNull();
   });
 
   it("says before connecting which pairing its config's token belongs to, and what becomes of it", async () => {
@@ -373,8 +387,15 @@ describe("the AI tools rows", () => {
 describe("Unattended's Standing approvals", () => {
   it("go on its own subgroup, each chosen Group, or the Whole Vault", () => {
     expect(unattendedText(settings, [])).toBe("A Standing approval on its own subgroup");
-    expect(unattendedText(settings, ["dev", "ops"])).toBe("A Standing approval on Dev, Ops");
+    expect(unattendedText(settings, ["dev", "ops"])).toBe("A Standing approval on its own subgroup and on Dev, Ops");
     expect(unattendedText(settings, ["dev", "root"])).toBe("A Standing approval on the Whole Vault");
+    // As the backend gives them: the outer of two Groups one inside the other, none hidden.
+    expect(unattendedText(settings, ["github", "dev"])).toBe("A Standing approval on its own subgroup and on Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["ops"] }, ["dev", "ops"])).toBe("A Standing approval on its own subgroup and on Dev");
+    // Its own subgroup is in the Agent group: inside a chosen Agents, or hidden with it.
+    expect(unattendedText(settings, ["agents", "dev"])).toBe("A Standing approval on Agents, Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["agents"] }, ["dev"])).toBe("A Standing approval on Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["agents"] }, [])).toBe("No Standing approval, as its own subgroup is Hidden from Agents");
   });
 
   it("match what the tool reaches", () => {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use keefast_agent::{
     AgentDecision, AgentError, AgentRequest, AgentSession, AgentSettingsExt, AgentUse, Approval,
-    AuditAction, AuditOutcome, DefaultAgentPolicy,
+    AuditAction, AuditOutcome, DefaultAgentPolicy, StandingApproval, StandingApprovalsExt,
 };
 use keefast_core::{EntryFields, EntryId};
 use keefast_workspace::VaultId;
@@ -127,9 +127,29 @@ fn a_reveal_of_an_unmarked_entry_is_refused_without_asking() {
 }
 
 #[test]
-fn no_remembered_decision_or_allowing_policy_skips_the_prompt() {
+fn no_remembered_decision_or_standing_approval_skips_the_prompt() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let own = fixture
+        .shared
+        .workspace()
+        .agent_settings(fixture.vault)
+        .unwrap()
+        .pairing(fixture.session.pairing())
+        .unwrap()
+        .group();
+    fixture
+        .shared
+        .workspace()
+        .set_standing_approval(
+            fixture.vault,
+            fixture.session.pairing(),
+            StandingApproval {
+                group: own,
+                ends_at: None,
+                shells: true,
+            },
+        )
+        .unwrap();
     fixture
         .shared
         .workspace()

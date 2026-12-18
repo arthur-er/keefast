@@ -1,6 +1,8 @@
 //! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
 //! group, its Default agent policy, its Agent pairings with their Pairing scopes and Standing
-//! approvals ([`crate::standing`]), and its Agent access decisions.
+//! approvals ([`crate::standing`]), its Agent access decisions, the Groups and Entries marked
+//! Hidden from Agents, and the other marks and lists the Entry editor's Agents section sets on
+//! each Entry, Always ask among them.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -9,7 +11,7 @@
 //! pairing is marked by an item of its own, which outlives any copy of the pairing a Merge
 //! brings back.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,14 +23,16 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::always_allow;
 use crate::hosts::normalize_allowed_host;
 use crate::programs::is_shell_or_interpreter;
 use crate::standing::{self, StandingApprovalItem};
 
 /// The Agent group, as its UUID in hex.
 const AGENT_GROUP_KEY: &str = "keefast_AGENT_GROUP";
-/// The Default agent policy: `ask`, `allow` or `deny`.
-const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
+/// The Default agent policy: `ask` or `deny`. An older keefast may have stored `allow`, always
+/// allow, which this one reads as ask and migrates to Standing approvals ([`crate::always_allow`]).
+pub(crate) const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
 /// Each Agent pairing, under this prefix plus its id, as JSON (see [`StoredPairing`]).
 const PAIRING_PREFIX: &str = "keefast_AGENT_PAIRING_";
 /// Each revoked Agent pairing, under this prefix plus its id, with its name as the value.
@@ -52,6 +56,17 @@ const HOSTS_PREFIX: &str = "keefast_AGENT_HOSTS_";
 /// Each Entry's "Agents may reveal" mark, under this prefix plus its UUID: `true`, or `false`
 /// once taken off. One item per Entry, so the newest wins a Merge.
 const REVEAL_PREFIX: &str = "keefast_AGENT_REVEAL_";
+/// Each Entry's Always ask mark, under this prefix plus its UUID: `true`, or `false` once taken
+/// off, as "Agents may reveal" is. Read failing closed, as Hidden from Agents is: any value but
+/// `false` and the empty one asks. One item per Entry, so the newest wins a Merge.
+const ALWAYS_ASK_PREFIX: &str = "keefast_AGENT_ALWAYS_ASK_";
+/// Each Group marked Hidden from Agents, under this prefix plus its UUID: `true`, or left empty
+/// once the mark is cleared, since a Merge never removes an item. Read failing closed: any value
+/// but the empty one hides. One item per Group, so the newest wins a Merge. Not per pairing: it
+/// keeps the Group out of every pairing's reach.
+const HIDDEN_GROUP_PREFIX: &str = "keefast_AGENT_HIDDEN_GROUP_";
+/// Each Entry marked Hidden from Agents, under this prefix plus its UUID, as for Groups.
+const HIDDEN_ENTRY_PREFIX: &str = "keefast_AGENT_HIDDEN_ENTRY_";
 
 /// What an Agent uses an Entry with: the program `keefast-agent run` starts, by its
 /// executable's name, or the host an `http_request` goes to.
@@ -160,7 +175,7 @@ pub enum AgentSettingsError {
     #[error("a Standing approval ends between 1970 and the end of 9999")]
     EndOutOfRange,
     #[error(
-        "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
+        "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
     )]
     NeverRemembered(String),
@@ -173,29 +188,32 @@ pub enum AgentSettingsError {
     Vault(#[from] EditVaultError),
 }
 
-/// What a Vault answers an Agent using an Entry it has no Agent access decision for.
+/// What a Vault answers an Agent using an Entry when nothing else does: no Agent access
+/// decision and no Standing approval (ADR 0016 "The Default agent policy never allows").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DefaultAgentPolicy {
     /// Ask the user, through an Approver. Until one answers, the use is denied.
     #[default]
     Ask,
-    Allow,
     Deny,
 }
 
+/// What an older keefast stored for a Default agent policy of always allow.
+const ALWAYS_ALLOW: &str = "allow";
+
 impl DefaultAgentPolicy {
-    fn value(self) -> &'static str {
+    pub(crate) fn value(self) -> &'static str {
         match self {
             Self::Ask => "ask",
-            Self::Allow => "allow",
             Self::Deny => "deny",
         }
     }
 
-    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks.
+    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks,
+    /// and so does always allow, which an older keefast stored: it never allows by itself, even
+    /// before [`AgentSettingsExt::migrate_always_allow`] has turned it into Standing approvals.
     fn from_value(value: &str) -> Self {
         match value {
-            "allow" => Self::Allow,
             "deny" => Self::Deny,
             _ => Self::Ask,
         }
@@ -496,7 +514,12 @@ pub struct AgentSettings {
     decisions: Vec<AgentAccessDecision>,
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
+    always_ask: Vec<EntryId>,
+    hidden_groups: HashSet<GroupId>,
+    hidden_entries: HashSet<EntryId>,
     standing_approvals: Vec<(AgentPairingId, StandingApprovalItem)>,
+    /// Whether the Default agent policy is stored as always allow, still to be migrated.
+    always_allow: bool,
 }
 
 impl AgentSettings {
@@ -565,11 +588,34 @@ impl AgentSettings {
                 .filter(|(_, value)| value.as_str() == "true")
                 .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(REVEAL_PREFIX)?))
                 .collect(),
+            always_ask: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty() && value.as_str() != "false")
+                .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(ALWAYS_ASK_PREFIX)?))
+                .collect(),
+            hidden_groups: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .filter_map(|(key, _)| GroupId::from_hex(key.strip_prefix(HIDDEN_GROUP_PREFIX)?))
+                .collect(),
+            hidden_entries: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(HIDDEN_ENTRY_PREFIX)?))
+                .collect(),
             standing_approvals: items
                 .iter()
                 .filter_map(|(key, value)| standing::read(key, value))
                 .collect(),
+            always_allow: get(POLICY_KEY) == ALWAYS_ALLOW,
         }
+    }
+
+    /// Whether the Vault holds a Default agent policy of always allow, as an older keefast
+    /// stored it, that [`AgentSettingsExt::migrate_always_allow`] hasn't turned into Standing
+    /// approvals yet. It allows nothing meanwhile: [`Self::default_agent_policy`] reads it as ask.
+    pub(crate) fn holds_always_allow(&self) -> bool {
+        self.always_allow
     }
 
     /// The Standing approval `pairing` has on `group` itself, if any, whether it has ended or
@@ -632,6 +678,26 @@ impl AgentSettings {
         self.revealable.contains(&entry)
     }
 
+    /// Whether `entry` is marked Always ask: whether every use of it by any pairing asks the
+    /// user, whatever a remembered Agent access decision, a Standing approval or the Default
+    /// agent policy would say.
+    pub fn always_ask(&self, entry: EntryId) -> bool {
+        self.always_ask.contains(&entry)
+    }
+
+    /// Whether `group` itself is marked Hidden from Agents. A Group below one so marked is out
+    /// of reach too: [`PairingScope`](crate::PairingScope) never walks into a marked Group, and
+    /// [`hidden_group`](crate::hidden_group) says whether one is.
+    pub fn group_marked_hidden(&self, group: GroupId) -> bool {
+        self.hidden_groups.contains(&group)
+    }
+
+    /// Whether `entry` itself is marked Hidden from Agents. It is out of reach too when its
+    /// Group is, which [`in_hidden_group`](crate::in_hidden_group) says.
+    pub fn entry_marked_hidden(&self, entry: EntryId) -> bool {
+        self.hidden_entries.contains(&entry)
+    }
+
     /// The Agent pairings, revoked ones left out, by name.
     pub fn pairings(&self) -> &[AgentPairing] {
         &self.pairings
@@ -674,6 +740,8 @@ impl AgentSettings {
         self.agent_group
     }
 
+    /// The Default agent policy, ask or deny. A Vault an older keefast set to always allow reads
+    /// as ask.
     pub fn default_agent_policy(&self) -> DefaultAgentPolicy {
         self.default_agent_policy
     }
@@ -689,11 +757,21 @@ pub trait AgentSettingsExt {
     fn set_agent_group(&mut self, vault: VaultId, group: GroupId)
     -> Result<(), AgentSettingsError>;
 
+    /// Sets the Default agent policy: ask or deny, since it never allows.
     fn set_default_agent_policy(
         &mut self,
         vault: VaultId,
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError>;
+
+    /// Turns a Default agent policy of always allow, as an older keefast stored it, into
+    /// Standing approvals with no end date and the shells box unticked: one for each Agent
+    /// pairing on each of the outermost Groups it reaches among its own subgroup and the Groups
+    /// of its Pairing scope, where it has no item for that Group yet, dated from when always
+    /// allow was stored. The policy becomes ask. Run it whenever a Vault
+    /// becomes usable by Agents, on opening it and after each Merge. Whether it changed the
+    /// Vault, which then has unsaved changes; once done, it changes nothing.
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError>;
 
     /// Adds an Agent pairing with a new id. Its name must not be empty.
     fn add_agent_pairing(
@@ -808,6 +886,14 @@ pub trait AgentSettingsExt {
         may_reveal: bool,
     ) -> Result<(), AgentSettingsError>;
 
+    /// Marks `entry` Always ask, or takes the mark off.
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
+    ) -> Result<(), AgentSettingsError>;
+
     /// Forgets the decision for `pairing` using `entry` with `agent_use`, so it asks again,
     /// or follows the Default agent policy.
     fn forget_agent_decision(
@@ -816,6 +902,24 @@ pub trait AgentSettingsExt {
         entry: EntryId,
         pairing: &AgentPairingId,
         agent_use: &AgentUse,
+    ) -> Result<(), AgentSettingsError>;
+
+    /// Marks `group` Hidden from Agents, or clears the mark: while marked, no pairing reaches
+    /// it, its subgroups or their Entries, whatever its Pairing scope says.
+    fn set_group_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        group: GroupId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError>;
+
+    /// Marks `entry` Hidden from Agents, or clears the mark: while marked, no pairing reaches
+    /// it, whatever its Pairing scope says.
+    fn set_entry_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
     ) -> Result<(), AgentSettingsError>;
 }
 
@@ -838,6 +942,10 @@ impl AgentSettingsExt for Workspace {
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError> {
         Ok(self.set_vault_custom_data(vault, &[item(POLICY_KEY, policy.value())])?)
+    }
+
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError> {
+        always_allow::migrate(self, vault)
     }
 
     fn add_agent_pairing(
@@ -1067,6 +1175,23 @@ impl AgentSettingsExt for Workspace {
         Ok(())
     }
 
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        // Never marked and still not: nothing to write.
+        if settings.always_ask(entry) != always_ask {
+            let key = format!("{ALWAYS_ASK_PREFIX}{}", entry.to_hex());
+            self.set_vault_custom_data(vault, &[item(key, always_ask.to_string())])?;
+        }
+        Ok(())
+    }
+
     fn forget_agent_decision(
         &mut self,
         vault: VaultId,
@@ -1084,6 +1209,44 @@ impl AgentSettingsExt for Workspace {
         let key = decision_key(entry, pairing, agent_use);
         Ok(self.set_vault_custom_data(vault, &[item(key, "")])?)
     }
+
+    fn set_group_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        group: GroupId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        // Never marked and still not: nothing to write.
+        if settings.group_marked_hidden(group) == hidden {
+            return Ok(());
+        }
+        let key = format!("{HIDDEN_GROUP_PREFIX}{}", group.to_hex());
+        Ok(self.set_vault_custom_data(vault, &[item(key, hidden_value(hidden))])?)
+    }
+
+    fn set_entry_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        if settings.entry_marked_hidden(entry) == hidden {
+            return Ok(());
+        }
+        let key = format!("{HIDDEN_ENTRY_PREFIX}{}", entry.to_hex());
+        Ok(self.set_vault_custom_data(vault, &[item(key, hidden_value(hidden))])?)
+    }
+}
+
+/// A Hidden from Agents item's value: `true`, or empty once the mark is cleared.
+fn hidden_value(hidden: bool) -> &'static str {
+    if hidden { "true" } else { "" }
 }
 
 /// A pairing to add in its own subgroup: a [`NewAgentPairing`] whose subgroup is named after it.

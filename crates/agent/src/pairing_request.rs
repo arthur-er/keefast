@@ -145,6 +145,10 @@ pub struct PairingRequestPrompt {
     /// The Agent group, by its UUID in hex, if the Vault has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_group: Option<String>,
+    /// The Groups marked Hidden from Agents, by UUID in hex. No pairing reaches them or the
+    /// Groups below them, so an Approver offers none of them for the Pairing scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_groups: Vec<String>,
 }
 
 /// An Approver's answer to a pairing request: the three Connect questions.
@@ -161,8 +165,9 @@ pub struct PairingRequestAnswer {
     /// subgroup alone, the root Group for the Whole Vault.
     #[serde(default)]
     pub scope: Vec<String>,
-    /// Whether it works unattended: a Standing approval with no end date on each Group of its
-    /// scope, or on its own subgroup when it has none.
+    /// Whether it works Unattended: a Standing approval with no end date on each Group
+    /// [`crate::unattended_scope`] gives, its own subgroup and the Groups of its scope, the
+    /// outermost only, none Hidden from Agents.
     #[serde(default)]
     pub unattended: bool,
     /// With `unattended`, whether those Standing approvals also cover shells and interpreters.

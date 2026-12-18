@@ -101,6 +101,8 @@ describe("the Activity view", () => {
     expect(ruleText(record({ decidedBy: "standingApproval" }))).toBe("by Standing approval");
     expect(ruleText(record({ decidedBy: "agentAccessDecision" }))).toBe("by a remembered Agent access decision");
     expect(ruleText(record({ decidedBy: "defaultAgentPolicy", outcome: "denied" }))).toBe("by the Default agent policy");
+    // Always ask is named beside the reason, which tells the answer at its prompt.
+    expect(ruleText(record({ decidedBy: "alwaysAsk", reason: "allowed once at a prompt" }))).toBe("by Always ask");
     // A prompt's answer is told by the record's reason; a list has no rule.
     expect(ruleText(record({ decidedBy: "prompt", reason: "allowed once at a prompt" }))).toBeNull();
     expect(ruleText(record({ action: "list", entryTitle: null, program: null }))).toBeNull();

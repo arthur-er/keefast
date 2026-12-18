@@ -307,12 +307,13 @@ pub async fn cancel_ai_tool_pairing(core: Core<'_>, request: String) -> ApiResul
 mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::path::Path;
     use std::sync::Mutex;
 
-    use keefast_agent::AgentSettingsExt;
     use keefast_agent::approver_client::ApproverClientEvent;
     use keefast_agent::connect::Tool;
     use keefast_agent::pairing_request::PairingRequestPrompt;
+    use keefast_agent::{AgentSettingsExt, StandingApprovalsExt};
     use keefast_workspace::{UnlockSecrets, VaultLocation};
 
     use super::*;
@@ -742,6 +743,7 @@ mod tests {
                     source: None,
                     groups: Vec::new(),
                     agent_group: None,
+                    hidden_groups: Vec::new(),
                 },
             },
         );
@@ -786,11 +788,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn connecting_over_an_agent_pairing_of_an_unlocked_vault_here_revokes_it() {
-        let (core, _) = core();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.kdbx");
+    /// A Vault on this computer, unlocked in `core`, with an Agent group, its file in `dir`.
+    fn vault_here(core: &AppCore, dir: &Path) -> keefast_workspace::VaultId {
+        let path = dir.join("vault.kdbx");
         std::fs::copy(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -799,20 +799,42 @@ mod tests {
             &path,
         )
         .unwrap();
-        let old = core.update(|workspace| {
+        core.update(|workspace| {
             let vault = workspace
                 .open_vault(
-                    &VaultLocation::Local(path.clone()),
+                    &VaultLocation::Local(path),
                     &UnlockSecrets::password("fixture-password"),
                 )
                 .unwrap();
             let root = workspace.vault(vault).unwrap().vault().root().id();
             let agents = workspace.create_group(vault, root, "Agents").unwrap();
             workspace.set_agent_group(vault, agents).unwrap();
-            workspace
+            vault
+        })
+    }
+
+    #[test]
+    fn connecting_over_an_agent_pairing_of_an_unlocked_vault_here_revokes_it_and_its_standing_approvals()
+     {
+        let (core, _) = core();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault_here(&core, dir.path());
+        let (old, replaced) = core.update(|workspace| {
+            let made = workspace
                 .create_agent_pairing(vault, "Cursor", Vec::new(), false)
-                .unwrap()
-                .token
+                .unwrap();
+            workspace
+                .set_standing_approval(
+                    vault,
+                    made.pairing.id(),
+                    keefast_agent::StandingApproval {
+                        group: made.pairing.group(),
+                        ends_at: None,
+                        shells: false,
+                    },
+                )
+                .unwrap();
+            (made.token, made.pairing.id().clone())
         });
         let host = FakeHost::answering(APPROVED);
         let id = added(&core, &host.url);
@@ -846,6 +868,61 @@ mod tests {
                 .count()
         });
         assert_eq!(left, 0);
+        let approvals = core.read(|workspace| {
+            workspace
+                .agent_settings(vault)
+                .unwrap()
+                .standing_approvals(&replaced)
+                .filter_map(keefast_agent::StandingApprovalItem::approval)
+                .count()
+        });
+        assert_eq!(
+            approvals, 0,
+            "no Standing approval outlives the replaced pairing"
+        );
+    }
+
+    #[test]
+    fn connecting_over_a_gateway_pairing_of_a_vault_here_leaves_it_paired() {
+        let (core, _) = core();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault_here(&core, dir.path());
+        let old = core.update(|workspace| {
+            workspace
+                .create_gateway_pairing(vault, "Browser", Vec::new(), false)
+                .unwrap()
+                .token
+        });
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let here = Target::HeadlessHost {
+            url: "http://127.0.0.1:7807".to_owned(),
+            ca: None,
+        };
+        connect::connect(&home, Tool::Cursor, &here, &old).unwrap();
+
+        let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
+        let connected = finish(&core, &home, &begun.request).unwrap();
+
+        assert!(
+            connected
+                .notes
+                .iter()
+                .any(|note| note.contains("Gateway pairing “Browser”")
+                    && note.contains("still paired")),
+            "{:?}",
+            connected.notes
+        );
+        let paired = core.read(|workspace| {
+            workspace
+                .agent_settings(vault)
+                .unwrap()
+                .pairing_with_token(&old)
+                .map(|pairing| pairing.name().to_owned())
+        });
+        assert_eq!(paired.as_deref(), Some("Browser"));
     }
 
     /// The host offering its Approvers the pairing request `id` for Cursor, from `192.0.2.7`.
@@ -860,6 +937,7 @@ mod tests {
                 source: Some("192.0.2.7".to_owned()),
                 groups: Vec::new(),
                 agent_group: None,
+                hidden_groups: Vec::new(),
             },
         }
     }
@@ -1116,6 +1194,7 @@ mod tests {
                 source: Some("192.0.2.7".to_owned()),
                 groups: Vec::new(),
                 agent_group: None,
+                hidden_groups: Vec::new(),
             },
         };
 
@@ -1154,6 +1233,7 @@ mod tests {
                     source: None,
                     groups: Vec::new(),
                     agent_group: None,
+                    hidden_groups: Vec::new(),
                 },
             },
         );

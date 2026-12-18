@@ -14,10 +14,13 @@ the AI tools. The dialog asks three things:
 - **Vault**: any unlocked Vault with an Agent group; the one whose settings are open by default.
 - **Pairing scope**: nothing ticked by default, so the tool reaches only its own subgroup of the
   Agent group. Tick Groups, or the Whole Vault, to give it more.
-- **Unattended**: off by default. On, the pairing gets a Standing approval with no end date on
-  each Group ticked, or on its own subgroup when none is, or on the Whole Vault. The approval's
-  "also shells and interpreters" box stays unticked: tick it later under **Standing
-  approvals…** if you want that.
+- **Unattended**: off by default, so each use asks you, or is refused unasked when the Vault's
+  Default agent policy is Always deny. On, the pairing gets a Standing approval with no end date
+  on its whole Pairing scope: its own subgroup and each Group ticked, or the Whole Vault; never on
+  a Group inside another that gets one, since the nearest approval counts, nor on one Hidden from
+  Agents. That is what the migration of always allow below gives too. An Entry marked Always ask still asks. The approval's "also shells and interpreters"
+  box stays unticked, so shells and interpreters, `cargo` among them, still ask (or are refused
+  under Always deny): tick it later under **Standing approvals…** if you want that.
 
 keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
 taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`
@@ -113,7 +116,11 @@ On a machine without the desktop app, run `keefast-agent connect` there: see
 ## By hand
 
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
-   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token.
+   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token. To keep
+   a Group out of every pairing's reach whatever its scope says, right-click it in the sidebar
+   and tick **Hidden from Agents**; for one Entry, use the switch in its Agents section. Both
+   show once the Vault has an Agent group or a pairing, and an Entry's only once it is saved:
+   until it is marked, a new Entry in a pairing's scope is reachable like any other.
 2. Add keefast to the Agent as an MCP server that runs `keefast-agent mcp` with the token:
 
    ```sh
@@ -141,6 +148,20 @@ interpreters", and `reveal_secret` always asks. Taking a Group out of the pairin
 its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program
 still wins. How a use is decided, and how Standing approvals behave, is in
 [Running a Headless host](headless-host.md#working-unattended).
+
+A use that nothing else answers follows the Vault's **Default agent policy**, under Vault
+settings → Agents: **Ask me** (the default) or **Always deny**. It never allows anything by
+itself. A Vault an older keefast set to always allow becomes, when keefast unlocks it, a Standing
+approval for each Agent pairing on the outermost Groups it reaches, from its own subgroup to its
+scope, with no end date and the shells box unticked, and its policy becomes ask, so its Agents
+keep working; shells and interpreters then ask, including those keefast has listed since, such
+as `cargo`. The change is autosaved like any other, and dated from when always allow was set, so
+it never undoes a change you made since on another machine.
+
+In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
+ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry
+asks you, whatever a decision or a Standing approval allows, and never remembers the answer
+([Always ask](headless-host.md#always-ask)).
 
 What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:
 each Vault's own log, kept in keefast's data directory, never with a value. A use a Standing

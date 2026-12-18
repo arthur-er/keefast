@@ -1,7 +1,8 @@
 //! Approvers: who is asked when a use of a secret needs the user's say (ADR 0012 "Approvals").
 //!
 //! An [`AgentSession`](crate::AgentSession) asks its [`Approver`] when no Agent access decision
-//! and no Default agent policy answers a use, and for every use by a shell or interpreter. The
+//! and no Default agent policy answers a use, for every use by a shell or interpreter, and for
+//! every use of an Entry marked Always ask (ADR 0016). The
 //! ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
 //! session lets go of the Workspace first: a Headless host keeps serving while its user decides.
 //!
@@ -67,6 +68,10 @@ pub struct AgentPrompt {
     /// model behind it. Its `program` is then `reveal_secret`, and it can't be remembered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reveal: bool,
+    /// True when the Entry is marked Always ask: that is why the prompt asks, and why its
+    /// answer can't be remembered, whatever the program.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_ask: bool,
 }
 
 /// What an Approver is asked when an MCP client pairs by OAuth: approve the code its consent

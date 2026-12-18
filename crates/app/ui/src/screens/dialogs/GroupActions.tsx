@@ -1,15 +1,17 @@
 // What a Group's right-click menu in the sidebar does (rename, a new subgroup, move, the Browser
-// group, delete), and the command palette's Rename Group (F2) and Delete Group while the list
-// shows it. (The GPUI app did these from the Group's pane; Vault browser C has none.)
+// group, Hidden from Agents, delete), and the command palette's Rename Group (F2) and Delete Group
+// while the list shows it. (The GPUI app did these from the Group's pane; Vault browser C has
+// none.) Hidden from Agents (ADR 0016) is the Group's one setting of its own.
 
 import type { ReactNode } from "react";
-import { FolderInput, FolderPlus, MousePointerClick, Pencil, Trash2 } from "lucide-react";
+import { Check, EyeOff, FolderInput, FolderPlus, MousePointerClick, Pencil, Trash2 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { GroupId, GroupNode, VaultId } from "@/bindings";
-import { useWorkspace } from "@/api/queries";
+import { useAgentSettings, useWorkspace } from "@/api/queries";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, toast } from "@/kit";
 import { SHORTCUTS } from "@/lib/shortcuts";
+import { groupHiddenFromAgents, showsGroupHiddenItem } from "@/screens/settings/hidden";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
 import { type ShellActions, useShell } from "@/shell/state";
@@ -38,7 +40,7 @@ export async function makeBrowserGroup(vault: VaultId, group: GroupNode) {
 }
 
 /** A sidebar Group's right-click menu: rename it, give it a subgroup, move it, make it the
- * Browser group, delete it. */
+ * Browser group, mark it Hidden from Agents, delete it. */
 export function GroupContextMenu({ vault, group, children }: { vault: number; group: GroupNode; children: ReactNode }) {
   const { actions } = useShell();
   const scope = useView()?.scope;
@@ -58,12 +60,34 @@ export function GroupContextMenu({ vault, group, children }: { vault: number; gr
         <ContextMenuItem icon={<MousePointerClick />} disabled={group.isBrowserGroup} onSelect={() => void makeBrowserGroup(vault, group)}>
           {group.isBrowserGroup ? "The Browser group" : "Set as Browser group"}
         </ContextMenuItem>
+        <HiddenFromAgentsItem vault={vault} group={group.id} />
         <ContextMenuSeparator />
         <ContextMenuItem icon={<Trash2 />} danger onSelect={() => void deleteGroup(vault, group.id, actions, scope)}>
           Delete Group
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+/** Marks the Group Hidden from Agents, or clears the mark. Offered only where Agents are in use,
+ * or on a Group hidden already. A Group below one marked is hidden whatever its own mark says, so
+ * its item shows ticked and can't be changed there. */
+export function HiddenFromAgentsItem({ vault, group }: { vault: number; group: string }) {
+  const settings = useAgentSettings(vault).data;
+  if (!settings || !showsGroupHiddenItem(settings, group)) return null;
+  const hidden = groupHiddenFromAgents(settings, group);
+  const set = (on: boolean) =>
+    void api.setGroupHiddenFromAgents(vault, group, on).catch((error) => toast(errorMessage(error), { icon: "error" }));
+  return (
+    <ContextMenuItem
+      icon={<EyeOff />}
+      trailing={hidden === "no" ? null : <Check className="ml-auto" aria-label="On" />}
+      disabled={hidden === "byGroup"}
+      onSelect={() => set(hidden !== "marked")}
+    >
+      {hidden === "byGroup" ? "Hidden from Agents, by a Group above" : "Hidden from Agents"}
+    </ContextMenuItem>
   );
 }
 

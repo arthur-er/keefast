@@ -1103,9 +1103,12 @@ mod operator {
             AuditOutcome::Denied => "  denied",
         };
         // A use no one was asked about, allowed ahead of time: say by what, so it reads apart
-        // from one answered at a prompt.
-        if record.decided_by == Some(keefast_agent::DecidingRule::StandingApproval) {
-            line += " by Standing approval";
+        // from one answered at a prompt. One of an Entry marked Always ask says so beside its
+        // prompt's answer, which the reason tells.
+        match record.decided_by {
+            Some(keefast_agent::DecidingRule::StandingApproval) => line += " by Standing approval",
+            Some(keefast_agent::DecidingRule::AlwaysAsk) => line += " by Always ask",
+            _ => {}
         }
         if let Some(reason) = &record.reason {
             line += &format!(": {reason}");

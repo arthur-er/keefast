@@ -91,6 +91,10 @@ impl std::fmt::Display for AuditAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecidingRule {
+    /// The Entry is marked Always ask: the user's answer at a prompt that is never remembered,
+    /// or the lack of one. A gateway's resolve of such an Entry is refused by it, as gateways
+    /// can't be asked yet.
+    AlwaysAsk,
     /// An Agent access decision remembered for the Entry, the pairing and the program or host.
     AgentAccessDecision,
     /// A Gateway pairing's Groups, which are its approval to resolve their Entries (ADR 0015).

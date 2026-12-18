@@ -1,7 +1,8 @@
 //! Agent settings kept in the Vault's custom data (ADR 0005 update 2026-11-16, ADR 0016): the
 //! Agent group, the Default agent policy, Agent pairings with their Pairing scopes and Standing
-//! approvals, and Agent access decisions. Each is read back after
-//! the Vault is saved and opened again, and survives a Merge with changes made elsewhere.
+//! approvals, Agent access decisions, and the marks set on Groups and Entries (Hidden from
+//! Agents, Always ask). Each is read back after the Vault is saved and opened again, and survives
+//! a Merge with changes made elsewhere.
 
 mod support;
 
@@ -326,7 +327,7 @@ fn a_forgotten_decision_stays_forgotten_through_a_merge_with_a_copy_that_still_h
         .unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 
@@ -518,7 +519,7 @@ fn allowed_hosts_changed_on_another_copy_later_win_a_merge_and_emptied_ones_stay
     desktop.set_agent_allowed_hosts(vault, entry, &[]).unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 
@@ -551,7 +552,7 @@ fn agents_may_reveal_is_read_back_after_a_save_and_taking_it_off_later_wins_a_me
     desktop.set_agents_may_reveal(vault, entry, false).unwrap();
     desktop.save_vault(vault).unwrap();
     clock.advance(Duration::from_secs(60));
-    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Allow)
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
         .unwrap();
     host.save_vault(host_vault).unwrap();
 
@@ -1165,6 +1166,65 @@ fn a_removed_standing_approval_stays_removed_through_a_merge_with_a_copy_that_st
 }
 
 #[test]
+fn a_standing_approval_removed_right_after_a_desktop_with_a_fast_clock_gave_it_stays_removed() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let fast = FakeClock::at_unix_seconds(1_900_000_000 + 3600);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&fast);
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    // A laptop whose clock is an hour behind the desktop's removes it a minute later.
+    clock.advance(Duration::from_secs(60));
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    laptop
+        .remove_standing_approval(laptop_vault, &pairing, dev)
+        .unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+    // The host, which still has it, Merges the file when it next saves.
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(approvals_of(&workspace, vault, &pairing).is_empty());
+    }
+}
+
+#[test]
+fn a_pairing_revoked_right_after_a_desktop_with_a_fast_clock_approved_it_keeps_no_standing_approval()
+ {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let fast = FakeClock::at_unix_seconds(1_900_000_000 + 3600);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&fast);
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    laptop.revoke_agent_pairing(laptop_vault, &pairing).unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(approvals_of(&workspace, vault, &pairing).is_empty());
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(settings.pairing(&pairing).is_none());
+    }
+}
+
+#[test]
 fn a_pairing_made_again_after_a_revoke_takes_on_none_of_the_revoked_ones_standing_approvals() {
     let clock = FakeClock::at_unix_seconds(1_900_000_000);
     let (file, [_, claude, _]) = vault_with_agent_group(&clock);
@@ -1290,4 +1350,251 @@ fn a_standing_approval_goes_only_to_an_agent_pairing_still_paired() {
             Err(AgentSettingsError::PairingNotFound)
         );
     }
+}
+
+#[test]
+fn hidden_from_agents_on_a_group_and_an_entry_is_read_back_after_a_save() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let private = desktop.create_group(vault, root, "Private").unwrap();
+    let settings = desktop.agent_settings(vault).unwrap();
+    assert!(!settings.group_marked_hidden(private));
+    assert!(!settings.entry_marked_hidden(entry));
+
+    desktop
+        .set_group_hidden_from_agents(vault, private, true)
+        .unwrap();
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.group_marked_hidden(private));
+    assert!(settings.entry_marked_hidden(entry));
+}
+
+#[test]
+fn hidden_from_agents_set_on_either_copy_survives_a_merge_with_a_change_made_on_the_other() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [_, _, shared], entry) = {
+        let (file, groups) = vault_with_agent_group(&clock);
+        let (mut workspace, vault) = file.open(&clock);
+        let entry = workspace
+            .create_entry(vault, groups[1], &EntryFields::default())
+            .unwrap();
+        workspace.save_vault(vault).unwrap();
+        (file, groups, entry)
+    };
+
+    // The Entry marked on the desktop, the Group on the host later: both stay.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_entry_hidden_from_agents(desktop_vault, entry, true)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_group_hidden_from_agents(host_vault, shared, true)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(settings.entry_marked_hidden(entry));
+        assert!(settings.group_marked_hidden(shared));
+    }
+
+    // Then the other way round: the Group cleared on the desktop, the Entry on the host.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_group_hidden_from_agents(desktop_vault, shared, false)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_entry_hidden_from_agents(host_vault, entry, false)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(!settings.entry_marked_hidden(entry));
+        assert!(!settings.group_marked_hidden(shared));
+    }
+}
+
+#[test]
+fn a_cleared_hidden_from_agents_mark_stays_cleared_through_a_merge_with_a_copy_that_still_has_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(
+        host.agent_settings(host_vault)
+            .unwrap()
+            .entry_marked_hidden(entry)
+    );
+
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, false)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(!settings.entry_marked_hidden(entry));
+        assert_eq!(settings.default_agent_policy(), DefaultAgentPolicy::Deny);
+    }
+}
+
+/// Hiding an Entry, clearing the mark and hiding it again all within one second, as a user
+/// toggling the switch does, Merge in the order they were made: each is timed after the one it
+/// replaces, so a copy that saw only the first never wins against the later ones.
+#[test]
+fn hidden_from_agents_set_and_cleared_within_one_second_merges_in_the_order_it_was_made() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, false)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let cleared = host
+        .agent_settings(host_vault)
+        .unwrap()
+        .entry_marked_hidden(entry);
+
+    desktop
+        .set_entry_hidden_from_agents(vault, entry, true)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Ask)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let hidden_again = host
+        .agent_settings(host_vault)
+        .unwrap()
+        .entry_marked_hidden(entry);
+
+    assert!(!cleared);
+    assert!(hidden_again);
+}
+
+#[test]
+fn always_ask_is_read_back_after_a_save_and_a_mark_made_on_either_copy_survives_a_merge() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, entry) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let other = workspace
+        .create_entry(
+            vault,
+            pairing.group(),
+            &EntryFields {
+                title: "other".to_owned(),
+                ..EntryFields::default()
+            },
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    let (mut desktop, vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(!desktop.agent_settings(vault).unwrap().always_ask(entry));
+
+    // Each copy marks one Entry. The host's save merges in the desktop's mark, and the
+    // desktop's next save, over the host's, merges in the host's.
+    clock.advance(Duration::from_secs(60));
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_always_ask(host_vault, other, true).unwrap();
+    host.save_vault(host_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_default_agent_policy(vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.always_ask(entry));
+    assert!(settings.always_ask(other));
+}
+
+#[test]
+fn always_ask_taken_off_stays_off_through_a_merge_with_a_copy_that_still_has_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(host.agent_settings(host_vault).unwrap().always_ask(entry));
+
+    clock.advance(Duration::from_secs(60));
+    desktop.set_always_ask(vault, entry, false).unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(!settings.always_ask(entry));
+        assert_eq!(settings.default_agent_policy(), DefaultAgentPolicy::Deny);
+    }
+}
+
+/// Marking an Entry Always ask, taking the mark off and marking it again all within one second,
+/// as a user toggling the switch does, Merge in the order they were made: each is timed after
+/// the one it replaces, so a copy that saw only the first never wins against the later ones.
+#[test]
+fn always_ask_set_cleared_and_set_again_within_one_second_merges_in_the_order_it_was_made() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _, entry) = vault_with_paired_entry(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    desktop.set_always_ask(vault, entry, false).unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let cleared = host.agent_settings(host_vault).unwrap().always_ask(entry);
+
+    desktop.set_always_ask(vault, entry, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Ask)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let asked_again = host.agent_settings(host_vault).unwrap().always_ask(entry);
+
+    assert!(!cleared);
+    assert!(asked_again);
 }

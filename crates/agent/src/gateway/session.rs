@@ -2,12 +2,12 @@
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
 //! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
-//! notes), through the same [`PairingScope`], and lists
-//! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
-//! revoked one stops at once, and a pairing of the other kind is refused as unknown. A resolve is
-//! decided by the one decision Agent pairings' uses share ([`crate::decision`]), where the
-//! pairing's Groups are its approval. Every call but `whoami` goes to the audit log, never with
-//! a value.
+//! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
+//! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
+//! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
+//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
+//! approval, except for an Entry marked Always ask. Every call but `whoami` goes to the audit
+//! log, never with a value.
 
 use std::sync::Arc;
 
@@ -238,8 +238,10 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// The one decision allows it: being in the pairing's subgroups is the approval, so nothing
-    /// is asked, and neither Agent access decisions nor the Default agent policy apply.
+    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so
+    /// nothing is asked, and neither Agent access decisions nor the Default agent policy apply.
+    /// An Entry marked Always ask is the exception: its resolve is refused, as not found, until
+    /// a gateway's resolve can wait for an Approver's answer.
     pub fn resolve(
         &self,
         vault: &impl VaultAccess,
@@ -264,11 +266,15 @@ impl GatewaySession {
                 decision::decide(scope, entry.id(), &decision::Use::Resolve, workspace.now());
             let refusal = match decision.verdict {
                 Verdict::Allow => None,
-                // Unreachable today: no rule denies or asks about a gateway's resolve, because
-                // its Groups allow every one. `NotFound` below is a placeholder, not the
-                // intended answer to a denied resolve; it stands until gateways get a refusal
-                // of their own and an Approver to ask (#220).
-                Verdict::Deny | Verdict::Ask { .. } => Some("denied"),
+                // Reached only for an Entry marked Always ask, the one rule that asks about a
+                // gateway's resolve: its Groups allow every other. A gateway can't be asked
+                // yet, so the resolve fails closed rather than ignore the mark. `NotFound`
+                // below is a placeholder, not the intended answer: a resolve that waits for an
+                // Approver, and a refusal of the gateway's own, come with #222.
+                Verdict::Ask { .. } => {
+                    Some("marked Always ask, which a gateway can't be asked about yet")
+                }
+                Verdict::Deny => Some("denied"),
             };
             self.audit_decided(
                 workspace,

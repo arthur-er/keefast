@@ -559,6 +559,11 @@ export const commands = {
 	/**  Makes the Group the Vault's Agent group, which holds each pairing's own subgroup. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
 	/**
+	 *  Sets the Default agent policy: ask, or always deny. There is no always allow: a pairing works
+	 *  unattended under its Standing approvals.
+	 */
+	setDefaultAgentPolicy: (vault: VaultId, policy: AgentPolicy) => typedError<null, ApiError>(__TAURI_INVOKE("set_default_agent_policy", { vault, policy })),
+	/**
 	 *  Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, whose
 	 *  Pairing scope also holds the Groups `scope`, anywhere in the Vault (the root Group for the
 	 *  whole Vault), and which creates Entries in its subgroup if `can_create`. The reply has its
@@ -598,6 +603,11 @@ export const commands = {
 	setEntryAllowedHosts: (vault: VaultId, entry: EntryId, hosts: string[]) => typedError<string[], ApiError>(__TAURI_INVOKE("set_entry_allowed_hosts", { vault, entry, hosts })),
 	/**  Marks the Entry "Agents may reveal", or takes the mark off. Each reveal still asks. */
 	setEntryAgentsMayReveal: (vault: VaultId, entry: EntryId, mayReveal: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_agents_may_reveal", { vault, entry, mayReveal })),
+	/**
+	 *  Marks the Entry Always ask, or takes the mark off. While it is on, every use by any pairing
+	 *  asks, and its Agent access decisions are kept but don't answer.
+	 */
+	setEntryAlwaysAsk: (vault: VaultId, entry: EntryId, alwaysAsk: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_always_ask", { vault, entry, alwaysAsk })),
 	getStandingApprovals: (vault: VaultId, pairing: string) => typedError<StandingApprovalView[], ApiError>(__TAURI_INVOKE("get_standing_approvals", { vault, pairing })),
 	/**
 	 *  Gives the Agent pairing a Standing approval on `group`, or changes the one it has there:
@@ -674,6 +684,14 @@ export const commands = {
 	 *  it, and nothing is written.
 	 */
 	cancelAiToolPairing: (request: string) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_ai_tool_pairing", { request })),
+	getEntryHiddenFromAgents: (vault: VaultId, entry: EntryId) => typedError<EntryHiddenFromAgents, ApiError>(__TAURI_INVOKE("get_entry_hidden_from_agents", { vault, entry })),
+	/**  Marks the Entry Hidden from Agents, or clears the mark. */
+	setEntryHiddenFromAgents: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_hidden_from_agents", { vault, entry, hidden })),
+	/**
+	 *  Marks the Group Hidden from Agents, with its subgroups and their Entries, or clears the mark.
+	 *  Which Groups are marked is in [`super::agents::AgentSettingsView`].
+	 */
+	setGroupHiddenFromAgents: (vault: VaultId, group: GroupId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_hidden_from_agents", { vault, group, hidden })),
 	/**  Whether Dropbox can be reached, and which account is connected. Reads the OS secret store. */
 	dropboxStatus: () => typedError<DropboxStatus, ApiError>(__TAURI_INVOKE("dropbox_status")),
 	/**
@@ -834,6 +852,11 @@ export type AgentActivityRecord = {
  *  names it beside the outcome.
  */
 export type AgentActivityRule = 
+/**
+ *  The Entry is marked Always ask: the user's answer at a prompt that never remembers it, or
+ *  the lack of one, which the record's reason says.
+ */
+"alwaysAsk" | 
 /**  An Agent access decision remembered for the Entry and the program or host. */
 "agentAccessDecision" | 
 /**  A Gateway pairing's Groups. */
@@ -858,6 +881,12 @@ export type AgentDecisionView = {
 	/**  The program's executable name, such as `gh`, or the host, such as `api.github.com`. */
 	name: string,
 	allow: boolean,
+	/**
+	 *  Whether the program is a shell or interpreter, which keefast never remembers a decision
+	 *  for. Such a decision was remembered before keefast knew the program as one: an allow no
+	 *  longer applies, as every use asks, and a deny still holds.
+	 */
+	neverRemembered: boolean,
 };
 
 /**  How an Agent host's prompt stream stands. */
@@ -898,9 +927,16 @@ export type AgentPairingView = {
 	canCreate: boolean,
 };
 
+/**
+ *  The Default agent policy, applied when nothing else answers an Agent's use of an Entry. It
+ *  never allows (ADR 0016): unattended use comes only from a Standing approval.
+ */
+export type AgentPolicy = "ask" | "alwaysDeny";
+
 export type AgentSettingsView = {
 	agentGroup: GroupId | null,
 	agentGroupName: string | null,
+	defaultAgentPolicy: AgentPolicy,
 	/**
 	 *  The Groups a Pairing scope can hold, in tree order from the root Group: every Group
 	 *  outside the Recycle Bin.
@@ -910,6 +946,11 @@ export type AgentSettingsView = {
 	pairings: AgentPairingView[],
 	/**  The Gateway pairings, listed apart: without revoked ones, in the order they were made. */
 	gateways: AgentPairingView[],
+	/**
+	 *  The Groups marked Hidden from Agents. No pairing reaches them, the Groups below them or
+	 *  their Entries, whatever its Pairing scope says.
+	 */
+	hiddenGroups: GroupId[],
 };
 
 /**  What an Agent access decision is for. */
@@ -1270,6 +1311,12 @@ export type EntryAgentAccess = {
 	 *  model, when the user allows it at the prompt, every time.
 	 */
 	agentsMayReveal: boolean,
+	/**
+	 *  Whether it is marked Always ask: every use by any pairing asks the user, whatever its
+	 *  Agent access decisions, a Standing approval or the Default agent policy say, and the
+	 *  answer is never remembered.
+	 */
+	alwaysAsk: boolean,
 };
 
 /**  Everything about an Entry the detail shows, except its secrets. */
@@ -1299,6 +1346,17 @@ export type EntryDetail = {
 	/**  Whether deleting it deletes it for good rather than moving it to the Recycle Bin. */
 	deletesForGood: boolean,
 } & EntrySummary;
+
+/**  Whether an Entry is Hidden from Agents. */
+export type EntryHiddenFromAgents = {
+	/**  Whether the Entry itself is marked. */
+	marked: boolean,
+	/**
+	 *  Whether it is in a Group marked Hidden from Agents, at any depth: hidden whatever its own
+	 *  mark says.
+	 */
+	byGroup: boolean,
+};
 
 /**  An Entry, by its UUID in hex. Unique within its Vault. */
 export type EntryId = string;
@@ -1938,6 +1996,11 @@ export type PendingAgentPairingRequest = {
 	groups: ScopeGroup[],
 	/**  The host's Agent group, if its Vault has one. */
 	agentGroup: GroupId | null,
+	/**
+	 *  The Groups of the host's Vault marked Hidden from Agents: no pairing reaches them or the
+	 *  Groups below them, so the scope picker offers none of them.
+	 */
+	hiddenGroups: GroupId[],
 	/**  When the host forgets it, in seconds since 1970 UTC. */
 	expires: number,
 	/**  How many pairing requests wait besides this one. */
@@ -1981,6 +2044,11 @@ export type PendingAgentPrompt = {
 	 *  behind it. It can never be remembered.
 	 */
 	reveal: boolean,
+	/**
+	 *  The Entry is marked Always ask: that is why it asks, and why the answer can never be
+	 *  remembered, whatever the program.
+	 */
+	alwaysAsk: boolean,
 	/**  When the host denies it unanswered, in seconds since 1970 UTC. */
 	expires: number,
 	/**  How many prompts wait besides this one. */

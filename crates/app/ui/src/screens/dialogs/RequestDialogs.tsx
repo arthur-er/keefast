@@ -33,7 +33,7 @@ import { Button, Check, GroupIcon, toast } from "@/kit";
 import { timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/now";
 import { cn } from "@/lib/utils";
-import { unattendedText } from "@/screens/settings/ConnectAiTool";
+import { unattendedCoversText } from "@/screens/settings/ConnectAiTool";
 import { ScopePicker } from "@/screens/settings/PairingScope";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
@@ -441,8 +441,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
 
 /** An Agent host asks whether an Agent pairing may use an Entry's secret to run a command, send it
  * in an HTTP request, or have it revealed. Allow or Deny, remembered for the program or host as an
- * Agent access decision in the Vault if the user wants, except for shells and interpreters, and
- * reveals, which ask every time. A reveal is the one use that hands the value to the Agent's model,
+ * Agent access decision in the Vault if the user wants, except for shells and interpreters, reveals
+ * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
  * so its prompt says so, in place of a command, and its button says Reveal. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
@@ -568,6 +568,11 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
           <span>
             {prompt.reveal ? (
               "This answer is never remembered: keefast asks every time a value is revealed."
+            ) : prompt.alwaysAsk ? (
+              <>
+                <b>{prompt.entryTitle}</b> is marked Always ask, so keefast asks every time it is used and never remembers
+                your answer.
+              </>
             ) : (
               <>
                 <b>{prompt.program}</b> can run anything, so keefast asks every time it is used.
@@ -794,7 +799,7 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
   const armed = useArmed();
   const now = useNow(1000);
   const left = secondsLeft(request.expires, now);
-  const settings = { agentGroup: request.agentGroup, agentGroupName: null, groups: request.groups, pairings: [], gateways: [] };
+  const settings = { agentGroup: request.agentGroup, groups: request.groups, hiddenGroups: request.hiddenGroups };
   const agentGroup = request.groups.find((group) => group.id === request.agentGroup);
   const ready = request.agentGroup !== null;
   // A request started here sends no code: the app sends the one it was given.
@@ -980,7 +985,13 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
           <p className="dg-note m-0">
             <Info />
             <span>
-              {ready ? unattendedText(settings, scope) : "A Standing approval"}, with no end date: it uses secrets there without asking, but never reveals one.
+              {unattendedCoversText(
+                ready ? settings : { agentGroup: null, groups: [], hiddenGroups: [] },
+                scope,
+                shells
+                  ? " Shells and interpreters too."
+                  : ` Shells and interpreters are left to the Default agent policy of ${request.hostName}'s Vault, which asks or denies: tick “Also shells and interpreters” to let them through.`,
+              )}
             </span>
           </p>
           <Check checked={shells} onCheckedChange={setShells}>

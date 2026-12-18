@@ -16,7 +16,7 @@ use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsError,
     AgentSettingsExt, AgentUse, Approval, AuditOutcome, DecidingRule, StandingApproval,
-    StandingApprovalItem, StandingApprovalsExt, UseSecrets,
+    StandingApprovalItem, StandingApprovalsExt, UseSecrets, unattended_scope,
 };
 use keefast_core::{EntryFields, EntryId, GroupId, Timestamp};
 use keefast_workspace::{VaultId, Workspace};
@@ -121,6 +121,32 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Gives `claude` the Pairing scope `scope` and unattended work on it as Connect's
+    /// Unattended does: a Standing approval, with no end date and shells covered if `shells`, on
+    /// each Group [`unattended_scope`] keeps of its own subgroup and `scope`. Returns those
+    /// Groups.
+    fn unattended(&self, scope: &[GroupId], shells: bool) -> Vec<GroupId> {
+        self.give(scope.to_vec());
+        let pairing = self.pairing();
+        let groups = {
+            let workspace = self.workspace();
+            let settings = workspace.agent_settings(self.vault).unwrap();
+            let vault = workspace.readable_vault(self.vault).unwrap().vault();
+            let paired = settings.pairing(&pairing).unwrap();
+            unattended_scope(vault, &settings, paired)
+        };
+        for group in &groups {
+            self.approve(*group, None, shells);
+        }
+        groups
+    }
+
+    /// `claude`'s own subgroup of the Agent group.
+    fn own(&self) -> GroupId {
+        let settings = self.workspace().agent_settings(self.vault).unwrap();
+        settings.pairing(&self.pairing()).unwrap().group()
+    }
+
     fn remove(&self, group: GroupId) {
         let pairing = self.pairing();
         self.workspace()
@@ -134,6 +160,19 @@ impl Fixture {
         let key = format!("keefast_AGENT_STANDING_{}_{hex}", self.pairing().as_str());
         self.workspace()
             .set_vault_custom_data(self.vault, &[(key, value.to_owned())])
+            .unwrap();
+    }
+
+    /// Remembers `decision` (`allow` or `deny`) for `program` on `entry`, as a keefast that
+    /// didn't yet know the program as a shell or interpreter wrote it: this one refuses to.
+    fn remembered_before_it_was_listed(&self, entry: EntryId, program: &str, decision: &str) {
+        let key = format!(
+            "keefast_AGENT_DECISION_{}_{}_program:{program}",
+            entry.to_hex(),
+            self.pairing().as_str()
+        );
+        self.workspace()
+            .set_vault_custom_data(self.vault, &[(key, decision.to_owned())])
             .unwrap();
     }
 
@@ -359,6 +398,64 @@ fn an_approval_allows_until_its_end_date_and_not_from_then_on_without_a_restart(
 }
 
 #[test]
+fn a_deny_remembered_before_its_program_was_listed_as_a_shell_beats_an_approval_covering_shells() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, true);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "deny");
+
+    let refused = fixture.run("cargo", &[GITHUB]).unwrap_err();
+
+    assert!(matches!(refused, AgentError::Denied { .. }), "{refused:?}");
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "GitHub".to_owned(),
+            AuditOutcome::Denied,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_listed_as_a_shell_leaves_it_to_an_approval_covering_shells()
+ {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, true);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "allow");
+
+    let values = fixture.run("cargo", &[GITHUB]).unwrap();
+
+    assert_eq!(values, ["GitHub-value"]);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(fixture.decided(), [by_standing_approval("GitHub")]);
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_listed_as_a_shell_asks_under_an_approval_without_shells()
+ {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "allow");
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    let values = fixture.run("cargo", &[GITHUB]).unwrap();
+
+    assert_eq!(values, ["GitHub-value"]);
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "GitHub".to_owned(),
+            AuditOutcome::Allowed,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+}
+
+#[test]
 fn an_ended_approval_given_a_later_end_date_allows_again() {
     let fixture = Fixture::new();
     let ends_at = Timestamp::from_unix_seconds(START as i64 + 3600);
@@ -398,6 +495,93 @@ fn shells_and_interpreters_ask_unless_the_approvals_shells_box_is_ticked() {
             by_standing_approval("deploy key"),
         ]
     );
+}
+
+#[test]
+fn unattended_on_the_whole_vault_never_reaches_what_is_hidden_and_shells_ask_unless_covered() {
+    let fixture = Fixture::new();
+    fixture
+        .workspace()
+        .set_group_hidden_from_agents(fixture.vault, fixture.personal, true)
+        .unwrap();
+
+    // The Whole Vault as a scope picker may send it: the root Group, beside Groups ticked before
+    // it, one of them Hidden from Agents. Only the root Group gets an approval.
+    let given = fixture.unattended(&[fixture.dev, fixture.root, fixture.personal], false);
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let unasked = fixture.run("gh", &[GITHUB, DEPLOY_KEY]).unwrap();
+    // cargo, which programs.rs lists as running code, asks under an approval without shells.
+    let asked = fixture.run("cargo", &[GITHUB]).unwrap();
+    let hidden = fixture.run("gh", &[BANK]).unwrap_err();
+    fixture.unattended(&[fixture.root], true);
+    let covered = fixture.run("cargo", &[GITHUB]).unwrap();
+
+    assert_eq!(given, [fixture.root]);
+    assert_eq!(unasked, ["GitHub-value", "deploy key-value"]);
+    assert_eq!(asked, ["GitHub-value"]);
+    assert!(
+        matches!(hidden, AgentError::UnknownReference(_)),
+        "{hidden:?}"
+    );
+    assert_eq!(covered, ["GitHub-value"]);
+    assert_eq!(fixture.asked_about(), ["GitHub"]);
+    assert_eq!(
+        fixture.decided().last(),
+        Some(&by_standing_approval("GitHub"))
+    );
+}
+
+#[test]
+fn unattended_on_groups_one_inside_another_approves_the_outer_one_and_its_own_subgroup() {
+    let fixture = Fixture::new();
+
+    let given = fixture.unattended(&[fixture.ci, fixture.dev], false);
+
+    assert_eq!(given, [fixture.own(), fixture.dev]);
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    let approved: Vec<GroupId> = settings
+        .standing_approvals(&fixture.pairing())
+        .map(StandingApprovalItem::group)
+        .collect();
+    assert_eq!(approved.len(), 2, "{approved:?}");
+    assert!(approved.contains(&fixture.own()) && approved.contains(&fixture.dev));
+}
+
+#[test]
+fn unattended_on_chosen_groups_uses_its_own_entries_without_asking_too() {
+    let fixture = Fixture::new();
+
+    let given = fixture.unattended(&[fixture.dev], false);
+    let own = fixture
+        .run("gh", &["Agents/claude/token#password"])
+        .unwrap();
+    let chosen = fixture.run("gh", &[GITHUB]).unwrap();
+
+    assert_eq!(given, [fixture.own(), fixture.dev]);
+    assert_eq!(own, ["token-value"]);
+    assert_eq!(chosen, ["GitHub-value"]);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [
+            by_standing_approval("token"),
+            by_standing_approval("GitHub")
+        ]
+    );
+}
+
+#[test]
+fn unattended_gives_no_approval_on_its_own_subgroup_while_that_is_hidden_from_agents() {
+    let fixture = Fixture::new();
+    let own = fixture.own();
+    fixture
+        .workspace()
+        .set_group_hidden_from_agents(fixture.vault, own, true)
+        .unwrap();
+
+    let given = fixture.unattended(&[fixture.dev], false);
+
+    assert_eq!(given, [fixture.dev]);
 }
 
 #[test]
