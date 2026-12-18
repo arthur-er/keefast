@@ -21,7 +21,8 @@ vi.mock("@/api", () => ({
     saveLogin: vi.fn(() => new Promise(() => {})),
     cancelLogin: vi.fn(() => Promise.resolve(null)),
   },
-  errorMessage: String,
+  errorMessage: (error: unknown) =>
+    typeof error === "object" && error !== null && "message" in error ? String(error.message) : String(error),
 }));
 const toasts: unknown[] = [];
 vi.mock("@/kit", async (original) => ({
@@ -515,6 +516,9 @@ describe("a tool on another machine asking an Agent host for a pairing", () => {
   const code = () => screen.getByLabelText<HTMLInputElement>("Code keefast-agent connect printed");
   const typeCode = () => fireEvent.change(code(), { target: { value: "abcd efgh" } });
 
+  const failing = (kind: string, message: string) =>
+    vi.mocked(api.answerAgentPairingRequest).mockRejectedValueOnce({ kind, message, detail: null });
+
   it("asks a request it didn't start for the code connect printed, and shows none", () => {
     show(pairingRequest());
 
@@ -522,16 +526,30 @@ describe("a tool on another machine asking an Agent host for a pairing", () => {
     expect(screen.getByText(/Not started from this keefast/)).toBeTruthy();
     expect(document.activeElement).toBe(code());
     expect(code().value).toBe("");
-    expect(screen.getByRole("note").textContent).toMatch(/didn't ask for it\. Type the code keefast-agent connect printed/);
-    expect(screen.getByText(/anyone who can reach Build server can ask/)).toBeTruthy();
+    const note = screen.getByRole("note").textContent;
+    expect(note).toMatch(/didn't ask for it: anyone who can reach Build server can ask\./);
+    expect(note).toMatch(/Type the code keefast-agent connect printed/);
     expect(screen.getByText(/Says it is Cursor, from 192\.0\.2\.7/)).toBeTruthy();
     expect(screen.queryByText(/compare|shows the same code/i)).toBeNull();
   });
 
-  it("says how many more wait", () => {
+  it("says to deny a request the user doesn't recognise, which takes no code", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("note").textContent).toMatch(/Don't recognise it\? Deny it: denying needs no code\./);
+  });
+
+  it("says when more wait that the code may be for one of them", () => {
     show(pairingRequest({ more: 2 }));
 
     expect(screen.getByText(/2 more waiting/)).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toMatch(/2 more requests wait: the code you have may be for one of them\./);
+  });
+
+  it("says nothing of other requests when none wait", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("note").textContent).not.toMatch(/more requests? waits?/);
   });
 
   it("approves only with the whole code typed, once armed", () => {
@@ -561,18 +579,84 @@ describe("a tool on another machine asking an Agent host for a pairing", () => {
   });
 
   it("says a wrong code is wrong and keeps the dialog to try again", async () => {
-    vi.mocked(api.answerAgentPairingRequest).mockRejectedValueOnce("that isn't the code keefast-agent connect printed");
+    failing("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
     show(pairingRequest());
     act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
 
     typeCode();
     await act(async () => fireEvent.click(button(/^Approve/)));
 
-    expect(screen.getByText("that isn't the code keefast-agent connect printed")).toBeTruthy();
+    expect(screen.getByText("That isn't the code keefast-agent connect printed: type the code it printed.")).toBeTruthy();
+    expect(screen.queryByText(/other requests? waiting/)).toBeNull();
     expect(code().getAttribute("aria-invalid")).toBe("true");
     expect(document.activeElement).toBe(code());
     fireEvent.change(code(), { target: { value: "abcd efgj" } });
     expect(code().getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("says, when more wait, that a code refused may be another request's: deny this one if it isn't yours", async () => {
+    failing("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
+    show(pairingRequest({ more: 1 }));
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    typeCode();
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    expect(screen.getByText(/It may be the code of the other request waiting: if this one isn't yours, deny it\./)).toBeTruthy();
+  });
+
+  it("shows any other failure as the dialog's, not as a wrong code", async () => {
+    for (const [kind, message] of [
+      ["unavailable", "The Agent host couldn't be reached. Try again."],
+      ["unavailable", "The Agent host couldn't take the answer: the Vault is locked. Try again."],
+      ["invalid", "The Vault has no Group 0123 outside the Recycle Bin."],
+    ]) {
+      failing(kind!, message!);
+      show(pairingRequest());
+      act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+      typeCode();
+      await act(async () => fireEvent.click(button(/^Approve/)));
+
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(code().getAttribute("aria-invalid")).toBe("false");
+      cleanup();
+    }
+  });
+
+  it("denies without the code typed", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Escape" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", false, "", "", [], false, false);
+  });
+
+  it("approves once while the answer is on its way, however often it is asked", () => {
+    vi.mocked(api.answerAgentPairingRequest).mockReturnValueOnce(new Promise(() => {}));
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Enter" });
+    fireEvent.keyDown(code(), { key: "Enter" });
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't approve with Enter before the dialog has shown for a moment", () => {
+    show(pairingRequest());
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Enter" });
+    expect(api.answerAgentPairingRequest).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.keyDown(code(), { key: "Enter" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledTimes(1);
   });
 
   it("says so when too many wrong codes denied the request, as the dialog goes", async () => {

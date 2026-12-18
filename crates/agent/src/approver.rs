@@ -168,9 +168,9 @@ pub enum ApproverEvent {
         consent: ConsentPrompt,
     },
     /// A tool on another machine asks for an Agent pairing (`keefast-agent connect`): approve
-    /// it, choosing its Pairing scope and Unattended, if its code is the one the requester
-    /// shows, until it is answered, dismissed, or `seconds_left` pass. An Approver that doesn't
-    /// know this event ignores it.
+    /// it with the code its requester printed, as the user types it (never sent here), choosing
+    /// its Pairing scope and Unattended, until it is answered, dismissed, or `seconds_left` pass.
+    /// An Approver that doesn't know this event ignores it.
     PairingRequest {
         id: String,
         seconds_left: u32,

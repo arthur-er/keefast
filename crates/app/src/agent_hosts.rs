@@ -30,7 +30,8 @@ use std::time::{Duration, Instant, SystemTime};
 use keefast_agent::approver::{APPROVER_TOKEN_PREFIX, ApproverAnswer};
 use keefast_agent::approver_client::{
     ActivityError, AgentHost, AnswerPromptError, ApproverClient, ApproverClientEvent,
-    agent_activity, answer_consent, answer_pairing_request, answer_prompt,
+    PairingRequestAnswerError, agent_activity, answer_consent, answer_pairing_request,
+    answer_prompt,
 };
 use keefast_agent::connect::{Target, Tool};
 use keefast_agent::pairing_request::{PairingRequestAnswer, PairingRequestPrompt};
@@ -244,9 +245,15 @@ impl AgentHosts {
     /// Whether this desktop asked for `waiting`, to connect a tool on this machine: any other
     /// came from somewhere else, whatever it claims.
     pub fn started_here(&self, waiting: &WaitingPairingRequest) -> bool {
+        self.requested_from(&waiting.host, &waiting.id).is_some()
+    }
+
+    /// The pairing request `id` this desktop made of the host `host`: a host's ids are its own,
+    /// so another host may offer one under the same id.
+    pub(crate) fn requested_from(&self, host: &str, id: &str) -> Option<&Requested> {
         self.requested
             .iter()
-            .any(|requested| requested.host == waiting.host && requested.request.id == waiting.id)
+            .find(|requested| requested.host == host && requested.request.id == id)
     }
 
     /// Keeps `requested` until it is answered, forgetting those the host has, and giving up on
@@ -260,7 +267,8 @@ impl AgentHosts {
         self.requested.push(requested);
     }
 
-    /// The pairing request `id` this desktop made, if it still waits.
+    /// The pairing request `id` this desktop made, by the id its Connect dialog holds, if it
+    /// still waits. An Approver's answer finds it by its host too ([`Self::requested_from`]).
     pub(crate) fn requested(&self, id: &str) -> Option<&Requested> {
         self.requested
             .iter()
@@ -744,7 +752,7 @@ pub fn answer(core: &AppCore, host: &str, id: &str, allow: bool, remember: bool)
             "The Agent host couldn't be reached, so it will deny the request.",
         )
         .with_detail(why),
-        AnswerPromptError::Refused(why) | AnswerPromptError::Denied(why) => ApiError::invalid(why),
+        AnswerPromptError::Refused(why) => ApiError::invalid(why),
         AnswerPromptError::Failed(why) => ApiError::new(
             ErrorKind::Unavailable,
             format!("The Agent host couldn't take the answer: {why}."),
@@ -823,9 +831,7 @@ pub fn answer_agent_consent(
     }
     answered.map_err(|error| match error {
         AnswerPromptError::Gone => gone_consent(),
-        AnswerPromptError::Refused(why) | AnswerPromptError::Denied(why) => {
-            ApiError::invalid(sentence(&why))
-        }
+        AnswerPromptError::Refused(why) => ApiError::invalid(sentence(&why)),
         AnswerPromptError::Unpaired => ApiError::new(
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
@@ -867,9 +873,7 @@ pub fn answer_agent_pairing_request(
         // A request this desktop started: it holds the code the host gave it, so the user has
         // nothing to type. The host checks it all the same.
         if answer.approve
-            && let Some(requested) = hosts
-                .requested(id)
-                .filter(|requested| requested.host == host)
+            && let Some(requested) = hosts.requested_from(host, id)
         {
             answer.code = requested.request.code.clone();
         }
@@ -885,11 +889,16 @@ pub fn answer_agent_pairing_request(
         }
     };
     let answered = answer_pairing_request(&agent_host, id, &answer);
+    // Answered, or gone: no longer offered here. A wrong code, or an answer that didn't get
+    // through, leaves it waiting, to try again.
     let done = !matches!(
         answered,
-        Err(AnswerPromptError::Refused(_)
-            | AnswerPromptError::Unreachable(_)
-            | AnswerPromptError::Failed(_))
+        Err(PairingRequestAnswerError::WrongCode(_)
+            | PairingRequestAnswerError::Answer(
+                AnswerPromptError::Refused(_)
+                    | AnswerPromptError::Unreachable(_)
+                    | AnswerPromptError::Failed(_)
+            ))
     );
     if done {
         let news = {
@@ -900,8 +909,20 @@ pub fn answer_agent_pairing_request(
         core.agent_hosts_changed(news);
     }
     answered.map_err(|error| match error {
+        PairingRequestAnswerError::WrongCode(why) => {
+            ApiError::new(ErrorKind::WrongCode, sentence(&why))
+        }
+        PairingRequestAnswerError::Denied(why) => {
+            ApiError::new(ErrorKind::Conflict, sentence(&why))
+        }
+        PairingRequestAnswerError::Answer(error) => pairing_answer_error(error),
+    })
+}
+
+/// What the user is told of an answer to a pairing request the host didn't take.
+fn pairing_answer_error(error: AnswerPromptError) -> ApiError {
+    match error {
         AnswerPromptError::Gone => gone_pairing_request(),
-        AnswerPromptError::Denied(why) => ApiError::new(ErrorKind::Conflict, sentence(&why)),
         AnswerPromptError::Refused(why) => ApiError::invalid(sentence(&why)),
         AnswerPromptError::Unpaired => ApiError::new(
             ErrorKind::Unavailable,
@@ -919,7 +940,7 @@ pub fn answer_agent_pairing_request(
                 sentence(&format!("the Agent host couldn't take the answer: {why}"))
             ),
         ),
-    })
+    }
 }
 
 fn gone_pairing_request() -> ApiError {

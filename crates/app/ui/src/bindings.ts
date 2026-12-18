@@ -1440,6 +1440,11 @@ export type ErrorKind =
 "wrongKey" | 
 /**  What the user typed can't be used; `message` says why. */
 "invalid" | 
+/**
+ *  The code the user typed isn't the one asked for, such as a pairing request's: what was
+ *  asked waits on, to type it again.
+ */
+"wrongCode" | 
 /**  A Vault from that Vault file is open already. */
 "alreadyOpen" | 
 /**  The field to copy is empty, so nothing was copied. */

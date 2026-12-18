@@ -88,7 +88,8 @@ fn request_error(error: RequestError) -> ApiError {
         }
         RequestError::Denied => ApiError::new(
             ErrorKind::Cancelled,
-            "The pairing request was denied on the Approver. Nothing was written.",
+            "The pairing request was denied on the Approver, or its code was typed wrong too many \
+             times. Nothing was written.",
         ),
         RequestError::Expired => ApiError::new(
             ErrorKind::Cancelled,
@@ -346,7 +347,21 @@ mod tests {
             wait: &'static str,
             confirms: &[(&'static str, &'static str)],
         ) -> Self {
+            Self::start(wait, confirms, "ABCD-EFGH")
+        }
+
+        /// As [`Self::answering`] an approval, giving the request it is asked for `code`.
+        fn issuing(code: &'static str) -> Self {
+            Self::start(APPROVED, &[CONFIRMED], code)
+        }
+
+        fn start(
+            wait: &'static str,
+            confirms: &[(&'static str, &'static str)],
+            code: &'static str,
+        ) -> Self {
             let confirms = confirms.to_vec();
+            let begun = format!(r#"{{"id":"r1","code":"{code}","seconds_left":60}}"#);
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let asked = Arc::new(Mutex::new(Vec::new()));
@@ -377,10 +392,7 @@ mod tests {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     let (status, answer) = match path.as_str() {
-                        "/connect/requests" => (
-                            "201 Created",
-                            r#"{"id":"r1","code":"ABCD-EFGH","seconds_left":60}"#,
-                        ),
+                        "/connect/requests" => ("201 Created", begun.as_str()),
                         "/connect/requests/r1/wait" => ("200 OK", wait),
                         // An Approver's answers: taken, the code wrong, the code wrong once too
                         // often.
@@ -504,6 +516,12 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::Cancelled);
         assert!(error.message.contains("denied"), "{}", error.message);
+        // As keefast-agent connect says: the host denies it too for too many wrong codes.
+        assert!(
+            error.message.contains("typed wrong too many times"),
+            "{}",
+            error.message
+        );
         assert!(!Tool::Cursor.config_path(&home).exists());
         assert!(!host.confirmed());
     }
@@ -904,6 +922,67 @@ mod tests {
     }
 
     #[test]
+    fn the_code_of_a_request_started_here_goes_only_to_the_host_that_gave_it() {
+        let (core, _) = core();
+        let issuer = FakeHost::issuing("AAAA-AAAA");
+        let other = FakeHost::issuing("BBBB-BBBB");
+        let issuer_id = added(&core, &issuer.url);
+        let other_id = added(&core, &other.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let begun = request(
+            &core,
+            &Home::at(home_dir.path()),
+            &issuer_id,
+            AiTool::Cursor,
+            "",
+        )
+        .unwrap();
+        // The other host offers a request of its own under the same id.
+        agent_hosts::heard(&core, &other_id, offered(&begun.request));
+        {
+            let hosts = core.agent_hosts();
+            let front = hosts.front_pairing_request().unwrap();
+            assert_eq!(front.host, other_id);
+            assert!(!hosts.started_here(front));
+        }
+
+        agent_hosts::answer_agent_pairing_request(
+            &core,
+            &other_id,
+            &begun.request,
+            &approving("wxyz wxyz"),
+        )
+        .unwrap();
+
+        assert_eq!(other.answers(&begun.request)[0]["code"], "wxyz wxyz");
+        assert!(issuer.answers(&begun.request).is_empty());
+    }
+
+    #[test]
+    fn requests_started_here_on_two_hosts_under_one_id_each_go_with_their_own_code() {
+        let (core, _) = core();
+        let first = FakeHost::issuing("AAAA-AAAA");
+        let second = FakeHost::issuing("BBBB-BBBB");
+        let first_id = added(&core, &first.url);
+        let second_id = added(&core, &second.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let one = request(&core, &home, &first_id, AiTool::Cursor, "").unwrap();
+        let two = request(&core, &home, &second_id, AiTool::Cursor, "").unwrap();
+        assert_eq!(one.request, two.request);
+        agent_hosts::heard(&core, &second_id, offered(&two.request));
+        {
+            let hosts = core.agent_hosts();
+            assert!(hosts.started_here(hosts.front_pairing_request().unwrap()));
+        }
+
+        agent_hosts::answer_agent_pairing_request(&core, &second_id, &two.request, &approving(""))
+            .unwrap();
+
+        assert_eq!(second.answers(&two.request)[0]["code"], "BBBB-BBBB");
+    }
+
+    #[test]
     fn a_wrong_code_keeps_the_request_waiting_and_says_so() {
         let (core, _) = core();
         let host = FakeHost::answering(APPROVED);
@@ -914,7 +993,7 @@ mod tests {
             agent_hosts::answer_agent_pairing_request(&core, &id, "wrong", &approving("AAAA-AAAA"))
                 .unwrap_err();
 
-        assert_eq!(error.kind, ErrorKind::Invalid);
+        assert_eq!(error.kind, ErrorKind::WrongCode);
         assert!(
             error.message.contains("isn't the code"),
             "{}",
@@ -954,23 +1033,11 @@ mod tests {
         let id = added(&core, &host.url);
         let home_dir = tempfile::tempdir().unwrap();
         let home = Home::at(home_dir.path());
-        let offered = |request: &str, _from: &str| ApproverClientEvent::PairingRequest {
-            id: request.to_owned(),
-            seconds_left: 60,
-            request: PairingRequestPrompt {
-                tool: "cursor".to_owned(),
-                tool_name: "Cursor".to_owned(),
-                name: "Cursor".to_owned(),
-                source: Some("192.0.2.7".to_owned()),
-                groups: Vec::new(),
-                agent_group: None,
-            },
-        };
 
         // A stranger's request arrives first, then the one this desktop made.
-        agent_hosts::heard(&core, &id, offered("stranger", "WXYZ-WXYZ"));
+        agent_hosts::heard(&core, &id, offered("stranger"));
         let begun = request(&core, &home, &id, AiTool::Cursor, "").unwrap();
-        agent_hosts::heard(&core, &id, offered(&begun.request, "ABCD-EFGH"));
+        agent_hosts::heard(&core, &id, offered(&begun.request));
         {
             let hosts = core.agent_hosts();
             let front = hosts.front_pairing_request().unwrap();

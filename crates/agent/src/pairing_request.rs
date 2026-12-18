@@ -951,6 +951,51 @@ mod tests {
     }
 
     #[test]
+    fn only_the_whole_code_approves() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        let (begun, _) = requests.begin(&ask("v"), from(1)).unwrap();
+        let code = normalise_code(&begun.code);
+        let last = if code.ends_with('A') { 'B' } else { 'A' };
+
+        for almost in [
+            format!("{}{last}", &code[..7]),
+            format!("{code}ZZ"),
+            code[..7].to_owned(),
+        ] {
+            assert!(
+                matches!(
+                    requests.approve(&begun.id, &almost, approval()),
+                    Err(ApproveError::WrongCode)
+                ),
+                "{almost}"
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_again_leaves_the_wrong_codes_counted() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        let (begun, _) = requests.begin(&ask("v"), from(1)).unwrap();
+        let wrong = if begun.code.starts_with('A') {
+            "BBBB-BBBB"
+        } else {
+            "AAAA-AAAA"
+        };
+        for _ in 1..MAX_WRONG_CODES {
+            let _ = requests.approve(&begun.id, wrong, approval());
+        }
+
+        for _ in 0..3 {
+            requests.wait(&begun.id, "v", Duration::from_millis(1));
+        }
+
+        assert!(matches!(
+            requests.approve(&begun.id, wrong, approval()),
+            Err(ApproveError::Denied(_))
+        ));
+    }
+
+    #[test]
     fn few_answered_requests_are_kept_at_once() {
         let requests = PairingRequests::new(Duration::from_secs(60));
         for n in 0..MAX_KEPT {

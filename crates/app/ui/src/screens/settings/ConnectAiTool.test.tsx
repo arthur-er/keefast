@@ -263,13 +263,13 @@ describe("connecting a tool to an Agent host", () => {
   it("says when the request was denied, and writes nothing", async () => {
     vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
     vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
-    vi.mocked(api.finishAiToolPairing).mockRejectedValue(new Error("The pairing request was denied on the Approver. Nothing was written."));
+    vi.mocked(api.finishAiToolPairing).mockRejectedValue(new Error("The pairing request was denied on the Approver, or its code was typed wrong too many times. Nothing was written."));
     withQueries(<ConnectDialog vault={1} tool="cursor" toolName="Cursor" onClose={() => {}} />);
 
     fireEvent.click(await screen.findByRole("radio", { name: "Build server" }));
     fireEvent.click(await connectButton());
 
-    expect(await screen.findByText("The pairing request was denied on the Approver. Nothing was written.")).toBeTruthy();
+    expect(await screen.findByText("The pairing request was denied on the Approver, or its code was typed wrong too many times. Nothing was written.")).toBeTruthy();
     expect(screen.queryByText("Cursor is connected")).toBeNull();
   });
 

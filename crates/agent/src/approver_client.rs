@@ -81,7 +81,8 @@ pub enum ApproverClientEvent {
         consent: ConsentPrompt,
     },
     /// A tool on another machine asks for an Agent pairing (`keefast-agent connect`): approve it
-    /// if its code is the one the requester shows, choosing what it reaches.
+    /// with the code its requester printed, as the user types it, choosing what it reaches. The
+    /// event never carries the code.
     PairingRequest {
         id: String,
         seconds_left: u32,
@@ -107,8 +108,18 @@ pub enum AnswerPromptError {
     /// Reached, but the host couldn't act on it, such as while it is locked: what it said.
     #[error("the Agent host couldn't take the answer: {0}")]
     Failed(String),
-    /// The answer was refused, and the host denied what it answered: a pairing request whose
-    /// code was typed wrong once too often. The host's reason.
+}
+
+/// Why an answer to a pairing request wasn't taken: what any answer can meet, or its code.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PairingRequestAnswerError {
+    #[error(transparent)]
+    Answer(#[from] AnswerPromptError),
+    /// The code typed isn't the one the requester printed; the request waits on. The host's
+    /// reason.
+    #[error("{0}")]
+    WrongCode(String),
+    /// The code typed was wrong once too often: the host denied the request. Its reason.
     #[error("{0}")]
     Denied(String),
 }
@@ -178,7 +189,8 @@ pub fn answer_consent(
     answer: &ConsentAnswer,
 ) -> Result<(), AnswerPromptError> {
     let body = serde_json::to_string(answer).expect("an answer is plain JSON");
-    post_answer(host, &format!("{APPROVER_CONSENTS_PATH}/{id}"), body)
+    post_answer(host, &format!("{APPROVER_CONSENTS_PATH}/{id}"), body)?
+        .map_err(HostRefusal::into_answer_error)
 }
 
 /// Answers the pairing request `id` on `host`: approving makes the pairing `answer` describes.
@@ -186,17 +198,52 @@ pub fn answer_pairing_request(
     host: &AgentHost,
     id: &str,
     answer: &PairingRequestAnswer,
-) -> Result<(), AnswerPromptError> {
+) -> Result<(), PairingRequestAnswerError> {
     let body = serde_json::to_string(answer).expect("an answer is plain JSON");
-    post_answer(
-        host,
-        &format!("{APPROVER_PAIRING_REQUESTS_PATH}/{id}"),
-        body,
-    )
+    let path = format!("{APPROVER_PAIRING_REQUESTS_PATH}/{id}");
+    post_answer(host, &path, body)?.map_err(|refusal| {
+        match (refusal.status, refusal.error.as_deref(), refusal.message) {
+            (422, Some("wrong_code"), Some(why)) => PairingRequestAnswerError::WrongCode(why),
+            (409, Some("denied"), Some(why)) => PairingRequestAnswerError::Denied(why),
+            (status, error, message) => HostRefusal {
+                status,
+                error: error.map(str::to_owned),
+                message,
+            }
+            .into_answer_error()
+            .into(),
+        }
+    })
 }
 
-/// POSTs an answer to `path`: refused as asked, the host's reason.
-fn post_answer(host: &AgentHost, path: &str, body: String) -> Result<(), AnswerPromptError> {
+/// A host's refusal of an answer: its status, and the `error` and `message` it gave, if any.
+struct HostRefusal {
+    status: u16,
+    error: Option<String>,
+    message: Option<String>,
+}
+
+impl HostRefusal {
+    /// As any answer reads it: a conflict is gone; otherwise the host's reason.
+    fn into_answer_error(self) -> AnswerPromptError {
+        match (self.status, self.message) {
+            (409, _) => AnswerPromptError::Gone,
+            (status, Some(message)) if (400..500).contains(&status) => {
+                AnswerPromptError::Refused(message)
+            }
+            (_, Some(message)) => AnswerPromptError::Failed(message),
+            (status, None) => AnswerPromptError::Failed(format!("it answered {status}")),
+        }
+    }
+}
+
+/// POSTs an answer to `path`: taken, or the host's refusal; an error when the host can't be
+/// reached or doesn't know this Approver.
+fn post_answer(
+    host: &AgentHost,
+    path: &str,
+    body: String,
+) -> Result<Result<(), HostRefusal>, AnswerPromptError> {
     let agent = host.agent(Duration::from_secs(15), Duration::from_secs(15));
     let url = format!("{}{path}", host.base());
     let mut response = agent
@@ -206,29 +253,23 @@ fn post_answer(host: &AgentHost, path: &str, body: String) -> Result<(), AnswerP
         .send(body)
         .map_err(|error| AnswerPromptError::Unreachable(error.to_string()))?;
     match response.status().as_u16() {
-        200..=299 => Ok(()),
+        200..=299 => Ok(Ok(())),
         401 => Err(AnswerPromptError::Unpaired),
         status => {
-            let refusal = response
+            let said = response
                 .body_mut()
                 .read_to_string()
                 .ok()
                 .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok());
-            let message = refusal
-                .as_ref()
-                .and_then(|body| body["message"].as_str().map(str::to_owned));
-            let denied = refusal
-                .as_ref()
-                .is_some_and(|body| body["error"] == "denied");
-            match message {
-                Some(message) if status == 409 && denied => Err(AnswerPromptError::Denied(message)),
-                _ if status == 409 => Err(AnswerPromptError::Gone),
-                Some(message) if (400..500).contains(&status) => {
-                    Err(AnswerPromptError::Refused(message))
-                }
-                Some(message) => Err(AnswerPromptError::Failed(message)),
-                None => Err(AnswerPromptError::Failed(format!("it answered {status}"))),
-            }
+            let field = |name: &str| {
+                said.as_ref()
+                    .and_then(|body| body[name].as_str().map(str::to_owned))
+            };
+            Ok(Err(HostRefusal {
+                status,
+                error: field("error"),
+                message: field("message"),
+            }))
         }
     }
 }

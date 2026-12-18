@@ -183,7 +183,8 @@ pub enum RequestError {
 pub struct PairingRequest {
     host: RemoteHost,
     pub id: String,
-    /// The code to show, as the Approver shows it: `ABCD-EFGH`.
+    /// The code to show, for the user to type into an Approver, which is never told it:
+    /// `ABCD-EFGH`.
     pub code: String,
     /// How long the Approvers have to answer.
     pub seconds_left: u32,

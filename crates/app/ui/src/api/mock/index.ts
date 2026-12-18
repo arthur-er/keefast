@@ -15,8 +15,10 @@
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-many"
 //     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
-//     | "agentPairingRequest")   (Cursor on another machine asking the build server for a pairing;
+//     | "agentPairingRequest"   (Cursor on another machine asking the build server for a pairing;
 //       the code keefast-agent connect printed there is W4TN-8HRC)
+//     | "agentPairingRequest-stranger")   (a stranger's request, claiming Claude Code from
+//       203.0.113.9, waiting ahead of that one: typing W4TN-8HRC into it is a wrong code)
 //   __keefastMock.reset()
 //   __keefastMock.dropFiles(["qr.png"], x, y)   (files dropped from the desktop at a point of the
 //     window; dragging real files onto the page does the same. "blank.png" has no QR code in it)
@@ -471,6 +473,7 @@ export type MockScene =
   | "agentConsent"
   | "agentConsent-again"
   | "agentPairingRequest"
+  | "agentPairingRequest-stranger"
   | "updates-asked"
   | "update-available"
   | "update-manual"
@@ -2454,7 +2457,7 @@ export function createMockBackend(): Backend & {
       const typed = request.startedHere ? request.code : code;
       if (approve && normaliseCode(typed) !== normaliseCode(request.code)) {
         request.wrongCodes += 1;
-        if (request.wrongCodes < 5) throw new MockError("invalid", "That isn't the code keefast-agent connect printed: type the code it printed.");
+        if (request.wrongCodes < 5) throw new MockError("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
         state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
         changed();
         throw new MockError("conflict", "The code was typed wrong too many times, so keefast denied the request: run keefast-agent connect again.");
@@ -2501,7 +2504,7 @@ export function createMockBackend(): Backend & {
       return new Promise<ConnectedRemoteAiTool>((resolve, reject) => {
         requested.settle = (approved) => {
           state.requested.delete(id);
-          if (approved === null) reject(new MockError("cancelled", "The pairing request was denied on the Approver. Nothing was written."));
+          if (approved === null) reject(new MockError("cancelled", "The pairing request was denied on the Approver, or its code was typed wrong too many times. Nothing was written."));
           else
             resolve({
               pairingName: approved,
@@ -2812,7 +2815,7 @@ export function createMockBackend(): Backend & {
 
   /** Cursor on another machine asking the build server for an Agent pairing, forgotten after a
    * minute, as the host's Approver timeout. */
-  function agentPairingRequest() {
+  function agentPairingRequest(claims = { code: "W4TN-8HRC", tool: "cursor", toolName: "Cursor", source: "100.64.0.12" }) {
     mockAgentHosts();
     // The host's Vault: the mock's one with an Agent group.
     const v = readable().find((x) => x.agentGroup) ?? readable()[0];
@@ -2820,11 +2823,11 @@ export function createMockBackend(): Backend & {
       id: `r${state.nextId++}`,
       host: "h-build",
       hostName: "Build server",
-      code: "W4TN-8HRC",
-      tool: "cursor",
-      toolName: "Cursor",
-      name: "Cursor",
-      source: "100.64.0.12",
+      code: claims.code,
+      tool: claims.tool,
+      toolName: claims.toolName,
+      name: claims.toolName,
+      source: claims.source,
       groups: v ? scopeGroups(v) : [],
       agentGroup: v?.agentGroup ?? null,
       expires: Date.now() / 1000 + 60,
@@ -2868,6 +2871,11 @@ export function createMockBackend(): Backend & {
         agentConsent("executor");
         break;
       case "agentPairingRequest":
+        agentPairingRequest();
+        break;
+      case "agentPairingRequest-stranger":
+        // The stranger's first: the dialog shows the oldest.
+        agentPairingRequest({ code: "Q3VB-7KMZ", tool: "claude-code", toolName: "Claude Code", source: "203.0.113.9" });
         agentPairingRequest();
         break;
       case "agentPrompt-http":

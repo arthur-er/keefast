@@ -776,9 +776,11 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
  * unticked. A request this keefast didn't start takes the code `keefast-agent connect` printed,
  * typed: no Approver is ever told it, so only whoever started the request can approve it, and the
  * host checks it. Enter in the code field approves, as nothing is granted without the right code; a
- * wrong code says so and lets the user try again, until too many deny the request. A request this
- * keefast's Connect started has nothing to type, as the app sends its own code, and no Enter
- * shortcut: approving it takes a click. */
+ * wrong code says so under the field and lets the user try again, until too many deny the request;
+ * any other failure is the dialog's. It says to deny a request the user doesn't recognise, and,
+ * when more wait, that the code they have may be for another. A request this keefast's Connect
+ * started has nothing to type, as the app sends its own code, and no Enter shortcut: approving it
+ * takes a click. */
 function AgentPairingRequestDialog({ request }: { request: NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]> }) {
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -810,14 +812,14 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
         { icon: Plug },
       );
     } catch (failure) {
-      if (isConflict(failure)) {
+      if (failureKind(failure) === "conflict") {
         // Answered elsewhere, expired, or denied for too many wrong codes: the dialog goes.
         fail(failure);
-      } else if (request.startedHere) {
-        setError(errorMessage(failure));
-      } else {
+      } else if (failureKind(failure) === "wrongCode") {
         setCodeError(errorMessage(failure));
         field.current?.focus();
+      } else {
+        setError(errorMessage(failure));
       }
     } finally {
       setBusy(false);
@@ -884,8 +886,9 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
           <div className="dg-reveal" role="note">
             <TriangleAlert />
             <span>
-              This keefast didn't ask for it. Type the code <code>keefast-agent connect</code> printed on the machine you are connecting: anyone who can
-              reach {request.hostName} can ask, but only whoever started the request has its code. If you didn't, deny.
+              This keefast didn't ask for it: anyone who can reach {request.hostName} can ask. Type the code <code>keefast-agent connect</code> printed
+              on the machine you are connecting. Don't recognise it? Deny it: denying needs no code.
+              {request.more > 0 && ` ${request.more} more ${request.more === 1 ? "request waits" : "requests wait"}: the code you have may be for one of them.`}
             </span>
           </div>
           <div className="field">
@@ -917,7 +920,11 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
             {codeError !== null && (
               <div className="error-msg">
                 <CircleAlert className="ico-sm" />
-                <span>{codeError}</span>
+                <span>
+                  {codeError}
+                  {request.more > 0 &&
+                    ` It may be the code of ${request.more === 1 ? "the other request" : `one of the ${request.more} other requests`} waiting: if this one isn't yours, deny it.`}
+                </span>
               </div>
             )}
           </div>
@@ -990,9 +997,9 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
   );
 }
 
-/** Whether `failure` is the backend's "conflict": what was answered is gone. */
-function isConflict(failure: unknown): boolean {
-  return typeof failure === "object" && failure !== null && "kind" in failure && failure.kind === "conflict";
+/** The backend's kind of `failure`, such as "conflict" (what was answered is gone) or "wrongCode". */
+function failureKind(failure: unknown): unknown {
+  return typeof failure === "object" && failure !== null && "kind" in failure ? failure.kind : null;
 }
 
 /** A site's full address, its scheme muted: "https://github.com". Plain `http` gets an open lock. */

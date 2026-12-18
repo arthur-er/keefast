@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use keefast_agent::admin::{self, AdminReply, AdminRequest, PairingCreate};
-use keefast_agent::approver_client::{AgentHost, AnswerPromptError, answer_pairing_request};
+use keefast_agent::approver_client::{
+    AgentHost, AnswerPromptError, PairingRequestAnswerError, answer_pairing_request,
+};
 use keefast_agent::connect::{ConnectError, Home, Tool};
 use keefast_agent::host::HeadlessHost;
 use keefast_agent::listen::Listen;
@@ -442,6 +444,12 @@ fn not_the(code: &str) -> String {
     format!("{first}{}", &code[1..])
 }
 
+/// A code that isn't `code` only by its last letter.
+fn last_letter_changed(code: &str) -> String {
+    let last = if code.ends_with('A') { 'B' } else { 'A' };
+    format!("{}{last}", &code[..code.len() - 1])
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_shows_a_code_that_no_approver_is_shown_with_the_request() {
     let served = Served::start(TIMEOUT).await;
@@ -497,6 +505,14 @@ async fn an_approver_approves_with_the_code_connect_printed_and_a_wrong_one_gran
     assert!(!holds_code(&reply, &wrong), "{reply}");
     assert!(served.pairing("build box").is_none());
     assert!(served.pairing_names().is_empty());
+    // The whole code counts: its last letter, and nothing after it.
+    for almost in [last_letter_changed(&code), format!("{code}ZZ")] {
+        let (status, reply) = served
+            .answer(&id, json!({ "approve": true, "code": almost }))
+            .await;
+        assert_eq!(status, 422, "{almost}: {reply}");
+    }
+    assert!(served.pairing_names().is_empty());
 
     // Typed as people type it: lower case, a space for the dash.
     let typed = code.to_lowercase().replace('-', " ");
@@ -529,6 +545,27 @@ async fn an_approval_without_the_code_is_refused_and_the_request_waits_on() {
         assert_eq!(status, 422, "{reply}");
         assert!(reply.contains("wrong_code"), "{reply}");
     }
+    // The desktop's client tells a wrong code from any other refusal.
+    let laptop = served.laptop_host();
+    let wrong = not_the(&served.code_of(&id));
+    let request = id.clone();
+    let answered = tokio::task::spawn_blocking(move || {
+        answer_pairing_request(
+            &laptop,
+            &request,
+            &PairingRequestAnswer {
+                approve: true,
+                code: wrong,
+                ..PairingRequestAnswer::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(&answered, Err(PairingRequestAnswerError::WrongCode(why)) if why.contains("isn't the code")),
+        "{answered:?}"
+    );
     assert!(served.pairing_names().is_empty());
 
     // Still waiting: the right code approves it.
@@ -536,6 +573,55 @@ async fn an_approval_without_the_code_is_refused_and_the_request_waits_on() {
     assert_eq!(status, 204, "{reply}");
     let (_, answer) = served.wait(&id, verifier).await;
     assert_eq!(answer["state"], "approved", "{answer}");
+}
+
+/// Waits on the request `id` at `url` as the holder of `verifier`, as its requester does: the
+/// status and the reply.
+async fn wait_on(url: String, id: String, verifier: &'static str) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{url}/connect/requests/{id}/wait"))
+        .header("content-type", "application/json")
+        .body(json!({ "verifier": verifier }).to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_again_leaves_the_wrong_codes_typed_counted() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-that-keeps-asking-again";
+    let id = served.ask("build box", verifier).await;
+    approver.next().await;
+    let wrong = not_the(&served.code_of(&id));
+    for _ in 1..MAX_WRONG_CODES {
+        let (status, reply) = served
+            .answer(&id, json!({ "approve": true, "code": wrong }))
+            .await;
+        assert_eq!(status, 422, "{reply}");
+    }
+
+    // The requester, who needs no token, asks again: the newer wait replaces the older, which
+    // answers at once, so both have reached the host.
+    let url = served.url("");
+    let mut first = tokio::spawn(wait_on(url.clone(), id.clone(), verifier));
+    let mut second = tokio::spawn(wait_on(url, id.clone(), verifier));
+    let (replaced, mut waiting) = tokio::select! {
+        replaced = &mut first => (replaced.unwrap(), second),
+        replaced = &mut second => (replaced.unwrap(), first),
+    };
+    assert_eq!(replaced.0, 404, "{:?}", replaced.1);
+    let (status, reply) = served
+        .answer(&id, json!({ "approve": true, "code": wrong }))
+        .await;
+    let answer = (&mut waiting).await.unwrap();
+
+    assert_eq!(status, 409, "the fifth wrong code still denies: {reply}");
+    assert_eq!(answer.1["state"], "denied", "{:?}", answer);
+    assert!(served.pairing_names().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1184,6 +1270,47 @@ async fn a_request_nobody_answers_expires_at_the_approver_timeout_and_writes_not
     );
 }
 
+/// What the host at `url` answers a POST that says its JSON body has `length` bytes, of which only
+/// the first 5000 are sent: more than any request may have, and few enough that the host reads
+/// them all, so that its answer isn't lost to a reset, as it is when it closes with a body unread.
+async fn refused_part_way(url: &str, length: usize) -> String {
+    use std::io::{Read, Write};
+
+    let address = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap_or_default());
+    tokio::task::spawn_blocking(move || {
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+             Content-Length: {length}\r\n\r\n{}",
+            "x".repeat(5000)
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        // Up to the end of the head: the status line is what is asserted.
+        while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            answer.extend_from_slice(&chunk[..read]);
+        }
+        String::from_utf8_lossy(&answer).into_owned()
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_and_unanswered_requests_grow_the_audit_log_by_one_record_however_many_there_are() {
     let served = Served::start(Duration::from_secs(1)).await;
@@ -1222,17 +1349,11 @@ async fn refused_and_unanswered_requests_grow_the_audit_log_by_one_record_howeve
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
     ask("100.64.3.1".to_owned()).await;
-    // A body far too large is refused before it is read.
-    let huge = reqwest::Client::new()
-        .post(served.url("/connect/requests"))
-        .header("content-type", "application/json")
-        .body(json!({ "tool": "x".repeat(1_900_000), "challenge": challenge_of("v") }).to_string())
-        .send()
-        .await
-        .unwrap()
-        .status();
+    // A body far too large is refused before it is read: answered once past the limit, long
+    // before the 1.9 MB it says it has.
+    let huge = refused_part_way(&served.url("/connect/requests"), 1_900_000).await;
 
-    assert_eq!(huge, 413);
+    assert!(huge.starts_with("HTTP/1.1 413"), "{huge}");
     let counted = served.records(AuditAction::PairingRequest);
     assert_eq!(counted.len(), 1, "{counted:?}");
     assert!(after_refusals > 0);
@@ -1423,7 +1544,7 @@ async fn an_approvers_answer_to_a_locked_host_says_it_is_locked() {
     .await
     .unwrap();
 
-    let Err(AnswerPromptError::Failed(why)) = &answered else {
+    let Err(PairingRequestAnswerError::Answer(AnswerPromptError::Failed(why))) = &answered else {
         panic!("expected the host to say why, got {answered:?}");
     };
     assert!(why.contains("locked"), "{why}");
@@ -1775,7 +1896,7 @@ async fn connect_approved(
         .unwrap();
     (
         output.status.success(),
-        printed.try_iter().collect::<Vec<_>>().join("\n"),
+        printed.iter().collect::<Vec<_>>().join("\n"),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
 }
@@ -1836,7 +1957,7 @@ async fn the_connect_command_shows_the_code_to_type_and_says_what_it_wrote_once_
     let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
         .await
         .unwrap();
-    let rest: Vec<String> = printed.try_iter().collect();
+    let rest: Vec<String> = printed.iter().collect();
 
     assert!(
         output.status.success(),
