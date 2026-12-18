@@ -2,7 +2,8 @@
 //!
 //! An [`AgentSession`](crate::AgentSession) asks its [`Approver`] when no Agent access decision
 //! and no Default agent policy answers a use, for every use by a shell or interpreter, and for
-//! every use of an Entry marked Always ask (ADR 0016). The
+//! every use of an Entry marked Always ask (ADR 0016), and about a write that no Standing
+//! approval covers outside a pairing's own subgroup, or to an Entry marked Always ask. The
 //! ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
 //! session lets go of the Workspace first: a Headless host keeps serving while its user decides.
 //!
@@ -70,6 +71,25 @@ pub struct AgentPrompt {
     /// answer can't be remembered, whatever the program.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// For a write, what it writes: allowing it changes the Vault, not hands out a value. Its
+    /// `program` is then the write's action as the audit log names it, its `command` that and
+    /// the Secret reference, for Approvers that don't know `write`, and it can't be remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<WritePrompt>,
+}
+
+/// What a write's prompt shows of it, besides the Entry: never a value or any part of one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WritePrompt {
+    /// `store`, `create`, `create_login` or `update_login`, as the audit log names it.
+    pub action: crate::audit::AuditAction,
+    /// The names of the fields it sets.
+    pub fields: Vec<String>,
+    /// For a write that creates an Entry, the path of the Group it goes in, `/` for the root
+    /// Group; the prompt's `entry_title` is then the new Entry's title, and its `entry_uuid`
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_in: Option<String>,
 }
 
 /// What an Approver is asked when an MCP client pairs by OAuth: approve the code its consent

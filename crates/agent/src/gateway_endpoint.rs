@@ -215,7 +215,7 @@ fn refusal(error: &GatewayError) -> Response {
     let status = match error {
         GatewayError::Unauthorized => StatusCode::UNAUTHORIZED,
         GatewayError::Locked => StatusCode::LOCKED,
-        GatewayError::NotFound => StatusCode::NOT_FOUND,
+        GatewayError::NotFound | GatewayError::NoSuchGroup => StatusCode::NOT_FOUND,
         GatewayError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         GatewayError::ReadOnly | GatewayError::NotWritable => StatusCode::FORBIDDEN,
     };

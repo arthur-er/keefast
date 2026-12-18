@@ -29,8 +29,25 @@
 //!
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
+//!
+//! A write (`store`, `create_entry`, a gateway's create or change login) is decided by
+//! [`decide_write`], once [`PairingScope::may_write`] lets the pairing write there at all. A
+//! write names no program or host, so no Agent access decision is remembered for it, as none is
+//! for a gateway's resolve (the coordinator's decision of 2026-12-18 on #223, Q1). Its order:
+//!
+//! 1. Always ask, for a change to an Entry so marked, wherever it is, the pairing's own subgroup
+//!    included (#213 story 39).
+//! 2. The pairing's own subgroup: a write directly in it is allowed by the create right alone, as
+//!    it always was, unasked and with no rule logged (Q2 of the same decision; the spec's "a
+//!    write is decided by the same function as a use" would drop this rule).
+//! 3. A Standing approval on the nearest Group at or above the Entry changed, or the Group an
+//!    Entry is created in ([`standing::decide_write`]).
+//! 4. The Default agent policy: ask, or deny.
+//!
+//! A write's prompt never offers to remember the answer, since there is nothing to remember it
+//! for.
 
-use keefast_core::{EntryId, Timestamp};
+use keefast_core::{EntryId, GroupId, Timestamp};
 
 use crate::audit::DecidingRule;
 use crate::programs::is_shell_or_interpreter;
@@ -144,6 +161,76 @@ fn default_agent_policy(scope: &PairingScope<'_>, used: &Use<'_>) -> Decision {
                 can_remember: !used.is_shell_or_interpreter(),
             },
             by: DecidingRule::Prompt,
+        },
+    }
+}
+
+/// What a write changes, as the write decision sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// A field of an Entry the pairing reads.
+    Entry(EntryId),
+    /// A new Entry in a Group the pairing reaches.
+    NewIn(GroupId),
+}
+
+/// A write's [`Verdict`], and the rule the audit log names for it: none for a write directly in
+/// the pairing's own subgroup, which logs none, as before there were rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WriteDecision {
+    pub verdict: Verdict,
+    pub by: Option<DecidingRule>,
+}
+
+impl From<Decision> for WriteDecision {
+    fn from(decision: Decision) -> Self {
+        Self {
+            verdict: decision.verdict,
+            by: Some(decision.by),
+        }
+    }
+}
+
+/// Decides a write of `written` by the pairing whose scope is `scope`, `own` saying whether it
+/// is directly in the pairing's own subgroup, as the Vault is at `now`. The caller has checked
+/// that the pairing may write there at all ([`PairingScope::may_write`]).
+pub(crate) fn decide_write(
+    scope: &PairingScope<'_>,
+    written: Written,
+    own: bool,
+    now: Timestamp,
+) -> WriteDecision {
+    let always_asked = match written {
+        Written::Entry(entry) => always_ask(scope, entry),
+        Written::NewIn(_) => None,
+    };
+    always_asked
+        .map(WriteDecision::from)
+        .or_else(|| own_subgroup(own))
+        .or_else(|| standing::decide_write(scope, written, now).map(WriteDecision::from))
+        .unwrap_or_else(|| write_policy(scope))
+}
+
+/// A write directly in the pairing's own subgroup: its create right is the user's say-so.
+fn own_subgroup(own: bool) -> Option<WriteDecision> {
+    own.then_some(WriteDecision {
+        verdict: Verdict::Allow,
+        by: None,
+    })
+}
+
+/// The Default agent policy for a write: it denies, or asks, never offering to remember.
+fn write_policy(scope: &PairingScope<'_>) -> WriteDecision {
+    match scope.settings().default_agent_policy() {
+        DefaultAgentPolicy::Deny => WriteDecision {
+            verdict: Verdict::Deny,
+            by: Some(DecidingRule::DefaultAgentPolicy),
+        },
+        DefaultAgentPolicy::Ask => WriteDecision {
+            verdict: Verdict::Ask {
+                can_remember: false,
+            },
+            by: Some(DecidingRule::Prompt),
         },
     }
 }

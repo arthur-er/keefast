@@ -162,6 +162,7 @@ fn create_entry_makes_an_entry_in_the_pairings_own_subgroup_with_what_the_agent_
             &fixture.claude,
             CreateEntry {
                 title: "Fly.io".to_owned(),
+                group: None,
                 username: "deploy-bot".to_owned(),
                 url: "https://fly.io".to_owned(),
                 tags: vec!["deploy".to_owned()],

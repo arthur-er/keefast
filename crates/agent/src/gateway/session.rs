@@ -57,12 +57,19 @@ pub enum GatewayError {
          pairing add --gateway <name> --write` or in the desktop app, to create and change logins"
     )]
     ReadOnly,
-    /// A change to an Entry the pairing sees outside its own subgroup.
+    /// A write to an Entry or a Group the pairing sees, but may not write: outside its own
+    /// subgroup without "may write in its scope", or one the user must be asked about.
     #[error(
-        "keefast doesn't let this pairing change that Entry: a Gateway changes only the logins \
-         in its own subgroup"
+        "keefast doesn't let this pairing write there: a Gateway creates and changes logins only \
+         in its own subgroup, unless its user lets it write anywhere in its scope"
     )]
     NotWritable,
+    /// A login to create in a Group the pairing doesn't reach, or that doesn't exist.
+    #[error(
+        "keefast has no such Group for this pairing: name one it reaches by its path from the \
+         root group, `/` for the root group itself, or by its UUID"
+    )]
+    NoSuchGroup,
 }
 
 impl From<ScopeError> for GatewayError {
@@ -84,6 +91,7 @@ impl GatewayError {
             Self::InvalidInput(_) => "invalid_input",
             Self::ReadOnly => "read_only",
             Self::NotWritable => "not_writable",
+            Self::NoSuchGroup => "not_found",
         }
     }
 }
@@ -101,6 +109,9 @@ pub struct Whoami {
     pub subgroups: Vec<String>,
     /// Whether it may create and change logins in its own subgroup.
     pub can_write: bool,
+    /// Whether it may also create logins in any Group of its scope, and change those it lists:
+    /// never without `can_write`.
+    pub can_write_in_scope: bool,
 }
 
 /// The items a Gateway lists, and a tag that changes whenever they do.
@@ -168,7 +179,7 @@ impl GatewaySession {
     }
 
     /// As [`Self::audit`], for a call `decided_by` a rule of the one decision.
-    fn audit_decided(
+    pub(super) fn audit_decided(
         &self,
         workspace: &Workspace,
         pairing: &AgentPairing,
@@ -209,6 +220,7 @@ impl GatewaySession {
                     .filter_map(|group| scope_group_path(open.vault(), group))
                     .collect(),
                 can_write: pairing.can_create(),
+                can_write_in_scope: scope.writes_in_scope(),
             })
         })
     }

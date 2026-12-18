@@ -741,6 +741,7 @@ pub(crate) mod tests {
             reveal: false,
             can_remember: true,
             always_ask: false,
+            write: None,
         }
     }
 
