@@ -897,3 +897,150 @@ async fn writes_answer_locked_while_the_host_is() {
         assert_eq!(body["code"], "locked");
     }
 }
+
+impl Served {
+    /// Turns "may write in its scope" on or off for the pairing named `name`.
+    async fn writes_in_scope(&self, name: &'static str, on: bool) {
+        let host = Arc::clone(&self.host);
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                let settings = workspace.agent_settings(vault).unwrap();
+                let id = settings
+                    .pairings()
+                    .iter()
+                    .find(|pairing| pairing.name() == name)
+                    .unwrap()
+                    .id()
+                    .clone();
+                workspace.set_may_write_in_scope(vault, &id, on).unwrap();
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_says_whether_the_pairing_writes_in_its_scope_only_with_the_right_to_write() {
+    let served = Served::unlocked().await;
+    let can_write_in_scope = |token: String| {
+        let served = &served;
+        async move {
+            let (_, body) = json_of(served.get("whoami", Some(&token), &[]).await).await;
+            body["canWriteInScope"].clone()
+        }
+    };
+    assert_eq!(can_write_in_scope(served.writer.clone()).await, false);
+
+    served.writes_in_scope("builder", true).await;
+    served.writes_in_scope("agentes", true).await;
+
+    assert_eq!(can_write_in_scope(served.writer.clone()).await, true);
+    // `agentes` doesn't write at all, so the switch does nothing for it.
+    assert_eq!(can_write_in_scope(served.gateway.clone()).await, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_goes_in_a_group_of_the_scope_only_with_the_switch_and_a_group_it_cant_reach_is_not_found()
+ {
+    let served = Served::unlocked().await;
+    let github = served.ref_of("GitHub").await;
+    let in_agentes = r#"{"title":"Fly.io","password":"fly-secret-value","group":"Agents/agentes"}"#;
+    let refused = |status: StatusCode, answer: &Value, code: &str| {
+        assert_eq!(answer["code"], code, "{status} {answer}");
+        assert!(!answer.to_string().contains("secret-value"), "{answer}");
+    };
+
+    // Without the switch: as before, only its own subgroup.
+    let (status, answer) = json_of(
+        served
+            .send(Method::POST, "logins", &served.writer, in_agentes)
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    refused(status, &answer, "not_writable");
+    let (status, answer) = json_of(
+        served
+            .send(
+                Method::PATCH,
+                &format!("logins/{github}"),
+                &served.writer,
+                r#"{"password":"new-secret-value"}"#,
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    refused(status, &answer, "not_writable");
+    assert!(served.history_of(&github).await.is_empty());
+
+    served.writes_in_scope("builder", true).await;
+
+    // A Group the pairing doesn't reach answers as one that doesn't exist, and writes nothing.
+    for group in [
+        "Agents/shared",
+        "Agents",
+        "Nope",
+        "Agents/agentes/../shared",
+        "/",
+    ] {
+        let body = format!(r#"{{"title":"Leak","password":"x-secret-value","group":"{group}"}}"#);
+        let (status, answer) = json_of(
+            served
+                .send(Method::POST, "logins", &served.writer, &body)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{group}: {answer}");
+        refused(status, &answer, "not_found");
+    }
+    let (status, created) = json_of(
+        served
+            .send(Method::POST, "logins", &served.writer, in_agentes)
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (_, listed) = json_of(served.get("items", Some(&served.gateway), &[]).await).await;
+    assert!(
+        listed["items"].as_array().unwrap().contains(&created),
+        "the new login is in agentes' subgroup: {listed}"
+    );
+    let (status, changed) = json_of(
+        served
+            .send(
+                Method::PATCH,
+                &format!("logins/{github}"),
+                &served.writer,
+                r#"{"password":"new-secret-value"}"#,
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(served.history_of(&github).await, ["github-secret-value"]);
+    let writes: Vec<_> = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            matches!(
+                record.action,
+                AuditAction::CreateLogin | AuditAction::UpdateLogin
+            ) && record.outcome == keefast_agent::AuditOutcome::Allowed
+        })
+        .collect();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(
+        writes
+            .iter()
+            .all(|record| record.decided_by == Some(keefast_agent::DecidingRule::StandingApproval)),
+        "{writes:?}"
+    );
+    assert!(
+        !serde_json::to_string(&served.audit())
+            .unwrap()
+            .contains("secret-value")
+    );
+}

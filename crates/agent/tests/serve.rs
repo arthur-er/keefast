@@ -1350,3 +1350,66 @@ async fn run_reaches_a_self_signed_host_once_told_to_trust_its_certificate() {
             .is_err()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group_and_never_remembers()
+ {
+    let served = Served::unlocked().await;
+    let laptop = served.pair_approver("laptop");
+    let (_, stream) = served.approver_stream(&laptop).await;
+    let mut stream = stream.unwrap();
+    let host = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        host.with_vault(|workspace, vault| {
+            let settings = workspace.agent_settings(vault).unwrap();
+            let claude = settings
+                .pairings()
+                .iter()
+                .find(|pairing| pairing.name() == "claude")
+                .unwrap()
+                .id()
+                .clone();
+            workspace
+                .set_may_write_in_scope(vault, &claude, true)
+                .unwrap();
+        })
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    let client = served.connect(&served.claude).await;
+
+    let create = tokio::spawn(async move {
+        let arguments = serde_json::json!({
+            "title": "Fly.io",
+            "group": "Agents/shared",
+            "password": "fly-secret-value",
+        });
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("create_entry")
+                    .with_arguments(arguments.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        (client, result)
+    });
+    let (name, prompt) = stream.next().await;
+    let answered = served
+        .answer(&laptop, prompt["id"].as_str().unwrap(), true, false)
+        .await;
+    let (_client, result) = create.await.unwrap();
+
+    assert_eq!(name, "prompt");
+    assert_eq!(prompt["prompt"]["pairing"], "claude");
+    assert_eq!(prompt["prompt"]["entry_title"], "Fly.io");
+    assert_eq!(prompt["prompt"]["can_remember"], false);
+    assert_eq!(prompt["prompt"]["write"]["action"], "create");
+    assert_eq!(prompt["prompt"]["write"]["new_in"], "Agents/shared");
+    assert!(!prompt.to_string().contains("fly-secret-value"), "{prompt}");
+    assert_eq!(answered, 204);
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(said.contains("Agents/shared/Fly.io"), "{said}");
+    assert!(served.entry("Fly.io").await.is_some());
+}
