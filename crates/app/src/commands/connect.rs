@@ -1179,6 +1179,31 @@ mod tests {
     }
 
     #[test]
+    fn an_always_ask_entry_still_asks_a_tool_connected_unattended_on_the_whole_vault() {
+        let app = app();
+        let root = app.group("");
+        let dev = app.group("Dev");
+        let vault = app.vault_id();
+        let github = app.core.read(|workspace| {
+            let open = workspace.vault(vault).unwrap().vault();
+            open.group(dev).unwrap().entries()[0].id()
+        });
+        app.core
+            .update(|workspace| workspace.set_always_ask(vault, github, true))
+            .unwrap();
+
+        app.connect(AiTool::ClaudeCode, vec![root], true).unwrap();
+
+        assert_eq!(app.approvals("Claude Code"), [String::new()]);
+        let token = app.claude_code_token();
+        let using = using(&app, &token);
+        assert_eq!(
+            prompted(&app, using, true).unwrap(),
+            "ghp_s3cr3t-value-0123456789"
+        );
+    }
+
+    #[test]
     fn unattended_on_groups_one_inside_another_approves_the_outer_one_only() {
         let app = app();
         let dev = app.group("Dev");
