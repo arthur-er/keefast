@@ -1808,6 +1808,45 @@ fn giving_the_create_right_back_never_brings_back_a_switch_a_merge_turned_on() {
 }
 
 #[test]
+fn giving_the_create_right_back_writes_the_switch_off_even_where_it_was_off_already() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let scope = pairing.scope().to_vec();
+    // The switch was turned on, then off, and every copy has seen it.
+    {
+        let (mut workspace, vault) = file.open(&clock);
+        workspace.set_may_write_in_scope(vault, &id, true).unwrap();
+        clock.advance(Duration::from_secs(1));
+        workspace.set_may_write_in_scope(vault, &id, false).unwrap();
+        workspace.save_vault(vault).unwrap();
+    }
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    laptop
+        .set_agent_pairing_access(laptop_vault, &id, scope.clone(), false)
+        .unwrap();
+    // The desktop, not having seen that, turns the switch on.
+    clock.advance(Duration::from_secs(60));
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    // The laptop gives the right back, its switch item still reading off from before.
+    clock.advance(Duration::from_secs(60));
+    laptop
+        .set_agent_pairing_access(laptop_vault, &id, scope, true)
+        .unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.pairing(&id).unwrap().can_create());
+    assert!(!writes_in_scope(&reopened, vault, &id));
+    assert!(!writes_in_scope(&laptop, laptop_vault, &id));
+}
+
+#[test]
 fn may_write_in_its_scope_needs_the_create_right_and_goes_off_with_it() {
     let clock = FakeClock::at_unix_seconds(1_900_000_000);
     let (file, pairing, _) = vault_with_paired_entry(&clock);

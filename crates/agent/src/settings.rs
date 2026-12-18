@@ -1129,15 +1129,16 @@ impl AgentSettingsExt for Workspace {
         // Without the create right, "may write in its scope" does nothing: it is turned off with
         // it. Giving the right writes it off again then, later than any copy of the Vault could
         // have turned it on meanwhile, so the user turns it on knowingly, never a Merge.
+        // Giving it is stamped now even over an item that reads off already, whose older time
+        // would lose a Merge to a copy that turned the switch on since.
+        let switch = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
         let given = can_create && !pairing.stored.create;
         if (!can_create && pairing.writes_in_scope) || given {
-            items.push(item(
-                format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0),
-                false.to_string(),
-            ));
+            items.push(item(switch.clone(), false.to_string()));
         }
         if !items.is_empty() {
-            self.set_vault_custom_data(vault, &items)?;
+            let stamped: &[&str] = if given { &[&switch] } else { &[] };
+            self.set_vault_custom_data_stamping(vault, &items, stamped)?;
         }
         Ok(())
     }
