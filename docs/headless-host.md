@@ -26,6 +26,15 @@ keefast-agent lock                        # saves unsaved changes, then locks
 it isn't a terminal), and reads the Key file as you, so the host's user needn't be able to read
 it. It says whether the Master key is wrong or the Vault file is damaged.
 
+`lock` saves the Vault's unsaved changes before it locks, and never throws them away. If they
+can't be saved (the Vault file's directory is read-only, say), `lock` fails and the host is left
+**locking**: Agents are shut out at once, and it locks as soon as a save goes through. While it is
+locking, `unlock` with the Master key calls the lock off instead: the Vault is unlocked again, its
+unsaved changes still in memory and still to be saved, and the service log says the lock was
+called off. The Master key is checked against the Vault file just as for a locked host, so a wrong
+one calls nothing off. If the save goes through while `unlock` checks the key, the host locks, and
+`unlock` then unlocks it as usual.
+
 These commands reach the host over its **admin socket**, a unix socket that only the host's
 user can open (mode 0600). With `--admin-group <group>`, members of that group can open it too
 (mode 0660), so an operator can unlock a host that runs as a user of its own. The socket is
@@ -410,7 +419,8 @@ keep working unattended. Always allow never allows anything by itself.
 
 If the Vault file can't be saved, the host still decides each use by the migrated settings, but it
 can't lock until the Vault file is writable again: `keefast-agent lock` fails, and `status` says
-the host is locking.
+the host is locking, until `keefast-agent unlock` calls the lock off (see
+[Serving and unlocking](#serving-and-unlocking)).
 
 ## Using a secret in an HTTP request
 
