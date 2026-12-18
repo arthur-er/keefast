@@ -50,6 +50,8 @@
   .dg-command .prompt { color: var(--fg-2); user-select: none; }
   .dg-code input { font-family: var(--font-mono); font-size: var(--text-xl); letter-spacing: 0.14em; font-weight: 600; text-transform: uppercase; }
   .dg-code { height: auto; padding-block: 6px; }
+  /* A pairing request's code, to compare with what `keefast-agent connect` showed: read first. */
+  .dg-shown-code { font-family: var(--font-mono); font-size: var(--text-2xl, 1.6rem); letter-spacing: 0.16em; font-weight: 600; text-align: center; padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-inset); border: 1px solid var(--border-strong); color: var(--fg-0); }
   .dg-command code { font: inherit; overflow-wrap: anywhere; white-space: pre-wrap; }
   /* A reveal hands the value to the Agent's model: said in the warning colour, not as a footnote. */
   .dg-reveal { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); background: var(--warn-bg); color: var(--fg-1); font-size: var(--text-sm); line-height: 1.45; }

@@ -336,6 +336,24 @@ pub(super) fn write(
     Ok(backup)
 }
 
+/// Whether `file` could be written: a file made and removed again in its directory, or in the
+/// nearest one that exists when its directory is still to be made.
+pub(super) fn writable(file: &ConfigFile) -> Result<(), ConnectError> {
+    let dir = file.real.parent().expect("a config file is in a directory");
+    let Some(existing) = dir.ancestors().find(|dir| dir.is_dir()) else {
+        return Ok(());
+    };
+    let probe = existing.join(format!(".keefast-{}.tmp", random_suffix()));
+    match private_file(&probe) {
+        Ok(out) => {
+            drop(out);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(error) => Err(io_error(&readable(existing), error)),
+    }
+}
+
 fn io_error(path: &Path, source: io::Error) -> ConnectError {
     ConnectError::Io {
         path: path.to_owned(),

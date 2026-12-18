@@ -23,8 +23,10 @@
 //!
 //! The endpoint listens where [`Listen`] says: loopback in the clear, anywhere else only with
 //! TLS, from the operator's PEM files. It doesn't check the `Host` header against a list, as
-//! rmcp does by default against DNS rebinding: the bearer token, which a web page doesn't have,
-//! already guards it, and a proxy such as `tailscale serve` forwards its own host name.
+//! rmcp does by default against DNS rebinding, as a proxy such as `tailscale serve` forwards its
+//! own host name. The bearer token, which a web page doesn't have, guards the routes above. The
+//! pairing request routes take no token, so they refuse any request carrying `Origin`, which a
+//! browser sends with every POST ([`crate::pairing_request_endpoint`]).
 
 use std::io;
 use std::net::SocketAddr;
@@ -212,10 +214,16 @@ fn router(host: Arc<HeadlessHost>, stop: CancellationToken, tls: bool) -> Router
             post(answer_prompt),
         )
         .with_state(Arc::clone(&host));
-    agents
+    let routes = agents
         .merge(approvers)
-        .merge(crate::gateway_endpoint::router(Arc::clone(&host)))
-        .merge(crate::oauth_endpoint::router(host, tls))
+        .merge(crate::gateway_endpoint::router(Arc::clone(&host)));
+    // A host that takes no pairing requests answers them as if it had never heard of them.
+    let routes = if host.takes_pairing_requests() {
+        routes.merge(crate::pairing_request_endpoint::router(Arc::clone(&host)))
+    } else {
+        routes
+    };
+    routes.merge(crate::oauth_endpoint::router(host, tls))
 }
 
 /// Serves the MCP tools over this process's standard input and output, as `keefast-agent mcp`
@@ -265,6 +273,7 @@ async fn approver_events(State(host): State<Arc<HeadlessHost>>, headers: HeaderM
         let name = match &event {
             ApproverEvent::Prompt { .. } => "prompt",
             ApproverEvent::Consent { .. } => "consent",
+            ApproverEvent::PairingRequest { .. } => "pairing_request",
             ApproverEvent::Dismissed { .. } => "dismissed",
         };
         let json = serde_json::to_string(&event).expect("an event is plain JSON");

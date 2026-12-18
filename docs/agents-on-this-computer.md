@@ -90,6 +90,29 @@ which runs `keefast-agent` from the tool's own `PATH`.
 are read from keefast's own environment. keefast started from your desktop may not have ones you
 set in a shell profile: start it from that shell, or set them for your session.
 
+**On an Agent host instead.** When this desktop is an [Approver](headless-host.md#approvers)
+for a Headless host, the dialog asks first where to connect the tool: **This computer**, or the
+host. With a host, keefast asks it for a pairing as
+[`keefast-agent connect`](headless-host.md#connecting-a-tool-from-another-machine) does, and shows
+a code. The request comes to keefast's own Approver dialog, marked as started from this keefast,
+where there is no code to type: keefast sends it with the approval, and the host checks it. There
+you choose the Pairing scope, Unattended and, with it, "also shells and interpreters". To approve it
+on another Approver of the host instead, type the code the Connect dialog shows. Once approved, keefast writes the tool's config to reach the host, with
+`KEEFAST_AGENT_URL` and, for a host with its own certificate, `KEEFAST_AGENT_CA`, then tells the
+host, which makes the pairing only then. Denied or not approved within a minute, nothing is
+written; Cancel while it waits denies the request, and whatever is approved after is neither
+written nor paired. What the tool's config holds already is said before connecting, as for a
+Vault here: an Agent pairing of an unlocked Vault on this computer is revoked once the host has
+made the new one, a Gateway pairing is left, and a pairing of the host itself stays, named once
+connected, for you to revoke there. The token the config held before never goes to the host:
+only its SHA-256 does, for the host to recognise its own. If the host refuses to make the
+pairing, keefast puts back what the config held before; if the host's answer is lost, keefast
+leaves the config as written and says how to check on the host whether the pairing exists.
+Claude Desktop can't reach a host elsewhere, so it is offered only this computer.
+
+On a machine without the desktop app, run `keefast-agent connect` there: see
+[Connecting a tool from another machine](headless-host.md#connecting-a-tool-from-another-machine).
+
 ## By hand
 
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:

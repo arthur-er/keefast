@@ -914,6 +914,9 @@ impl AgentSession {
                 reason: Some(reason.to_owned()),
                 decided_by: Some(asking.by),
                 claimed_for: None,
+                tool: None,
+                source: None,
+                approver: None,
             }));
             if refusal.is_some() {
                 refused = refusal;

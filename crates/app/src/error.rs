@@ -32,6 +32,9 @@ pub enum ErrorKind {
     WrongKey,
     /// What the user typed can't be used; `message` says why.
     Invalid,
+    /// The code the user typed isn't the one asked for, such as a pairing request's: what was
+    /// asked waits on, to type it again.
+    WrongCode,
     /// A Vault from that Vault file is open already.
     AlreadyOpen,
     /// The field to copy is empty, so nothing was copied.

@@ -8,19 +8,39 @@
 // by hand. Before the user confirms, the dialog says what happens to a keefast server the
 // config holds already, and whose pairing is revoked. Disconnect revokes the pairing and takes
 // keefast out of the config.
+//
+// A tool that can reach a Headless host may be connected instead to an Agent host this desktop
+// is an Approver for (ticket #225): the dialog asks the host for a pairing, as
+// `keefast-agent connect` does, and writes the config once an Approver of the host approves:
+// this desktop, which sends the request's code itself, or another, where the user types the code
+// the dialog shows. The host's Approver answers the three questions, so
+// the dialog doesn't ask them.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Plug, PlugZap, TriangleAlert } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import { keys, useAgentSettings, useWorkspace } from "@/api/queries";
-import type { AgentPolicy, AgentSettingsView, AiTool, AiToolConnection, AiToolView, ConnectedAiTool, GroupId, VaultId } from "@/bindings";
-import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Select, toast } from "@/kit";
+import { keys, useAgentHosts, useAgentSettings, useWorkspace } from "@/api/queries";
+import type {
+  AgentPolicy,
+  AgentSettingsView,
+  AiTool,
+  AiToolConnection,
+  AiToolView,
+  ConnectedAiTool,
+  ConnectedRemoteAiTool,
+  GroupId,
+  RequestedAiToolPairing,
+  VaultId,
+} from "@/bindings";
+import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, Select, toast } from "@/kit";
+import { useSecondsLeft } from "@/lib/now";
+import { countdown } from "@/screens/dialogs/logic";
 
 import { ConfirmPop } from "./ConfirmPop";
 import { hiddenGroups } from "./hidden";
-import { ScopePicker } from "./PairingScope";
+import { type ScopeSettings, ScopePicker } from "./PairingScope";
 import { SHELLS_LABEL } from "./StandingApprovals";
 import { Hl, SettingRow } from "./SettingsLayout";
 
@@ -43,7 +63,7 @@ export function unattendedOffText(policy: AgentPolicy): string {
  * interpreter is left to the Default agent policy, as the shells box is unticked. */
 function unattendedOnText(policy: AgentPolicy): string {
   const shells = policy === "alwaysDeny" ? "Shells and interpreters are still refused, as this Vault's Default agent policy is Always deny" : "Shells and interpreters still ask";
-  return `, with no end date: it uses secrets there without asking you, except an Entry marked Always ask, and never reveals one. ${shells}: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+  return ` ${shells}: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
 }
 
 /** Each AI tool Connect writes the config of, and whether it is connected to `vault`. Read
@@ -118,6 +138,21 @@ export function replacingText(connection: AiToolConnection, vault: VaultId, vaul
   return `It is connected to ${held.vaultName} as “${held.pairingName}”: keefast revokes that pairing once the new one is written.`;
 }
 
+/** What connecting to the Agent host `hostName` does to the `keefast` server a tool's config
+ * holds, seen from Vault `vault`, `vaultName`; null when it holds none. Said before the user
+ * confirms, as for a Vault here. */
+export function remoteReplacingText(connection: AiToolConnection, vault: VaultId, vaultName: string, hostName: string): string | null {
+  if (connection.kind === "none" || connection.kind === "unreadable") return null;
+  if (connection.kind === "elsewhere" && !connection.hasToken)
+    return "Its config has a keefast server with no token, as one written by hand: keefast replaces it.";
+  const held = connection.kind === "here" ? { vault, vaultName, pairingName: connection.pairingName, gateway: false } : connection.heldBy;
+  if (held === null)
+    return `Its config has a keefast server whose token is no unlocked Vault's here: keefast replaces it. If it is a pairing of ${hostName}, that pairing stays, its token only in the config's backup: keefast names it once connected, to revoke on the host.`;
+  if (held.gateway)
+    return `Its config holds the token of the Gateway pairing “${held.pairingName}” of ${held.vaultName}: keefast replaces it in the config, and leaves the Gateway paired.`;
+  return `It is connected to ${held.vaultName} as “${held.pairingName}”: keefast revokes that pairing once ${hostName} makes the new one.`;
+}
+
 function AiToolRow({ vault, tool, onConnect }: { vault: VaultId; tool: AiToolView; onConnect: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const connection = tool.connection;
@@ -160,7 +195,7 @@ function AiToolRow({ vault, tool, onConnect }: { vault: VaultId; tool: AiToolVie
 }
 
 /** The Groups of `scope` by path, or null for the Whole Vault. */
-function scopePaths(settings: AgentSettingsView, scope: GroupId[]): string[] | null {
+function scopePaths(settings: ScopeSettings, scope: GroupId[]): string[] | null {
   const groups = scope.map((id) => settings.groups.find((group) => group.id === id)).filter((group) => group !== undefined);
   return groups.some((group) => group.depth === 0) ? null : groups.map((group) => group.path);
 }
@@ -170,7 +205,7 @@ function scopePaths(settings: AgentSettingsView, scope: GroupId[]): string[] | n
  * Hidden from Agents, and none inside another that gets one, since only the nearest approval
  * counts. Its own subgroup, new, is in the Agent group, so it is inside a chosen Agent group or
  * one above it, and hidden with it. */
-export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): string {
+export function unattendedText(settings: ScopeSettings, scope: GroupId[]): string {
   const hidden = hiddenGroups(settings);
   const paths = scopePaths(
     settings,
@@ -188,10 +223,19 @@ export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): s
 
 const NO_APPROVAL = "No Standing approval, as its own subgroup is Hidden from Agents";
 
+/** What Unattended on covers, as Connect and an Agent host's pairing request say it: where its
+ * Standing approvals go, with no end date, and what they let through, then `shells`, what
+ * becomes of shells and interpreters, unless no approval goes anywhere. */
+export function unattendedCoversText(settings: ScopeSettings, scope: GroupId[], shells: string): string {
+  const groups = unattendedText(settings, scope);
+  return groups === NO_APPROVAL
+    ? `${groups}, and nothing else is chosen.`
+    : `${groups}, with no end date: it uses secrets there without asking you, except an Entry marked Always ask, and never reveals one.${shells}`;
+}
+
 /** What the dialog says of Unattended on: where its Standing approvals go, and what they do. */
 function unattendedOnHint(settings: AgentSettingsView, scope: GroupId[]): string {
-  const groups = unattendedText(settings, scope);
-  return groups === NO_APPROVAL ? `${groups}, and nothing else is chosen.` : `${groups}${unattendedOnText(settings.defaultAgentPolicy)}`;
+  return unattendedCoversText(settings, scope, unattendedOnText(settings.defaultAgentPolicy));
 }
 
 /** What a tool just connected with `scope` reaches. Its own subgroup may be new, so it isn't
@@ -220,6 +264,13 @@ export function ConnectDialog({
   onClose: () => void;
 }) {
   const vaults = (useWorkspace().data?.vaults ?? []).filter((candidate) => candidate.state === "unlocked");
+  const knownHosts = useAgentHosts().data;
+  // Claude Desktop starts its servers with no shell variables, so it can't reach a host elsewhere.
+  const hosts = tool === "other" || tool === "claudeDesktop" ? [] : (knownHosts ?? []);
+  const [host, setHost] = useState<string | null>(null);
+  const [requested, setRequested] = useState<(RequestedAiToolPairing & { deadline: number }) | null>(null);
+  const left = useSecondsLeft(requested?.deadline ?? null);
+  const [remote, setRemote] = useState<ConnectedRemoteAiTool | null>(null);
   const [chosen, setChosen] = useState<VaultId>(vault);
   const settings = useAgentSettings(chosen).data;
   const [name, setName] = useState("");
@@ -230,21 +281,66 @@ export function ConnectDialog({
   const [connected, setConnected] = useState<ConnectedAiTool | null>(null);
   const other = tool === "other";
   const vaultName = vaults.find((candidate) => candidate.id === chosen)?.name ?? "the Vault";
-  const replacing = replacingText(connection, vault, vaults.find((candidate) => candidate.id === vault)?.name ?? "this Vault", chosen);
+  const hereName = vaults.find((candidate) => candidate.id === vault)?.name ?? "this Vault";
+  const hostName = hosts.find((known) => known.id === host)?.name ?? "the host";
+  const replacing = host === null ? replacingText(connection, vault, hereName, chosen) : remoteReplacingText(connection, vault, hereName, hostName);
   const wholeVault = settings !== undefined && scopePaths(settings, scope) === null;
-  const ready = settings !== undefined && settings.agentGroup !== null && (!other || name.trim() !== "");
+  const ready = host !== null || (settings !== undefined && settings.agentGroup !== null && (!other || name.trim() !== ""));
 
   const connect = async () => {
     setBusy(true);
     setError(null);
     try {
-      setConnected(await api.connectAiTool(chosen, tool, other ? name : null, scope, unattended));
+      if (host !== null) {
+        const asked = await api.requestAiToolPairing(host, tool, "");
+        setRequested({ ...asked, deadline: Date.now() + asked.secondsLeft * 1000 });
+        try {
+          setRemote(await api.finishAiToolPairing(asked.request));
+        } finally {
+          setRequested(null);
+        }
+      } else {
+        setConnected(await api.connectAiTool(chosen, tool, other ? name : null, scope, unattended));
+      }
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
   };
+  const close = () => {
+    if (requested !== null) void api.cancelAiToolPairing(requested.request).catch(() => {});
+    onClose();
+  };
+
+  if (remote !== null) {
+    return <ConnectedDialog toolName={toolName} vaultName={remote.hostName} settings={undefined} connected={remoteConnected(remote)} onClose={onClose} />;
+  }
+
+  if (requested !== null) {
+    return (
+      <Dialog
+        open
+        onOpenChange={(next) => next || close()}
+        title={`Connect ${toolName} to ${requested.hostName}`}
+        description={`Approve it here, with nothing to type, or type this code into another Approver of ${requested.hostName}. keefast writes the config once it is approved.`}
+        footer={
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+        }
+      >
+        <div className="flex flex-col items-center gap-2 py-2">
+          <div className="mono text-2xl tracking-widest" aria-label="Code">
+            {requested.code}
+          </div>
+          <div className="hint">
+            {left === null ? "The request has expired unless an Approver just approved it." : `Waiting for an Approver: the request expires in ${countdown(left)}.`}
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
 
   if (connected !== null) {
     return <ConnectedDialog toolName={other ? name.trim() : toolName} vaultName={vaultName} settings={settings} connected={connected} onClose={onClose} />;
@@ -258,7 +354,9 @@ export function ConnectDialog({
       description={
         other
           ? "keefast pairs it with the Vault and gives you the config to add to it, with its token, once."
-          : `keefast pairs ${toolName} with the Vault and writes keefast into its MCP config, so its agent reaches the In-app host while keefast runs.`
+          : host !== null
+            ? `keefast asks the Agent host for a pairing for ${toolName} and writes keefast into its MCP config once an Approver of the host approves.`
+            : `keefast pairs ${toolName} with the Vault and writes keefast into its MCP config, so its agent reaches the In-app host while keefast runs.`
       }
       footer={
         <>
@@ -278,6 +376,24 @@ export function ConnectDialog({
           if (!busy && ready) void connect();
         }}
       >
+        {hosts.length > 0 && (
+          <Field label="Connect to">
+            <Segmented
+              label="Connect to"
+              value={host ?? "here"}
+              onValueChange={(next) => {
+                setHost(next === "here" ? null : next);
+                setError(null);
+              }}
+              options={[{ value: "here", label: "This computer" }, ...hosts.map((known) => ({ value: known.id, label: known.name }))]}
+            />
+          </Field>
+        )}
+        {host !== null && (
+          <div className="hint">The host's Approver chooses its Pairing scope and Unattended when approving. A pairing it makes can't create Entries.</div>
+        )}
+        {host === null && (
+        <>
         <Field label="Vault" error={settings && settings.agentGroup === null ? `Choose the Agent group of ${vaultName} first, in its settings.` : null}>
           <Select
             label="Vault"
@@ -314,6 +430,8 @@ export function ConnectDialog({
             </div>
           </>
         )}
+        </>
+        )}
         {replacing !== null && (
           <div className="set-note warn rounded-md" role="note">
             <TriangleAlert />
@@ -328,6 +446,20 @@ export function ConnectDialog({
       </form>
     </Dialog>
   );
+}
+
+/** A tool connected to an Agent host, as the result dialog shows one connected here. */
+function remoteConnected(remote: ConnectedRemoteAiTool): ConnectedAiTool {
+  return {
+    // Only its name is shown: the host keeps the rest.
+    pairing: { id: "", name: remote.pairingName, group: "", scope: [], canCreate: false },
+    configPath: remote.configPath,
+    snippet: null,
+    linkTarget: remote.linkTarget,
+    backups: remote.backups,
+    shellFile: remote.shellFile,
+    notes: remote.notes,
+  };
 }
 
 /** What Connect did: the config written, or the snippet with the token, shown only now. */

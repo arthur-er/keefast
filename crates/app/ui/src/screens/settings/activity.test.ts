@@ -20,6 +20,9 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     reason: null,
     decidedBy: null,
     claimedFor: null,
+    tool: null,
+    source: null,
+    approver: null,
     ...overrides,
   };
 }
@@ -49,6 +52,33 @@ describe("the Activity view", () => {
     expect(describeActivity(record({ ...gateway, action: "create_login" }))).toBe("Create the login “GitHub”");
     expect(describeActivity(record({ ...gateway, action: "update_login" }))).toBe("Change the login “GitHub”");
     expect(describeActivity(record({ ...gateway, action: "resolve", entryTitle: null, outcome: "denied", reason: "not found" }))).toBe("Resolve the value of an Entry");
+  });
+
+  it("says what became of a tool's pairing request, the tool and its address as the request claimed", () => {
+    const request = { pairing: "Cursor", entryUuid: null, entryTitle: null, program: null, tool: "cursor", source: "192.0.2.7" } as const;
+    expect(describeActivity(record({ ...request, action: "pairing_request", approver: "laptop" }))).toBe(
+      "Ask to pair cursor (claimed, unverified) from 192.0.2.7, answered on the Approver laptop",
+    );
+    expect(describeActivity(record({ ...request, action: "pair", approver: "laptop" }))).toBe(
+      "Pair cursor (claimed, unverified) from 192.0.2.7, once it took its token, as the Approver laptop chose",
+    );
+    expect(describeActivity(record({ ...request, action: "pair", source: null, approver: null }))).toBe("Pair cursor (claimed, unverified), once it took its token");
+  });
+
+  it("counts the pairing requests nobody approved in one record, its reason giving how many", () => {
+    const counted = record({
+      action: "pairing_request",
+      pairing: "",
+      entryUuid: null,
+      entryTitle: null,
+      program: null,
+      tool: null,
+      source: null,
+      approver: null,
+      outcome: "denied",
+      reason: "40 pairing requests refused or left unanswered",
+    });
+    expect(describeActivity(counted)).toBe("Pairing requests nobody approved");
   });
 
   it("marks whom a Gateway said it was for as its unverified claim", () => {

@@ -14,7 +14,11 @@
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-many"
-//     | "agentConsent" | "agentConsent-again")   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
+//     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
+//     | "agentPairingRequest"   (Cursor on another machine asking the build server for a pairing;
+//       the code keefast-agent connect printed there is W4TN-8HRC)
+//     | "agentPairingRequest-stranger")   (a stranger's request, claiming Claude Code from
+//       203.0.113.9, waiting ahead of that one: typing W4TN-8HRC into it is a wrong code)
 //   __keefastMock.reset()
 //   __keefastMock.dropFiles(["qr.png"], x, y)   (files dropped from the desktop at a point of the
 //     window; dragging real files onto the page does the same. "blank.png" has no QR code in it)
@@ -31,6 +35,7 @@ import type {
   AgentHostView,
   ApiError,
   AppSettings,
+  ConnectedRemoteAiTool,
   CopyTarget,
   CustomFieldView,
   EncryptionSettings,
@@ -49,6 +54,7 @@ import type {
   IconView,
   LaunchInfo,
   PendingAgentConsent,
+  PendingAgentPairingRequest,
   PendingAgentPrompt,
   Location,
   LocationView,
@@ -82,6 +88,7 @@ import {
   type MockVault,
 } from "./data";
 import { onSmartList } from "@/shell/smartLists";
+import { normaliseCode } from "@/screens/dialogs/logic";
 
 import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene } from "./plugin-store";
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
@@ -339,6 +346,12 @@ interface MockState {
   agentHosts: AgentHostView[];
   agentPrompts: (Omit<PendingAgentPrompt, "more">)[];
   agentConsents: (Omit<PendingAgentConsent, "more">)[];
+  /** As the host holds them: with the code only their requester was told, and the wrong codes
+   * typed so far, neither of which an Approver is sent. */
+  agentPairingRequests: (Omit<PendingAgentPairingRequest, "more"> & { code: string; wrongCodes: number })[];
+  /** The pairing requests this desktop made to connect a tool to a host, until answered: how to
+   * settle each one's wait. */
+  requested: Map<string, { tool: AiTool; hostName: string; settle: (approved: string | null) => void }>;
   updates: UpdateState;
   /** The version the mock's update endpoint offers, if any. */
   release: string | null;
@@ -389,6 +402,8 @@ function initialState(): MockState {
     agentHosts: [],
     agentPrompts: [],
     agentConsents: [],
+    agentPairingRequests: [],
+    requested: new Map(),
     startOnBoot: false,
     updates: { currentVersion: "0.1.0", installsUpdates: true, status: { kind: "unchecked" } },
     release: null,
@@ -459,6 +474,8 @@ export type MockScene =
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
+  | "agentPairingRequest"
+  | "agentPairingRequest-stranger"
   | "agentDecisions-old"
   | "updates-asked"
   | "update-available"
@@ -967,6 +984,7 @@ export function createMockBackend(): Backend & {
       },
       pendingAgentPrompt: state.agentPrompts[0] ? { ...state.agentPrompts[0], more: state.agentPrompts.length - 1 } : null,
       pendingAgentConsent: state.agentConsents[0] ? { ...state.agentConsents[0], more: state.agentConsents.length - 1 } : null,
+      pendingAgentPairingRequest: frontPairingRequest(),
       clipboardClearsIn: state.clipboardClearsAt === null ? null : Math.max(0, state.clipboardClearsAt - Date.now() / 1000),
       dropboxAvailable: true,
       configError: state.configError,
@@ -2083,9 +2101,7 @@ export function createMockBackend(): Backend & {
         groups: scopeGroups(v),
         pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
         gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
-        hiddenGroups: scopeGroups(v)
-          .map((g) => g.id)
-          .filter((g) => (v.hiddenFromAgents ?? []).includes(g)),
+        hiddenGroups: markedHidden(v),
       };
     }),
     setAgentGroup: command((id, groupId) => {
@@ -2472,6 +2488,82 @@ export function createMockBackend(): Backend & {
       if (state.agentPrompts.length === before) throw new MockError("conflict", "Another Approver answered first, or the request timed out.");
       return null;
     }),
+    answerAgentPairingRequest: command((host, id, approve, code, name) => {
+      const request = state.agentPairingRequests.find((r) => r.host === host && r.id === id);
+      if (!request) throw new MockError("conflict", "That request was answered already, or it expired: run keefast-agent connect again.");
+      // As the host does: approving takes the request's own code, which the app sends itself for
+      // a request it started; five wrong ones deny it.
+      const typed = request.startedHere ? request.code : code;
+      if (approve && normaliseCode(typed) !== normaliseCode(request.code)) {
+        request.wrongCodes += 1;
+        if (request.wrongCodes < 5) throw new MockError("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
+        state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
+        changed();
+        throw new MockError("conflict", "The code was typed wrong too many times, so keefast denied the request: run keefast-agent connect again.");
+      }
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
+      state.requested.get(id)?.settle(approve ? name.trim() || request.name : null);
+      changed();
+      return null;
+    }),
+    requestAiToolPairing: command((host, tool, name) => {
+      const known = state.agentHosts.find((h) => h.id === host);
+      if (!known) throw new MockError("notFound", "That Agent host is gone.");
+      if (tool === "other" || tool === "claudeDesktop")
+        throw new MockError("invalid", "That tool can't reach an Agent host on another machine: connect it to a Vault on this computer instead.");
+      if (known.state !== "connected") throw new MockError("unavailable", `No Approver is online to approve a pairing on ${known.name}: try again once one is.`);
+      const toolName = AI_TOOLS.find((t) => t.tool === tool)?.name ?? "the tool";
+      const id = `r${state.nextId++}`;
+      // The host's Vault: the mock's one with an Agent group.
+      const v = readable().find((x) => x.agentGroup) ?? readable()[0];
+      const request = {
+        id,
+        host,
+        hostName: known.name,
+        code: "KQ7M-X2PD",
+        tool,
+        toolName,
+        name: name.trim() || toolName,
+        source: "100.64.0.12",
+        groups: v ? scopeGroups(v) : [],
+        agentGroup: v?.agentGroup ?? null,
+        hiddenGroups: v ? markedHidden(v) : [],
+        expires: Date.now() / 1000 + 60,
+        startedHere: true,
+        wrongCodes: 0,
+      };
+      state.requested.set(id, { tool, hostName: known.name, settle: () => {} });
+      // This desktop is one of the host's Approvers: the request comes to it too.
+      state.agentPairingRequests.push(request);
+      changed();
+      return { request: id, hostName: known.name, code: request.code, secondsLeft: 60 };
+    }),
+    finishAiToolPairing: command((id) => {
+      const requested = state.requested.get(id);
+      if (!requested) throw new MockError("notFound", "That pairing request is over: connect again.");
+      return new Promise<ConnectedRemoteAiTool>((resolve, reject) => {
+        requested.settle = (approved) => {
+          state.requested.delete(id);
+          if (approved === null) reject(new MockError("cancelled", "The pairing request was denied on the Approver, or its code was typed wrong too many times. Nothing was written."));
+          else
+            resolve({
+              pairingName: approved,
+              hostName: requested.hostName,
+              configPath: AI_TOOLS.find((t) => t.tool === requested.tool)?.configPath ?? "",
+              linkTarget: null,
+              backups: [],
+              shellFile: SHELL_FILES[requested.tool] ?? null,
+              notes: [],
+            });
+        };
+      });
+    }),
+    cancelAiToolPairing: command((id) => {
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r.id !== id);
+      state.requested.get(id)?.settle(null);
+      changed();
+      return null;
+    }),
     answerAgentConsent: command((host, id, approve, code, name) => {
       const consent = state.agentConsents.find((c) => c.host === host && c.id === id);
       if (!consent) throw new MockError("conflict", "That request was answered already, or it expired: connect again from the MCP client.");
@@ -2658,6 +2750,13 @@ export function createMockBackend(): Backend & {
   }
 
   /** Whether the Entry `e` is Hidden from Agents: marked, or in a Group that is. */
+  /** The Groups of `v` marked Hidden from Agents, as Agent settings and a pairing request list them. */
+  function markedHidden(v: MockVault): string[] {
+    return scopeGroups(v)
+      .map((g) => g.id)
+      .filter((g) => (v.hiddenFromAgents ?? []).includes(g));
+  }
+
   function hiddenFromAgents(v: MockVault, e: { id: string; group: string }): boolean {
     return (v.hiddenFromAgents ?? []).includes(e.id) || inHiddenGroup(v, e.group);
   }
@@ -2687,7 +2786,22 @@ export function createMockBackend(): Backend & {
   function mockActivity(): AgentActivityRecord[] {
     const now = Math.floor(Date.now() / 1000);
     const at = (minutesAgo: number) => now - minutesAgo * 60;
-    const base = { pairing: "claude", kind: "agent", entryUuid: "e1", program: null, method: null, httpHost: null, field: null, reason: null, decidedBy: null, claimedFor: null } as const;
+    const base = {
+      pairing: "claude",
+      kind: "agent",
+      entryUuid: "e1",
+      program: null,
+      method: null,
+      httpHost: null,
+      field: null,
+      reason: null,
+      decidedBy: null,
+      claimedFor: null,
+      tool: null,
+      source: null,
+      approver: null,
+    } as const;
+    const request = { ...base, pairing: "Cursor", entryUuid: null, entryTitle: null, tool: "cursor", source: "100.64.0.12" } as const;
     const gateway = { ...base, pairing: "agentes-chat", kind: "gateway" } as const;
     return [
       { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", decidedBy: "gatewayGroups", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
@@ -2698,6 +2812,9 @@ export function createMockBackend(): Backend & {
       { ...gateway, time: at(6), action: "create_login", entryTitle: "Hacker News", outcome: "allowed", claimedFor: { agent: "researcher", person: "arthur", run: null } },
       { ...gateway, time: at(7), action: "resolve", entryUuid: null, entryTitle: null, outcome: "denied", reason: "not found" },
       { ...base, time: at(9), action: "create", entryTitle: "Fly.io deploy", outcome: "allowed" },
+      { ...base, pairing: "", entryUuid: null, entryTitle: null, time: at(8), action: "pairing_request", outcome: "denied", reason: "3 pairing requests refused or left unanswered" },
+      { ...request, time: at(10), action: "pair", outcome: "allowed", approver: "laptop" },
+      { ...request, time: at(11), action: "pairing_request", outcome: "allowed", reason: "approved by an Approver", approver: "laptop" },
       { ...base, time: at(14), action: "http_request", entryTitle: "deploy token", method: "GET", httpHost: "api.github.com", outcome: "allowed", reason: "allowed once at a prompt", decidedBy: "prompt" },
       { ...base, time: at(15), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", reason: "allowed and remembered at a prompt", decidedBy: "prompt" },
       { ...base, time: at(20), action: "use", entryTitle: "deploy token", program: "gh", outcome: "allowed", decidedBy: "agentAccessDecision" },
@@ -2769,6 +2886,43 @@ export function createMockBackend(): Backend & {
     }, 600_000);
   }
 
+  /** The pairing request to show: the oldest this desktop made, else the oldest. */
+  function frontPairingRequest(): PendingAgentPairingRequest | null {
+    const front = state.agentPairingRequests.find((r) => r.startedHere) ?? state.agentPairingRequests[0];
+    if (!front) return null;
+    const { code: _code, wrongCodes: _wrongCodes, ...shown } = front;
+    return { ...shown, more: state.agentPairingRequests.length - 1 };
+  }
+
+  /** Cursor on another machine asking the build server for an Agent pairing, forgotten after a
+   * minute, as the host's Approver timeout. */
+  function agentPairingRequest(claims = { code: "W4TN-8HRC", tool: "cursor", toolName: "Cursor", source: "100.64.0.12" }) {
+    mockAgentHosts();
+    // The host's Vault: the mock's one with an Agent group.
+    const v = readable().find((x) => x.agentGroup) ?? readable()[0];
+    const request = {
+      id: `r${state.nextId++}`,
+      host: "h-build",
+      hostName: "Build server",
+      code: claims.code,
+      tool: claims.tool,
+      toolName: claims.toolName,
+      name: claims.toolName,
+      source: claims.source,
+      groups: v ? scopeGroups(v) : [],
+      agentGroup: v?.agentGroup ?? null,
+      hiddenGroups: v ? markedHidden(v) : [],
+      expires: Date.now() / 1000 + 60,
+      startedHere: false,
+      wrongCodes: 0,
+    };
+    state.agentPairingRequests.push(request);
+    setTimeout(() => {
+      state.agentPairingRequests = state.agentPairingRequests.filter((r) => r.id !== request.id);
+      changed();
+    }, 60_000);
+  }
+
   function setUpdates(status: UpdateState["status"]) {
     state.updates = { ...state.updates, status };
     emit("updateState", structuredClone(state.updates));
@@ -2797,6 +2951,14 @@ export function createMockBackend(): Backend & {
         break;
       case "agentConsent-again":
         agentConsent("executor");
+        break;
+      case "agentPairingRequest":
+        agentPairingRequest();
+        break;
+      case "agentPairingRequest-stranger":
+        // The stranger's first: the dialog shows the oldest.
+        agentPairingRequest({ code: "Q3VB-7KMZ", tool: "claude-code", toolName: "Claude Code", source: "203.0.113.9" });
+        agentPairingRequest();
         break;
       case "agentDecisions-old": {
         // Decisions remembered for Cloudflare by a keefast that didn't yet know `cargo` and `just`
