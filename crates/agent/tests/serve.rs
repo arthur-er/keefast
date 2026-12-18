@@ -1395,6 +1395,9 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
     let laptop = served.pair_approver("laptop");
     let (_, stream) = served.approver_stream(&laptop).await;
     let mut stream = stream.unwrap();
+    // This version's desktop Approver, listening too.
+    let (_desktop, heard) = approver_client(&served, &laptop);
+    assert_eq!(next_heard(&heard).await, ApproverClientEvent::Connected);
     let host = Arc::clone(&served.host);
     tokio::task::spawn_blocking(move || {
         host.with_vault(|workspace, vault| {
@@ -1451,6 +1454,14 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
         serde_json::json!(["title", "username", "password", "Region"])
     );
     assert!(!prompt.to_string().contains("secret-value"), "{prompt}");
+    // This version's desktop Approver shows it, as a write.
+    let ApproverClientEvent::Prompt { prompt: shown, .. } = next_heard(&heard).await else {
+        panic!("expected the desktop to hear the write prompt");
+    };
+    assert_eq!(
+        shown.write.map(|write| write.new_in),
+        Some(Some("Agents/shared".into()))
+    );
     // A desktop keefast of v0.1.0, or of main before writes, reads an event it doesn't know as
     // not for it, and shows nothing: the write waits unanswered and writes nothing. Sent as a
     // `prompt`, it would read as a use of the Entry, which its user could allow.
