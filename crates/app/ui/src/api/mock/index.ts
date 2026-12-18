@@ -23,6 +23,10 @@
 // password is anything but "wrong".
 
 import type {
+  AiTool,
+  AiToolConnection,
+  AiToolView,
+  HeldBy,
   AgentActivityRecord,
   AgentHostView,
   ApiError,
@@ -101,6 +105,22 @@ class MockError extends Error {
 /** What a master key typed is made of: the Key file alone when the password is empty. */
 const keyParts = (key: { password: string; keyFile: string | null }): MasterKeyParts =>
   key.keyFile === null ? "password" : key.password ? "passwordAndKeyFile" : "keyFile";
+
+/** The tools Connect writes the config of, as a Linux desktop has them (Connect). */
+const AI_TOOLS: Omit<AiToolView, "connection">[] = [
+  { tool: "claudeCode", name: "Claude Code", configPath: "/home/you/.claude.json", shellNotGiven: null },
+  { tool: "codex", name: "Codex", configPath: "/home/you/.codex/config.toml", shellNotGiven: null },
+  { tool: "cursor", name: "Cursor", configPath: "/home/you/.cursor/mcp.json", shellNotGiven: "Cursor has no setting that gives its agent's terminal a variable: its agent inherits Cursor's own environment." },
+  { tool: "vsCode", name: "VS Code", configPath: "/home/you/.copilot/mcp-config.json", shellNotGiven: "VS Code's MCP config can't give its agent's terminal a variable, and its terminal settings would give the token to every terminal you open." },
+  { tool: "geminiCli", name: "Gemini CLI", configPath: "/home/you/.gemini/settings.json", shellNotGiven: "Gemini CLI removes variables named like *TOKEN* from the environment of the shell commands it runs, and reads only the first .env file it finds." },
+  { tool: "claudeDesktop", name: "Claude Desktop", configPath: "/home/you/.config/Claude/claude_desktop_config.json", shellNotGiven: "Claude Desktop doesn't run shell commands on this computer." },
+];
+
+/** Where a tool's shell gets its token from, for the tools whose shell gets it. */
+const SHELL_FILES: Partial<Record<AiTool, string>> = {
+  claudeCode: "/home/you/.claude/settings.json",
+  codex: "/home/you/.codex/config.toml",
+};
 
 const notFound = () => new MockError("notFound", "That Entry or Group no longer exists.");
 
@@ -322,6 +342,9 @@ interface MockState {
   updates: UpdateState;
   /** The version the mock's update endpoint offers, if any. */
   release: string | null;
+  /** The AI tools whose MCP config "holds" a keefast server (Connect): the Vault and pairing its
+   * token was made for. Nothing is written anywhere. */
+  aiTools: Map<AiTool, { vault: number; pairing: string }>;
   nextId: number;
 }
 
@@ -369,6 +392,7 @@ function initialState(): MockState {
     startOnBoot: false,
     updates: { currentVersion: "0.1.0", installsUpdates: true, status: { kind: "unchecked" } },
     release: null,
+    aiTools: new Map(),
     nextId: 100,
   };
 }
@@ -2134,6 +2158,94 @@ export function createMockBackend(): Backend & {
       edited(v);
       return null;
     }),
+    getAiTools: command((id) => {
+      const v = vault(id);
+      return AI_TOOLS.map((tool) => {
+        const held = heldBy(tool.tool);
+        const connection: AiToolConnection = !state.aiTools.has(tool.tool)
+          ? { kind: "none" }
+          : held && held.vault === v.id && !held.gateway
+            ? { kind: "here", pairing: held.pairing, pairingName: held.pairingName }
+            : { kind: "elsewhere", heldBy: held, hasToken: true };
+        return { ...tool, connection };
+      });
+    }),
+    connectAiTool: command((id, tool, name, scope, unattended) => {
+      const v = vault(id);
+      const known = AI_TOOLS.find((candidate) => candidate.tool === tool);
+      const notes: string[] = [];
+      const approve = (pairing: MockAgentPairing) => {
+        pairing.standingApprovals = unattended
+          ? unattendedGroups(v, [pairing.group, ...scope]).map((group) => ({ group, endsAt: null, shells: false }))
+          : [];
+      };
+      const shellNote = known?.shellNotGiven
+        ? `Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`
+        : null;
+      const written = (pairing: MockAgentPairing, configPath: string) => ({
+        pairing: pairingView(pairing),
+        configPath,
+        linkTarget: null,
+        backups: [`/home/you/.local/share/keefast/connect-backups/${tool.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}/${configPath.split("/").at(-1)}.20261216T120000Z`],
+        snippet: null,
+        shellFile: known?.shellNotGiven ? null : (SHELL_FILES[tool] ?? null),
+        notes: [...notes, ...(shellNote ? [shellNote] : [])],
+      });
+      const held = known ? heldBy(tool) : null;
+      if (known && held && held.vault === v.id && !held.gateway) {
+        const again = agentPairing(v, held.pairing);
+        again.scope = [...new Set(scope)];
+        approve(again);
+        edited(v);
+        notes.push(`It was connected to this Vault already: its pairing “${again.name}” now has what you chose.`);
+        return written(again, known.configPath);
+      }
+      const taken = new Set((v.agentPairings ?? []).map((p) => p.name));
+      let pairingName = known ? known.name : (name ?? "").trim();
+      for (let n = 2; known && taken.has(pairingName); n++) pairingName = `${known.name} ${n}`;
+      const created = createPairing(id, pairingName, scope, false, false);
+      const pairing = agentPairing(v, created.pairing.id);
+      if (unattended) approve(pairing);
+      if (!known) {
+        edited(v);
+        return {
+          pairing: pairingView(pairing),
+          configPath: null,
+          linkTarget: null,
+          backups: [],
+          snippet: JSON.stringify({ mcpServers: { keefast: { command: "/usr/bin/keefast-agent", args: ["mcp"], env: { KEEFAST_AGENT_TOKEN: created.token } } } }, null, 2),
+          shellFile: null,
+          notes: [`Give the tool's shell KEEFAST_AGENT_TOKEN=${created.token} too, so keefast-agent run and store reach keefast.`],
+        };
+      }
+      // The pairing whose token the config held is revoked as the real one is: an Agent
+      // pairing only, said the same way.
+      if (state.aiTools.has(tool)) {
+        if (!held) {
+          notes.push("It replaced a keefast server whose token no unlocked Vault has: if a locked Vault has its pairing, revoke it there.");
+        } else if (held.gateway) {
+          notes.push(`Its config held the token of the Gateway pairing “${held.pairingName}” of ${held.vaultName}: the config no longer has it, and the Gateway is still paired.`);
+        } else {
+          const before = vault(held.vault);
+          before.agentPairings = before.agentPairings?.filter((p) => p.id !== held.pairing);
+          edited(before);
+          notes.push(`It replaced the Agent pairing “${held.pairingName}” of ${held.vaultName}, which is revoked.`);
+        }
+      }
+      state.aiTools.set(tool, { vault: v.id, pairing: pairing.id });
+      edited(v);
+      return written(pairing, known.configPath);
+    }),
+    disconnectAiTool: command((id, tool, pairingId) => {
+      const v = vault(id);
+      if (tool === "other") throw new MockError("invalid", "keefast didn't write this tool's config: revoke its pairing instead.");
+      agentPairing(v, pairingId);
+      v.agentPairings = v.agentPairings?.filter((p) => p.id !== pairingId);
+      const held = state.aiTools.get(tool);
+      if (held?.vault === v.id && held.pairing === pairingId) state.aiTools.delete(tool);
+      edited(v);
+      return { left: [] };
+    }),
     getEntryAgentAccess: command((id, entryId) => {
       const [v, e] = entryOf(id, entryId);
       const pairings = (v.agentPairings ?? []).filter((p) =>
@@ -2488,6 +2600,14 @@ export function createMockBackend(): Backend & {
     return { pairing: pairingView(pairing), token };
   }
 
+  /** The pairing, in an unlocked Vault, whose token `tool`'s config "holds", if any. */
+  function heldBy(tool: AiTool): HeldBy | null {
+    const held = state.aiTools.get(tool);
+    const owner = held && state.vaults.find((candidate) => candidate.id === held.vault && !candidate.locked);
+    const pairing = owner?.agentPairings?.find((p) => p.id === held?.pairing);
+    return owner && pairing ? { vault: owner.id, vaultName: owner.name, pairing: pairing.id, pairingName: pairing.name, gateway: pairing.gateway ?? false } : null;
+  }
+
   /** The Agent pairing `pairingId`, still paired. */
   function agentPairing(v: MockVault, pairingId: string) {
     const pairing = v.agentPairings?.find((p) => p.id === pairingId && !p.gateway);
@@ -2522,6 +2642,19 @@ export function createMockBackend(): Backend & {
       if (marked.includes(at.id)) return true;
     }
     return false;
+  }
+
+  /** Of `groups`, a pairing's own subgroup and its scope, those Unattended puts a Standing
+   * approval on, as `unattended_scope` does: none Hidden from Agents, and none inside another of
+   * them, since the nearest counts. */
+  function unattendedGroups(v: MockVault, groups: string[]): string[] {
+    const kept = [...new Set(groups)].filter((group) => !inHiddenGroup(v, group));
+    const above = (group: string) => {
+      const out: string[] = [];
+      for (let at = v.groups.find((g) => g.id === group)?.parent; at; at = v.groups.find((g) => g.id === at)?.parent) out.push(at);
+      return out;
+    };
+    return kept.filter((group) => !above(group).some((up) => kept.includes(up)));
   }
 
   /** Whether the Entry `e` is Hidden from Agents: marked, or in a Group that is. */

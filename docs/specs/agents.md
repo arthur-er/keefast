@@ -151,6 +151,15 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 82. As a Linux or Windows user, I want `keefast-agent` shipped with keefast in every package, so that I don't install it separately.
 83. As an AppImage user, I want `keefast-agent` copied somewhere stable, as the native host is, so that Agent configs keep working between runs.
 
+### Connecting AI tools (ADR 0016)
+
+84. As a user, I want to connect Claude Code, Codex, Cursor, VS Code, Gemini CLI or Claude Desktop from Vault settings → Agents, so that keefast pairs the tool and writes its MCP config without me copying a token.
+85. As a user connecting a tool, I want it to reach only its own subgroup and ask before each use unless I choose otherwise, so that one click never hands an agent my whole Vault.
+86. As a user connecting a tool, I want to choose its Groups or the Whole Vault, and whether it works unattended, so that it can work without prompts where I decided it may.
+87. As a user, I want keefast to back up a tool's config and leave everything else in it as it was, and to refuse a config it can't read, so that connecting never breaks my tool.
+88. As a user, I want Disconnect to revoke the tool's pairing and take keefast out of its config, so that nothing is left holding a working token.
+89. As a user of another tool, I want the config snippet to add by hand, so that any MCP client can connect.
+
 ## Implementation Decisions
 
 - **New `agent` crate** on top of `workspace`. It owns Agent pairings, the Agent group, Secret references, Agent access decisions and the Default agent policy, the tools, approvals and the audit log. `core` stays free of I/O. `workspace` stays the only owner of decrypted Vaults, and `agent` reaches Vaults only through it.
@@ -182,8 +191,9 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
   - **Private addresses:** DNS-resolved addresses are checked against private, loopback and link-local ranges, unless the host is allowed by name.
   - **Limits:** size and time limits.
 - **In-app host**: `keefast-agent mcp` relays to the desktop app like `keefast-native-host`, with the same peer checks. The app runs an `AgentSession` whose `Approver` is the app's own prompt. Agent calls don't reset the idle timer.
+- **Connect** (ADR 0016): the agent crate's `connect` module adds, replaces and removes a `keefast` MCP server in each supported tool's config, under a home directory it is given, keeping every other byte (an edit-preserving JSON/JSONC parser, `toml_edit` for Codex). It backs a file up before changing it, reads the new text as the tool would and writes nothing if the tool wouldn't see its server, writes beside the file and renames, keeps the file's line endings and byte order mark, leaves a file it puts a token in readable by the user only (an existing one loses its group's and others' bits; Disconnect keeps the mode it finds), never follows a link out of the home directory, makes backups readable by the user only, refuses a config it can't parse, and never names a `keefast-agent` that isn't there (from the Nix store, the first on `PATH` outside it). The desktop app checks the config, pairs, then writes, revoking the new pairing if the write fails. Which pairing a config belongs to is read from the token it holds, so keefast keeps no list of connections. `keefast-agent connect` reuses the module (#225).
 - **Desktop UI**:
-  - Vault settings → Agents: the Agent group, the Default agent policy, and pairings.
+  - Vault settings → Agents: the Agent group, the Default agent policy, pairings, and the AI tools card, with Connect and Disconnect.
   - The Entry editor's Agents section: decisions, added ahead of time or remembered at a prompt, allowed hosts, Always ask (ADR 0016), and "Agents may reveal".
   - Settings → Agent hosts: Approver pairing and the per-host Activity view.
   - The approval prompt.
@@ -218,6 +228,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
   - exit codes passed through.
 
   It runs on Linux and Windows. Prior art: the native host's relay tests.
+- **Connect** is tested at two seams. The agent crate's `tests/connect.rs` runs the module against a fixture config per tool in a temporary home directory, on Linux and Windows, for the In-app host and a Headless host: what is written, that disconnecting gives back the fixture byte for byte, backups, file modes, links out of the home directory, and unparseable configs. The app's `commands::connect` tests run Connect and Disconnect against an unlocked Vault and a temporary home directory, and check that the agent can list and use secrets with the token the config holds, and what is undone when a step fails. No test touches the real home directory.
 - **The in-app relay** reuses the native host's socket-pair test approach and adds no new seam.
 - **A NixOS VM test** for the module boots the service, unlocks it over the admin socket, and checks it is locked again after a restart.
 

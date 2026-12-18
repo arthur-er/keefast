@@ -2962,6 +2962,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "jsonptr"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3015,6 +3025,7 @@ dependencies = [
  "dirs 5.0.1",
  "getrandom 0.4.3",
  "hyper-util",
+ "jsonc-parser",
  "keefast-core",
  "keefast-native-host",
  "keefast-workspace",
@@ -3034,6 +3045,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-stream",
  "tokio-util",
+ "toml_edit 0.25.15+spec-1.1.0",
  "ureq",
  "url",
  "zeroize",
@@ -6368,6 +6380,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 

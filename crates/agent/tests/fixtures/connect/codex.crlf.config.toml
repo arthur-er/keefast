@@ -1,0 +1,21 @@
+# Codex's config, as its docs write one (github.com/openai/codex, codex-rs/config, read
+# 2026-12-16). Comments, order and formatting must survive Connect.
+model = "gpt-5-codex"
+approval_policy = "on-request"
+
+[shell_environment_policy]
+inherit = "all"   # keep the whole environment
+
+# Docs for the frameworks I use.
+[mcp_servers.docs]
+command = "echo"
+args = ["hello", "world"]
+env = { "FOO" = "BAR" }
+
+[mcp_servers.message_board]
+url = "http://127.0.0.1:7777/mcp"
+bearer_token_env_var = "CODEX_MESSAGE_BOARD_TOKEN"
+required = true
+
+[projects."/home/me/src/app"]
+trust_level = "trusted"

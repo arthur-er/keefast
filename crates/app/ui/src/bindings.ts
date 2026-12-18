@@ -646,6 +646,19 @@ export const commands = {
 	 *  audit log, which this desktop keeps as its in-app host (ADR 0012 "Audit").
 	 */
 	getVaultAgentActivity: (vault: VaultId) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_vault_agent_activity", { vault })),
+	getAiTools: (vault: VaultId) => typedError<AiToolView[], ApiError>(__TAURI_INVOKE("get_ai_tools", { vault })),
+	/**
+	 *  Connects an AI tool to the Vault through the In-app host: pairs it, with the Groups `scope`
+	 *  besides its own subgroup (none for its own subgroup alone, the root Group for the Whole
+	 *  Vault) and, if `unattended`, a Standing approval on each, then writes the tool's MCP config.
+	 *  Another tool (`other`) is paired as `name` and gets the config to add by hand.
+	 */
+	connectAiTool: (vault: VaultId, tool: AiTool, name: string | null, scope: GroupId[], unattended: boolean) => typedError<ConnectedAiTool, ApiError>(__TAURI_INVOKE("connect_ai_tool", { vault, tool, name, scope, unattended })),
+	/**
+	 *  Disconnects an AI tool: revokes the Agent pairing `pairing`, which its config holds the token
+	 *  of, and takes keefast out of its config. Ask the user first.
+	 */
+	disconnectAiTool: (vault: VaultId, tool: AiTool, pairing: string) => typedError<DisconnectedAiTool, ApiError>(__TAURI_INVOKE("disconnect_ai_tool", { vault, tool, pairing })),
 	getEntryHiddenFromAgents: (vault: VaultId, entry: EntryId) => typedError<EntryHiddenFromAgents, ApiError>(__TAURI_INVOKE("get_entry_hidden_from_agents", { vault, entry })),
 	/**  Marks the Entry Hidden from Agents, or clears the mark. */
 	setEntryHiddenFromAgents: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_hidden_from_agents", { vault, entry, hidden })),
@@ -905,6 +918,37 @@ export type AgentUseKind =
 /**  A host an `http_request` goes to. */
 "host";
 
+/**  An AI tool to connect: one Connect writes the config of, or another, which gets a snippet. */
+export type AiTool = "claudeCode" | "codex" | "cursor" | "vsCode" | "geminiCli" | "claudeDesktop" | 
+/**  A tool Connect doesn't write the config of. */
+"other";
+
+/**  What a supported tool's config holds for keefast, as seen from one Vault. */
+export type AiToolConnection = 
+/**  No `keefast` server. */
+{ kind: "none" } | 
+/**  Connected to this Vault, through the Agent pairing `pairing`. */
+{ kind: "here"; pairing: string; pairingName: string } | 
+/**
+ *  A `keefast` server that isn't one of this Vault's Agent pairings': `held_by` is the
+ *  pairing whose token it holds, when an unlocked Vault has it, a Gateway pairing's
+ *  included; `has_token` is false for one with no token, as one written by hand may be.
+ */
+{ kind: "elsewhere"; heldBy: HeldBy | null; hasToken: boolean } | 
+/**  Its config can't be read, or leads outside the home directory; `message` says which. */
+{ kind: "unreadable"; message: string };
+
+/**  A tool Connect supports, and whether it is connected to the Vault. */
+export type AiToolView = {
+	tool: AiTool,
+	name: string,
+	/**  The config file Connect writes. */
+	configPath: string,
+	/**  Why its shell doesn't get the token, when it doesn't. */
+	shellNotGiven: string | null,
+	connection: AiToolConnection,
+};
+
 /**
  *  A failed command. `message` is a whole sentence for the user; `detail` is the technical
  *  reason, when there is one worth showing under it.
@@ -1031,6 +1075,27 @@ export type ClipboardCleared = Record<string, never>;
 /**  The colours an Entry can be marked with. */
 export type Color = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
+/**  A tool just connected. */
+export type ConnectedAiTool = {
+	/**  The Agent pairing made for it. */
+	pairing: AgentPairingView,
+	/**  The config written, for a supported tool. */
+	configPath: string | null,
+	/**  For another tool, the config to add by hand, with the token: the only time it is shown. */
+	snippet: string | null,
+	/**  Where the config's link leads, when it is one: the file the token was written to. */
+	linkTarget: string | null,
+	/**  The backups of the files keefast changed, as they were before. */
+	backups: string[],
+	/**  The file its shell gets the token from, if it does. */
+	shellFile: string | null,
+	/**
+	 *  What the user should know: why its shell doesn't get the token, the pairing it replaced,
+	 *  what the tool itself must do.
+	 */
+	notes: string[],
+};
+
 export type Copied = {
 	/**
 	 *  Whole seconds until the clipboard is cleared, if it will be. `ClipboardCleared` says when
@@ -1092,6 +1157,12 @@ export type CustomIconView = {
 	id: IconId,
 	/**  Where to draw it from. */
 	url: string,
+};
+
+/**  What Disconnect did. */
+export type DisconnectedAiTool = {
+	/**  What was left in the tool's files, if anything: the pairing is revoked either way. */
+	left: string[],
 };
 
 /**  Where files are over the window, in CSS pixels from its top left corner. */
@@ -1542,6 +1613,16 @@ export type GroupNode = {
 	/**  Whether captured logins are saved here. */
 	isBrowserGroup: boolean,
 	children: GroupNode[],
+};
+
+/**  The pairing whose token a tool's config holds. */
+export type HeldBy = {
+	vault: VaultId,
+	vaultName: string,
+	pairing: string,
+	pairingName: string,
+	/**  A Gateway pairing, which Connect never revokes. */
+	gateway: boolean,
 };
 
 /**  An icon to give an Entry. */

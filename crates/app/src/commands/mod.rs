@@ -10,6 +10,7 @@ pub mod attachments;
 pub mod browser;
 pub mod bulk;
 pub mod clipboard;
+pub mod connect;
 pub mod dropbox;
 pub mod entries;
 pub mod facets;

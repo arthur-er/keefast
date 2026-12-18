@@ -5,13 +5,39 @@
 //! somewhere new each run, so an Agent's config naming the copy inside it would stop working:
 //! the desktop app copies it out to keefast's data directory each time it starts, as it does
 //! the browser's native host, and Agents are pointed at that copy.
+//!
+//! A Nix install runs from the Nix store, under a path that names its build: an update makes a
+//! new one, and a garbage collection removes the old. A tool's config naming the store's
+//! `keefast-agent` would run the old one after an update, then nothing. Copying it out doesn't
+//! help, as it links against store paths that are collected too. A tool's config names instead
+//! the first `keefast-agent` on `PATH` outside the store, such as the profile's
+//! `/run/current-system/sw/bin/keefast-agent` or `~/.nix-profile/bin/keefast-agent`, which
+//! follow updates ([`AgentCommand::for_tools`]).
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The command's file name, without the platform's executable extension.
 pub const AGENT_BINARY: &str = "keefast-agent";
+
+/// Where Nix keeps what it builds, each under a path of its own build.
+const NIX_STORE: &str = "/nix/store";
+
+/// Why no `keefast-agent` can be named in a tool's config.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoLastingCommand {
+    /// keefast runs from the Nix store, and no `keefast-agent` outside it is on `PATH`.
+    #[error(
+        "keefast runs from the Nix store, whose keefast-agent is gone once keefast is updated, \
+         and keefast found no keefast-agent outside the store on its PATH: install keefast in \
+         your profile, such as environment.systemPackages or home.packages, and connect again"
+    )]
+    OnlyInNixStore,
+    #[error("keefast's keefast-agent isn't at {}, where it should be", .0.display())]
+    Missing(PathBuf),
+}
 
 /// The `keefast-agent` an Agent runs, and where it comes from when that place doesn't last.
 #[derive(Debug, Clone)]
@@ -53,6 +79,28 @@ impl AgentCommand {
     /// Where Agents find the command.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The command a tool's config names, so that it still runs after keefast is updated: this
+    /// one, unless it is in the Nix store, where the first `keefast-agent` on `search` (a `PATH`)
+    /// outside the store is named instead, as found, without following its links. Never a
+    /// command that isn't there.
+    pub fn for_tools(&self, search: Option<&OsStr>) -> Result<PathBuf, NoLastingCommand> {
+        if !self.path.starts_with(NIX_STORE) {
+            return if self.path.is_file() {
+                Ok(self.path.clone())
+            } else {
+                Err(NoLastingCommand::Missing(self.path.clone()))
+            };
+        }
+        let name = Path::new(AGENT_BINARY).with_extension(std::env::consts::EXE_EXTENSION);
+        search
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .filter(|dir| dir.is_absolute() && !dir.starts_with(NIX_STORE))
+            .map(|dir| dir.join(&name))
+            .find(|command| command.is_file())
+            .ok_or(NoLastingCommand::OnlyInNixStore)
     }
 
     /// Puts the command where Agents find it, if it is shipped somewhere else: a copy, replaced

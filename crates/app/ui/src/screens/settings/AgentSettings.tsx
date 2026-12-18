@@ -6,16 +6,18 @@
 // (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
 // section: made by hand only, never by OAuth, with the same scopes and a write right that lets
 // them create and change logins in their own subgroup. An Agent pairing's Standing approvals,
-// which let it work unattended, open from its row (./StandingApprovals.tsx).
+// which let it work unattended, open from its row (./StandingApprovals.tsx). Connect, which pairs
+// an AI tool and writes its MCP config, lists the tools in a card of its own (./ConnectAiTool.tsx).
 
 import { type ReactNode, useState } from "react";
-import { Bot, Copy, EyeOff, History, Plus, Waypoints } from "lucide-react";
+import { Bot, Copy, EyeOff, History, Plug, Plus, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AgentPairingView, AgentPolicy, AgentSettingsView, GroupId, VaultId } from "@/bindings";
 import { Button, Check, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, toast } from "@/kit";
 
 import { ActivityDialog } from "./AgentHostSettings";
+import { AI_TOOLS_NOTE, AiToolRows } from "./ConnectAiTool";
 import { ConfirmPop, RowPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
 import { hiddenGroups } from "./hidden";
@@ -119,6 +121,23 @@ export function agentsSection(vault: VaultId, settings: AgentSettingsView, vault
           id: "agentActivity",
           search: "Activity audit log Agents on this computer keefast-agent mcp list use denied",
           render: () => <ActivityRow vault={vault} vaultName={vaultName} />,
+        },
+      ],
+      [
+        {
+          id: "aiTools",
+          search: `AI tools Connect Disconnect Claude Code Codex Cursor VS Code Copilot Gemini CLI Claude Desktop another tool MCP config snippet Unattended ${AI_TOOLS_NOTE}`,
+          render: () => (
+            <>
+              <div className="set-note">
+                <Plug />
+                <span>
+                  <Hl>{AI_TOOLS_NOTE}</Hl>
+                </span>
+              </div>
+              <AiToolRows vault={vault} />
+            </>
+          ),
         },
       ],
       settings.pairings.length > 0

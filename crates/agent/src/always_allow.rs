@@ -27,12 +27,11 @@
 
 use std::collections::BTreeSet;
 
-use keefast_core::{GroupId, Timestamp, Vault};
+use keefast_core::Timestamp;
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
 
-use crate::scope::hidden_group;
 use crate::settings::POLICY_KEY;
-use crate::standing::{self, StandingApproval, groups_down_to, reaches_group};
+use crate::standing::{self, StandingApproval, unattended_scope};
 use crate::{AgentSettingsError, AgentSettingsExt, DefaultAgentPolicy, PairingKind};
 
 /// Migrates the Vault `vault`'s Default agent policy of always allow, if it has one; whether it
@@ -66,16 +65,7 @@ pub(crate) fn migrate(
         }
         // Only Groups the pairing reaches now: never one in the Recycle Bin, gone, or Hidden
         // from Agents, which no pairing reaches and on which the app gives no approval.
-        let mut reached: Vec<GroupId> = Vec::new();
-        for group in std::iter::once(pairing.group()).chain(pairing.scope().iter().copied()) {
-            if !reached.contains(&group)
-                && reaches_group(open, pairing, settings.agent_group(), group)
-                && !hidden_group(open, &settings, group)
-            {
-                reached.push(group);
-            }
-        }
-        for group in outermost(open, &reached) {
+        for group in unattended_scope(open, &settings, pairing) {
             let key = standing::key(pairing.id(), group);
             if !items.contains(&key) {
                 let approval = StandingApproval {
@@ -98,18 +88,4 @@ pub(crate) fn migrate(
         Timestamp::from_unix_seconds(allowed_at.unix_seconds() + 1),
     )?;
     Ok(true)
-}
-
-/// Of `groups`, those inside none of the others.
-fn outermost(vault: &Vault, groups: &[GroupId]) -> Vec<GroupId> {
-    groups
-        .iter()
-        .copied()
-        .filter(|group| {
-            let above = groups_down_to(vault, *group).unwrap_or_default();
-            !groups
-                .iter()
-                .any(|other| other != group && above.contains(other))
-        })
-        .collect()
 }

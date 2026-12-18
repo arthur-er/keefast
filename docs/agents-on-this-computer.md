@@ -6,6 +6,92 @@ on the network: `keefast-agent` talks to the app over a socket in your runtime d
 (`$XDG_RUNTIME_DIR/keefast/agent.sock`), or a named pipe on Windows, that only your user can
 open.
 
+## Connect a tool
+
+In Vault settings → Agents, choose the Agent group, then **Connect…** on the tool's row under
+the AI tools. The dialog asks three things:
+
+- **Vault**: any unlocked Vault with an Agent group; the one whose settings are open by default.
+- **Pairing scope**: nothing ticked by default, so the tool reaches only its own subgroup of the
+  Agent group. Tick Groups, or the Whole Vault, to give it more.
+- **Unattended**: off by default, so each use asks you, or is refused unasked when the Vault's
+  Default agent policy is Always deny. On, the pairing gets a Standing approval with no end date
+  on its whole Pairing scope: its own subgroup and each Group ticked, or the Whole Vault; never on
+  a Group inside another that gets one, since the nearest approval counts, nor on one Hidden from
+  Agents. That is what the migration of always allow below gives too. An Entry marked Always ask still asks. The approval's "also shells and interpreters"
+  box stays unticked, so shells and interpreters, `cargo` among them, still ask (or are refused
+  under Always deny): tick it later under **Standing approvals…** if you want that.
+
+keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
+taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`
+with the token in `KEEFAST_AGENT_TOKEN`. keefast backs the config up first and changes nothing
+else in it, its line endings and byte order mark included. On Linux and macOS a config it puts
+the token in is left readable by you only: one it creates is `0600`, and one that was there loses
+its group's and others' permissions, so `0644` becomes `0600`. A read-only config is still
+replaced, as its directory is writable, and stays read-only for you (`0444` becomes `0400`).
+Disconnect leaves the permissions it finds. Restart the tool, or reload its MCP servers, for it to
+see keefast. Where the tool lets keefast, its shell gets the token too, so
+`keefast-agent run` and `store` work from it.
+
+| Tool | Config keefast writes | Its shell's token |
+| --- | --- | --- |
+| Claude Code | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` if set) | `env` in `~/.claude/settings.json` |
+| Codex | `~/.codex/config.toml` (`$CODEX_HOME`) | `[shell_environment_policy] set`, same file |
+| Cursor | `~/.cursor/mcp.json` | not given: Cursor has no setting for it |
+| VS Code (1.140 and later), Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME`) | not given: it would reach every terminal |
+| Gemini CLI | `~/.gemini/settings.json` (`$GEMINI_CLI_HOME`) | not given: with its redaction or strict sanitisation on, Gemini CLI strips `*TOKEN*` variables |
+| Claude Desktop | `Claude/claude_desktop_config.json` in the OS's config directory | no shell |
+
+The config directory is `~/.config` on Linux, `~/Library/Application Support` on macOS and
+`%APPDATA%` on Windows. Where the shell isn't given the token, set `KEEFAST_AGENT_TOKEN` yourself
+to the token in the tool's config.
+
+**Backups.** Before changing a file, keefast copies it to
+`<data directory>/keefast/connect-backups/<tool>/<file name>.<UTC time>`, such as
+`~/.local/share/keefast/connect-backups/cursor/mcp.json.20261216T214500Z`, readable only by you,
+and the result names each one. It keeps the five newest of each file. The names don't end in
+`.json` or `.toml`, so no tool loads one as config. A backup holds the whole file: other servers'
+secrets, and in `~/.claude.json` your Claude account's details. Disconnect doesn't remove them:
+delete them yourself once you don't need them.
+
+**What keefast refuses.** A config it can't parse is left alone: fix it, or move it aside, and
+connect again. So is one that names `keefast`, or its servers, twice: keefast reads what it would
+write as the tool reads it, and writes nothing unless the tool would see its server. A config
+that is a link leading outside your home directory isn't written; one leading elsewhere inside
+it is, and the result names the file the token went to. A file the tool changed while keefast
+was writing isn't overwritten: connect again.
+
+**A keefast server already there.** Before you confirm, the dialog says what its config holds and
+what Connect does with it. An Agent pairing's token, of another unlocked Vault, is replaced, and
+that pairing is revoked once the new one is written. A Gateway pairing's token is replaced in the
+config, and the Gateway stays paired. A token no unlocked Vault has, or no token at all, as in a
+server written by hand, is replaced.
+
+**Connecting again.** A tool already connected to the same Vault keeps its pairing and token:
+the pairing gets the scope you chose, and its Standing approvals become exactly what Unattended
+gives, none when it is off. A tool connected to another unlocked Vault is moved: the new pairing
+is written, then the old one is revoked.
+
+**Disconnect** on the tool's row revokes its pairing, then takes the `keefast` server, and its
+shell's token, out of the tool's files, if they still hold that pairing's token. Its subgroup and
+Entries stay.
+
+**Another tool.** Connect… under Another tool pairs it by the name you give and shows the
+`mcpServers` snippet to add to its config, with the token, once.
+
+**keefast from Nix.** A Nix install runs keefast from the Nix store, whose `keefast-agent` is gone
+once keefast is updated and the old build is collected. A config names instead the first
+`keefast-agent` on keefast's `PATH` outside the store, such as `/run/current-system/sw/bin` or
+`~/.nix-profile/bin`, which follow updates: install keefast with `environment.systemPackages` or
+`home.packages`. Without one, keefast writes no config: it pairs the tool and shows its snippet,
+which runs `keefast-agent` from the tool's own `PATH`.
+
+**Where keefast looks.** `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `GEMINI_CLI_HOME`
+are read from keefast's own environment. keefast started from your desktop may not have ones you
+set in a shell profile: start it from that shell, or set them for your session.
+
+## By hand
+
 1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
    the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token. To keep
    a Group out of every pairing's reach whatever its scope says, right-click it in the sidebar
@@ -23,6 +109,8 @@ open.
 3. Give the Agent's shell the same `KEEFAST_AGENT_TOKEN`, without `KEEFAST_AGENT_URL`, so
    `keefast-agent run` and `keefast-agent store` reach the app too.
 
+## What the Agent gets
+
 The tools are those of a Headless host ([Running a Headless host](headless-host.md)):
 `list_secrets`, `http_request`, `create_entry` and `reveal_secret`. While the app is closed,
 or the Vault is locked, every call answers that keefast is locked; the Agent can't unlock it.
@@ -34,8 +122,9 @@ give its pairing a **Standing approval** on a Group of its scope, under Vault se
 subgroups', without asking, until the end date you chose or until you remove it. A program
 keefast knows as a shell or an interpreter still asks unless you tick "also shells and
 interpreters", and `reveal_secret` always asks. Taking a Group out of the pairing's scope removes
-its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program still wins. How a use is decided, and how
-Standing approvals behave, is in [Running a Headless host](headless-host.md#working-unattended).
+its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program
+still wins. How a use is decided, and how Standing approvals behave, is in
+[Running a Headless host](headless-host.md#working-unattended).
 
 A use that nothing else answers follows the Vault's **Default agent policy**, under Vault
 settings → Agents: **Ask me** (the default) or **Always deny**. It never allows anything by

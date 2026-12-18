@@ -1,0 +1,32 @@
+{
+  "numStartups": 42,
+  "theme": "dark",
+  "autoUpdates": true,
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer ghp_example-not-a-real-token"
+      }
+    },
+    "local-weather": {
+      "type": "stdio",
+      "command": "/path/to/weather-cli",
+      "args": [
+        "--api-key",
+        "abc123"
+      ],
+      "env": {
+        "CACHE_DIR": "/tmp"
+      }
+    }
+  },
+  "projects": {
+    "/home/me/src/app": {
+      "allowedTools": [],
+      "mcpServers": {},
+      "hasTrustDialogAccepted": true
+    }
+  }
+}
