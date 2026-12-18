@@ -499,23 +499,54 @@ is refused, to be named by UUID; a title with a `/` is refused, to be given as `
 anywhere in the scope, such as `Infrastructure/Cloudflare#password`; it creates the Entry if
 its Group is in scope and the Entry isn't there, and never creates a Group.
 
+What the switch never reaches, whatever a Standing approval says:
+
+- **The Agent group itself and other pairings' own subgroups.** Only the pairing whose subgroup
+  it is writes there. A pairing still reads them if its scope holds them.
+- **Where an Entry is for.** Outside its own subgroup, a pairing never changes an Entry's `url`
+  or the other URLs KeePassXC keeps in `KP2A_URL…` fields, which browser filling and Gateways
+  read to decide where its password goes: you change those in keefast. It may set the password,
+  the username, an OTP seed and other custom fields. A new Entry may have a URL.
+- **History, silently.** A change outside its own subgroup that would push the oldest version
+  out of the Entry's history (more than the Vault's 10 versions, or 6 MiB) always asks, and the
+  prompt says a version will be dropped. With no Approver online it is refused.
+
+A title or a field name a pairing writes must be one line, without spaces at either end and
+without characters that show as nothing or reorder the text around them, and at most 512
+characters: anything else is refused, never cleaned, so the prompt shows exactly what is
+written. A new title that differs from an Entry's in the same Group only by case, spaces or
+fullwidth letters is refused as the same title is, and so is a field name that reads like one of
+the Entry's own fields or another field it has. A value is at most 64 KiB, and `create_entry`
+sets at most 32 custom fields.
+
 Each such write is decided as follows, never by an answer remembered for a program or host:
 
 1. An Entry marked **Always ask** asks every time, even in the pairing's own subgroup, and
    with the switch off too.
 2. A write in the pairing's own subgroup goes ahead unasked, as without the switch.
-3. A Standing approval in force on the nearest Group that has one lets it through unattended.
-   The shells box doesn't matter: a write runs no program.
+3. A Standing approval in force on the nearest Group that has one lets it through unattended,
+   unless it would drop a version from the Entry's history, which asks. The shells box doesn't
+   matter: a write runs no program.
 4. Otherwise the Default agent policy decides: ask, or deny unasked.
 
 A write prompt names the pairing, the Entry or the Group and title of the new one, and the
 fields' names, never a value, and never offers to remember the answer. With no Approver online
-it is refused. If the switch is turned off, the pairing revoked, or the host locked while the
-prompt waits, nothing is written. An Entry Hidden from Agents is never written: a `store` to its
-path makes a new Entry beside it, as for an Entry that doesn't exist.
+it is refused. If the switch is turned off, the pairing revoked, the host locked, or the Entry
+moved, hidden or replaced while the prompt waits, nothing is written: what you allowed is written
+as you were shown it or not at all. An Entry Hidden from Agents is never written: a `store` to
+its path makes a new Entry beside it, as for an Entry that doesn't exist.
+
+Every write, and every refused one, is in the Activity: the Entry, or the path the pairing named
+when there is none, the field's name, why, and the rule that decided it, never a value. An allow
+that came to nothing says why, such as "allowed once at a prompt, but keefast was locked before
+it was written".
 
 Without the switch, writes outside the own subgroup are refused as before, and the error says
 how to allow them; a Group the pairing reads is not told apart from one it doesn't.
+
+Write prompts reach Approvers as an event of their own, which a desktop keefast too old to know
+writes ignores: there the write waits unanswered and writes nothing. Update the desktop to
+answer them.
 
 ## Approvers
 

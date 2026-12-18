@@ -166,8 +166,11 @@ write goes ahead unattended under a Standing approval on its Group; otherwise it
 refused if the Default agent policy is Always deny. An Entry marked Always ask asks every time it
 is written, even in the own subgroup. The prompt names the Entry or the Group and the fields,
 never a value, and never offers to remember: an allow or deny remembered for a program doesn't
-apply to writes. Groups and Entries Hidden from Agents are never written, and nothing is ever
-deleted ([Writing anywhere in its scope](headless-host.md#writing-anywhere-in-its-scope)).
+apply to writes. Whatever its Standing approvals, it never writes in the Agent group itself or in
+another pairing's own subgroup, never changes an Entry's URLs outside its own subgroup, and a
+change there that would drop the oldest version from the Entry's history always asks, saying so.
+Groups and Entries Hidden from Agents are never written, and nothing is ever deleted
+([Writing anywhere in its scope](headless-host.md#writing-anywhere-in-its-scope)).
 
 In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
 ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry

@@ -191,7 +191,7 @@ The Group in a Vault that holds each pairing's own subgroup, `Agent group/<pairi
 _Avoid_: Agent folder, shared secrets
 
 **Pairing scope**:
-What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
+What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope, never in the Agent group itself or another pairing's own subgroup. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
 _Avoid_: Permissions, ACL, access list
 
 **Hidden from Agents**:
