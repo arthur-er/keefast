@@ -1165,6 +1165,65 @@ fn a_removed_standing_approval_stays_removed_through_a_merge_with_a_copy_that_st
 }
 
 #[test]
+fn a_standing_approval_removed_right_after_a_desktop_with_a_fast_clock_gave_it_stays_removed() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let fast = FakeClock::at_unix_seconds(1_900_000_000 + 3600);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&fast);
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    // A laptop whose clock is an hour behind the desktop's removes it a minute later.
+    clock.advance(Duration::from_secs(60));
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    laptop
+        .remove_standing_approval(laptop_vault, &pairing, dev)
+        .unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+    // The host, which still has it, Merges the file when it next saves.
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(approvals_of(&workspace, vault, &pairing).is_empty());
+    }
+}
+
+#[test]
+fn a_pairing_revoked_right_after_a_desktop_with_a_fast_clock_approved_it_keeps_no_standing_approval()
+ {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let fast = FakeClock::at_unix_seconds(1_900_000_000 + 3600);
+    let (file, pairing, dev, _) = vault_with_whole_vault_pairing(&clock);
+    let (mut desktop, vault) = file.open(&fast);
+    desktop
+        .set_standing_approval(vault, &pairing, approval(dev, None, true))
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    laptop.revoke_agent_pairing(laptop_vault, &pairing).unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(approvals_of(&workspace, vault, &pairing).is_empty());
+        let settings = workspace.agent_settings(vault).unwrap();
+        assert!(settings.pairing(&pairing).is_none());
+    }
+}
+
+#[test]
 fn a_pairing_made_again_after_a_revoke_takes_on_none_of_the_revoked_ones_standing_approvals() {
     let clock = FakeClock::at_unix_seconds(1_900_000_000);
     let (file, [_, claude, _]) = vault_with_agent_group(&clock);
