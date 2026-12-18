@@ -2,12 +2,11 @@
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
 //! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
-//! notes), through the same [`PairingScope`], and lists
-//! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
-//! revoked one stops at once, and a pairing of the other kind is refused as unknown. A resolve is
-//! decided by the one decision Agent pairings' uses share ([`crate::decision`]), where the
-//! pairing's Groups are its approval. Every call but `whoami` goes to the audit log, never with
-//! a value.
+//! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
+//! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
+//! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
+//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
+//! approval. Every call but `whoami` goes to the audit log, never with a value.
 
 use std::sync::Arc;
 
@@ -238,7 +237,7 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// The one decision allows it: being in the pairing's subgroups is the approval, so nothing
+    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so nothing
     /// is asked, and neither Agent access decisions nor the Default agent policy apply.
     pub fn resolve(
         &self,
