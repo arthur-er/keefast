@@ -452,7 +452,9 @@ approval without the right one. They answer at `POST /approver/pairing-requests/
 desktop marks a request it started itself (from **Connect…**, below) and shows it first:
 approving it sends that desktop's own code, so there is nothing to type, and takes a click, not
 Enter. Any other is marked as not started there and asks for the code; Enter in the code field
-approves, as nothing is granted without the right code. It says when more wait. An Approver older
+approves, as nothing is granted without the right code. It says to deny a request you don't
+recognise, which needs no code, and, when more wait, that the code you have may be one of
+theirs; a wrong code typed then says so too. An Approver older
 than this ignores such a request, so `connect` waits until it expires: with only older Approvers
 online, it always does.
 
