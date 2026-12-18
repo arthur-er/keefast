@@ -8,8 +8,8 @@
 //! 1. The tool's config is checked: the tool can reach a Headless host, and its config can be
 //!    read and changed as Connect changes it. Nothing has been asked yet.
 //! 2. The host is asked for a pairing, with the SHA-256 of a verifier made here and never shown;
-//!    it answers with a code, which is shown to the user to compare with the one on their
-//!    Approver.
+//!    it answers with a code, which is shown to the user to type into an Approver, which is never
+//!    told it.
 //! 3. It waits for the answer: approved, a token; denied, or expired at the Approver timeout,
 //!    nothing.
 //! 4. The tool's config is written through the Connect module, then the host is told so, and
@@ -163,7 +163,9 @@ pub enum Refusal {
 pub enum RequestError {
     #[error("{message}")]
     Refused { refusal: Refusal, message: String },
-    #[error("the pairing request was denied on the Approver")]
+    #[error(
+        "the pairing request was denied on the Approver, or its code was typed wrong too many times"
+    )]
     Denied,
     #[error("nobody approved the pairing request in time")]
     Expired,

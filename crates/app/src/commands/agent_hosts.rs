@@ -147,8 +147,8 @@ impl PendingAgentConsent {
 }
 
 /// A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
-/// connect`), which this Approver may approve if `code` is the one the requester shows: the
-/// oldest one waiting, once no prompt does. The tool, the name and the address are what the
+/// connect`), which this Approver approves with the code the requester printed: the oldest one
+/// waiting, once no prompt does. The tool, the name and the address are what the
 /// requester and the host say, unverified.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -157,8 +157,6 @@ pub struct PendingAgentPairingRequest {
     /// The Agent host asking, by its id and the name the user gave it.
     pub host: String,
     pub host_name: String,
-    /// The code the requester shows, as people read it: `ABCD-EFGH`.
-    pub code: String,
     /// The tool, by its id and its name: the requester's claim.
     pub tool: String,
     pub tool_name: String,
@@ -175,9 +173,10 @@ pub struct PendingAgentPairingRequest {
     pub expires: u32,
     /// How many pairing requests wait besides this one.
     pub more: u32,
-    /// Whether this desktop asked for it, connecting a tool on this computer. Any other came
-    /// from another machine, or from someone else: its code is to be compared with the one
-    /// `keefast-agent connect` showed.
+    /// Whether this desktop asked for it, connecting a tool on this computer: approving it sends
+    /// the code this desktop was given, with nothing to type. Any other came from another
+    /// machine, or from someone else: approving it takes the code `keefast-agent connect`
+    /// printed, typed, which no Approver is ever told.
     pub started_here: bool,
 }
 
@@ -188,7 +187,6 @@ impl PendingAgentPairingRequest {
             id: waiting.id.clone(),
             host: waiting.host.clone(),
             host_name: waiting.host_name.clone(),
-            code: request.code.clone(),
             tool: request.tool.clone(),
             tool_name: request.tool_name.clone(),
             name: request.name.clone(),
@@ -297,8 +295,9 @@ pub async fn answer_agent_consent(
 /// Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
 /// of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
 /// Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
-/// shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Denying
-/// tells the requester so.
+/// shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Approving
+/// takes the `code` `keefast-agent connect` printed, as typed, unless this desktop started the
+/// request: then it sends its own. Denying takes no code, and tells the requester so.
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
@@ -307,6 +306,7 @@ pub async fn answer_agent_pairing_request(
     host: String,
     id: String,
     approve: bool,
+    code: String,
     name: String,
     scope: Vec<GroupId>,
     unattended: bool,
@@ -315,6 +315,7 @@ pub async fn answer_agent_pairing_request(
     let core = std::sync::Arc::clone(&core);
     let answer = keefast_agent::pairing_request::PairingRequestAnswer {
         approve,
+        code,
         name,
         scope: scope.into_iter().map(|group| group.0).collect(),
         unattended,

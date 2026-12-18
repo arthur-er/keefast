@@ -17,8 +17,9 @@
 //! And a host asks its Approvers to approve a tool on another machine asking for an Agent
 //! pairing, `keefast-agent connect` (ADR 0016 "Narrow by default"): those pairing requests wait
 //! here after the prompts and before the consents, as they expire with the prompts' timeout. The
-//! Approver compares the code the request shows with the one the requester shows, and answers
-//! the three Connect questions. This desktop asks a host for one too, to connect a tool on this
+//! Approver is never told such a request's code: the user types the one the requester printed,
+//! which the host checks, and answers the three Connect questions; for a request this desktop
+//! started, it sends its own code. This desktop asks a host for one too, to connect a tool on this
 //! machine to that host; it holds such a request's verifier until it is answered.
 
 use std::path::PathBuf;
@@ -743,7 +744,7 @@ pub fn answer(core: &AppCore, host: &str, id: &str, allow: bool, remember: bool)
             "The Agent host couldn't be reached, so it will deny the request.",
         )
         .with_detail(why),
-        AnswerPromptError::Refused(why) => ApiError::invalid(why),
+        AnswerPromptError::Refused(why) | AnswerPromptError::Denied(why) => ApiError::invalid(why),
         AnswerPromptError::Failed(why) => ApiError::new(
             ErrorKind::Unavailable,
             format!("The Agent host couldn't take the answer: {why}."),
@@ -822,7 +823,9 @@ pub fn answer_agent_consent(
     }
     answered.map_err(|error| match error {
         AnswerPromptError::Gone => gone_consent(),
-        AnswerPromptError::Refused(why) => ApiError::invalid(sentence(&why)),
+        AnswerPromptError::Refused(why) | AnswerPromptError::Denied(why) => {
+            ApiError::invalid(sentence(&why))
+        }
         AnswerPromptError::Unpaired => ApiError::new(
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
@@ -851,6 +854,7 @@ pub fn answer_agent_pairing_request(
     id: &str,
     answer: &PairingRequestAnswer,
 ) -> ApiResult<()> {
+    let mut answer = answer.clone();
     let agent_host = {
         let hosts = core.agent_hosts();
         if !hosts
@@ -859,6 +863,15 @@ pub fn answer_agent_pairing_request(
             .any(|request| request.id == id && request.host == host)
         {
             return Err(gone_pairing_request());
+        }
+        // A request this desktop started: it holds the code the host gave it, so the user has
+        // nothing to type. The host checks it all the same.
+        if answer.approve
+            && let Some(requested) = hosts
+                .requested(id)
+                .filter(|requested| requested.host == host)
+        {
+            answer.code = requested.request.code.clone();
         }
         let host = hosts
             .hosts
@@ -871,7 +884,7 @@ pub fn answer_agent_pairing_request(
             certificate: host.saved.certificate.clone(),
         }
     };
-    let answered = answer_pairing_request(&agent_host, id, answer);
+    let answered = answer_pairing_request(&agent_host, id, &answer);
     let done = !matches!(
         answered,
         Err(AnswerPromptError::Refused(_)
@@ -888,6 +901,7 @@ pub fn answer_agent_pairing_request(
     }
     answered.map_err(|error| match error {
         AnswerPromptError::Gone => gone_pairing_request(),
+        AnswerPromptError::Denied(why) => ApiError::new(ErrorKind::Conflict, sentence(&why)),
         AnswerPromptError::Refused(why) => ApiError::invalid(sentence(&why)),
         AnswerPromptError::Unpaired => ApiError::new(
             ErrorKind::Unavailable,

@@ -19,10 +19,14 @@
 //!   any later wait finds nothing. A newer wait with the verifier replaces an older one, as when
 //!   a connection dropped and the requester asked again. A wrong verifier is answered as an
 //!   unknown request, so it learns nothing.
-//! - **The code is for comparing, not a secret.** The host makes a short code that the requester
-//!   shows and the Approver shows beside the request, so the user approves only the request they
-//!   started. The tool and the name in a request are the requester's claims, cut to one short
-//!   line of printable text, and shown as such, with the address the request came from.
+//! - **Only who started it can approve it.** The host makes a short code that only the requester
+//!   is told and prints; no Approver is ever sent it. Approving takes that code, typed by the user
+//!   (or, for a request this desktop's own Connect started, sent by the desktop, which holds it),
+//!   and the host compares it with the request's own: a wrong code grants nothing, and
+//!   [`MAX_WRONG_CODES`] of them deny the request. A user who didn't start a request has no code
+//!   to type, so a stranger's request can't be approved out of habit. The tool and the name in a
+//!   request are the requester's claims, cut to one short line of printable text, and shown as
+//!   such, with the address the request came from.
 //! - **The Approver decides everything.** A request carries only the tool and a name: the Pairing
 //!   scope, Unattended and the shells box are the Approver's answer, so nothing the requester
 //!   sends can widen what is granted. A pairing made this way never creates Entries.
@@ -42,7 +46,7 @@ use zeroize::Zeroizing;
 
 use crate::AgentCredential;
 use crate::connect::Tool;
-use crate::oauth::{CODE_ALPHABET, format_code, random_text};
+use crate::oauth::{CODE_ALPHABET, MAX_WRONG_CODES, format_code, normalise_code, random_text};
 
 /// Where a requester asks for a pairing (POST), and then, under `/<id>`, waits for the answer
 /// (`/wait`) and confirms it wrote the token (`/confirm`).
@@ -105,7 +109,8 @@ impl PairingRequestAsk {
 pub struct BegunPairingRequest {
     /// The request's id, which the requester waits on with its verifier.
     pub id: String,
-    /// The code to show, as people read it (`ABCD-EFGH`): the Approver shows the same one.
+    /// The code to show, as people read it (`ABCD-EFGH`): the user types it into an Approver to
+    /// approve the request. Only the requester is told it.
     pub code: String,
     /// How long the Approvers have to answer.
     pub seconds_left: u32,
@@ -123,11 +128,10 @@ pub struct RequestGroup {
     pub depth: u32,
 }
 
-/// What an Approver is shown of a pairing request.
+/// What an Approver is shown of a pairing request: never its code, which only its requester is
+/// told, so that only who started it can approve it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingRequestPrompt {
-    /// The code the requester shows, as people read it.
-    pub code: String,
     /// The tool, by its id and its name: the requester's claim.
     pub tool: String,
     pub tool_name: String,
@@ -147,6 +151,9 @@ pub struct PairingRequestPrompt {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingRequestAnswer {
     pub approve: bool,
+    /// Approving, the code `keefast-agent connect` printed, as the user typed it.
+    #[serde(default)]
+    pub code: String,
     /// The pairing's name; empty, the name the requester asked for.
     #[serde(default)]
     pub name: String,
@@ -242,11 +249,10 @@ pub enum PairingRequestError {
     NoApprover,
 }
 
-/// A request as the host reads it to show, make or log its pairing.
+/// A request as the host reads it to show, make or log its pairing: never its code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingPairingRequest {
     pub id: String,
-    pub code: String,
     pub tool: Tool,
     pub name: String,
     pub source: Option<IpAddr>,
@@ -262,6 +268,17 @@ pub struct Approval {
     pub shells: bool,
     /// The Approver that approved it.
     pub approver: String,
+}
+
+/// Why an approval wasn't taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApproveError {
+    /// No such request waits for an answer.
+    Gone,
+    /// The code isn't the request's: the request waits on.
+    WrongCode,
+    /// The code was wrong once too often: the request is denied now.
+    Denied(PendingPairingRequest),
 }
 
 /// What a confirmation finds.
@@ -293,6 +310,10 @@ pub struct PairingRequests {
 
 struct Request {
     summary: PendingPairingRequest,
+    /// The code its requester was told, as [`normalise_code`] makes it: `ABCDEFGH`.
+    code: Zeroizing<String>,
+    /// Wrong codes typed so far: [`MAX_WRONG_CODES`] deny it.
+    wrong_codes: u32,
     challenge: String,
     expires: Instant,
     /// The latest wait's number: an older wait sees it change and gives way.
@@ -395,23 +416,25 @@ impl PairingRequests {
         }
         let summary = PendingPairingRequest {
             id: random_text(16),
-            code: new_code(&requests),
             tool,
             name,
             source,
         };
+        let code = new_code(&requests);
+        let begun = BegunPairingRequest {
+            id: summary.id.clone(),
+            code: format_code(&code),
+            seconds_left: whole_seconds(self.lifetime),
+        };
         requests.push(Request {
             summary: summary.clone(),
+            code: Zeroizing::new(code),
+            wrong_codes: 0,
             challenge: ask.challenge.clone(),
             expires: now + self.lifetime,
             waiter: 0,
             state: State::Waiting,
         });
-        let begun = BegunPairingRequest {
-            id: summary.id.clone(),
-            code: format_code(&summary.code),
-            seconds_left: whole_seconds(self.lifetime),
-        };
         Ok((begun, summary))
     }
 
@@ -424,14 +447,36 @@ impl PairingRequests {
             .map(|request| request.summary.clone())
     }
 
-    /// Records `approval` for the request `id`, if it still waits: the first answer takes it,
-    /// and any other finds it gone. Nothing is made until its requester confirms.
-    pub fn approve(&self, id: &str, approval: Approval) -> Option<PendingPairingRequest> {
+    /// Records `approval` for the request `id`, if it still waits and `code` is the one its
+    /// requester was told, as typed: the first answer takes it, and any other finds it gone. A
+    /// wrong code grants nothing; the [`MAX_WRONG_CODES`]th denies the request. Nothing is made
+    /// until its requester confirms.
+    pub fn approve(
+        &self,
+        id: &str,
+        code: &str,
+        approval: Approval,
+    ) -> Result<PendingPairingRequest, ApproveError> {
         let now = Instant::now();
         let mut requests = self.requests();
         let request = requests
             .iter_mut()
-            .find(|request| request.is_waiting(id, now))?;
+            .find(|request| request.is_waiting(id, now))
+            .ok_or(ApproveError::Gone)?;
+        let typed = Zeroizing::new(normalise_code(code));
+        if !bool::from(request.code.as_bytes().ct_eq(typed.as_bytes())) {
+            request.wrong_codes += 1;
+            if request.wrong_codes < MAX_WRONG_CODES {
+                return Err(ApproveError::WrongCode);
+            }
+            request.state = State::Denied {
+                until: now + self.lifetime,
+            };
+            let summary = request.summary.clone();
+            drop(requests);
+            self.changed.notify_all();
+            return Err(ApproveError::Denied(summary));
+        }
         request.state = State::Approved {
             approval,
             until: now + self.lifetime,
@@ -439,7 +484,7 @@ impl PairingRequests {
         let summary = request.summary.clone();
         drop(requests);
         self.changed.notify_all();
-        Some(summary)
+        Ok(summary)
     }
 
     /// Denies the request `id`, if it still waits.
@@ -749,7 +794,7 @@ fn new_code(requests: &[Request]) -> String {
             .iter()
             .map(|byte| CODE_ALPHABET[usize::from(*byte) % CODE_ALPHABET.len()] as char)
             .collect();
-        if requests.iter().all(|request| request.summary.code != code) {
+        if requests.iter().all(|request| *request.code != code) {
             return code;
         }
     }
@@ -766,6 +811,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::oauth::MAX_WRONG_CODES;
 
     fn ask(verifier: &str) -> PairingRequestAsk {
         PairingRequestAsk {
@@ -794,7 +840,9 @@ mod tests {
         let mut requests = PairingRequests::new(Duration::from_secs(60));
         requests.confirm_within = Duration::from_millis(50);
         let (begun, _) = requests.begin(&ask("v"), from(1)).unwrap();
-        requests.approve(&begun.id, approval()).unwrap();
+        requests
+            .approve(&begun.id, &begun.code, approval())
+            .unwrap();
         let PairingRequestState::Approved { token, .. } =
             requests.wait(&begun.id, "v", Duration::from_secs(1))
         else {
@@ -815,17 +863,89 @@ mod tests {
         let (approved, _) = requests.begin(&ask("a"), from(1)).unwrap();
         let (denied, _) = requests.begin(&ask("d"), from(2)).unwrap();
 
-        requests.approve(&approved.id, approval()).unwrap();
+        requests
+            .approve(&approved.id, &approved.code, approval())
+            .unwrap();
         requests.deny(&denied.id).unwrap();
 
         assert!(requests.deny(&approved.id).is_none());
-        assert!(requests.approve(&denied.id, approval()).is_none());
+        assert!(matches!(
+            requests.approve(&denied.id, &denied.code, approval()),
+            Err(ApproveError::Gone)
+        ));
         assert!(matches!(
             requests.wait(&approved.id, "a", Duration::from_secs(1)),
             PairingRequestState::Approved { .. }
         ));
         assert_eq!(
             requests.wait(&denied.id, "d", Duration::from_secs(1)),
+            PairingRequestState::Denied
+        );
+    }
+
+    #[test]
+    fn a_request_past_its_lifetime_takes_no_answer_even_before_it_is_swept() {
+        let requests = PairingRequests::new(Duration::from_millis(30));
+        let (approved, _) = requests.begin(&ask("a"), from(1)).unwrap();
+        let (denied, _) = requests.begin(&ask("d"), from(2)).unwrap();
+
+        std::thread::sleep(Duration::from_millis(60));
+
+        assert!(requests.waiting(&approved.id).is_none());
+        assert!(matches!(
+            requests.approve(&approved.id, &approved.code, approval()),
+            Err(ApproveError::Gone)
+        ));
+        assert!(requests.deny(&denied.id).is_none());
+    }
+
+    #[test]
+    fn only_the_requests_own_code_approves_it_however_it_is_typed() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        let (mine, _) = requests.begin(&ask("m"), from(1)).unwrap();
+        let (theirs, _) = requests.begin(&ask("t"), from(2)).unwrap();
+
+        // Another request's code is as wrong as any.
+        assert!(matches!(
+            requests.approve(&mine.id, &theirs.code, approval()),
+            Err(ApproveError::WrongCode)
+        ));
+        assert!(matches!(
+            requests.approve(&mine.id, "", approval()),
+            Err(ApproveError::WrongCode)
+        ));
+        let typed = format!(" {} ", mine.code.to_lowercase().replace('-', " "));
+        assert!(requests.approve(&mine.id, &typed, approval()).is_ok());
+    }
+
+    #[test]
+    fn too_many_wrong_codes_deny_the_request() {
+        let requests = PairingRequests::new(Duration::from_secs(60));
+        let (begun, _) = requests.begin(&ask("v"), from(1)).unwrap();
+        let wrong = if begun.code.starts_with('A') {
+            "BBBB-BBBB"
+        } else {
+            "AAAA-AAAA"
+        };
+
+        for _ in 1..MAX_WRONG_CODES {
+            assert!(matches!(
+                requests.approve(&begun.id, wrong, approval()),
+                Err(ApproveError::WrongCode)
+            ));
+        }
+        let last = requests.approve(&begun.id, wrong, approval());
+
+        assert!(
+            matches!(&last, Err(ApproveError::Denied(request)) if request.id == begun.id),
+            "{last:?}"
+        );
+        assert!(matches!(
+            requests.approve(&begun.id, &begun.code, approval()),
+            Err(ApproveError::Gone)
+        ));
+        assert_eq!(
+            requests.wait(&begun.id, "v", Duration::from_secs(1)),
             PairingRequestState::Denied
         );
     }

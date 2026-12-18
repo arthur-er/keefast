@@ -8,8 +8,9 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use keefast_agent::admin::{self, AdminReply, AdminRequest, PairingCreate};
@@ -17,7 +18,7 @@ use keefast_agent::approver_client::{AgentHost, AnswerPromptError, answer_pairin
 use keefast_agent::connect::{ConnectError, Home, Tool};
 use keefast_agent::host::HeadlessHost;
 use keefast_agent::listen::Listen;
-use keefast_agent::oauth::OAuthServer;
+use keefast_agent::oauth::{MAX_WRONG_CODES, OAuthServer};
 use keefast_agent::pairing_request::{PairingRequestAnswer, challenge_of};
 use keefast_agent::pairing_request_client::{
     PutBack, Refusal, RemoteConnectError, RemoteConnected, RemoteHost, RequestError, connect_tool,
@@ -44,6 +45,8 @@ struct Served {
     root: GroupId,
     home: tempfile::TempDir,
     file: VaultFile,
+    /// The code each request was given, by its id, as its requester was told it.
+    codes: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// A host started on `file`, unlocked, giving Approvers `timeout`.
@@ -126,7 +129,13 @@ impl Served {
             root,
             home: tempfile::tempdir().unwrap(),
             file,
+            codes: Arc::default(),
         }
+    }
+
+    /// The code the requester of `id` was given, as it printed it.
+    fn code_of(&self, id: &str) -> String {
+        self.codes.lock().unwrap()[id].clone()
     }
 
     fn url(&self, path: &str) -> String {
@@ -152,11 +161,24 @@ impl Served {
         ApproverStream {
             response,
             buffer: String::new(),
+            seen: String::new(),
         }
     }
 
-    /// Answers the pairing request `id` as the `laptop` Approver: the status and the reply.
-    async fn answer(&self, id: &str, answer: Value) -> (u16, String) {
+    /// Answers the pairing request `id` as the `laptop` Approver, typing the code its requester
+    /// printed when approving with none given: the status and the reply.
+    async fn answer(&self, id: &str, mut answer: Value) -> (u16, String) {
+        if answer["approve"] == true && answer.get("code").is_none() {
+            let code = self.codes.lock().unwrap().get(id).cloned();
+            if let Some(code) = code {
+                answer["code"] = Value::String(code);
+            }
+        }
+        self.answer_as_sent(id, answer).await
+    }
+
+    /// Answers the pairing request `id` as the `laptop` Approver with `answer` as it is.
+    async fn answer_as_sent(&self, id: &str, answer: Value) -> (u16, String) {
         let response = reqwest::Client::new()
             .post(self.url(&format!("/approver/pairing-requests/{id}")))
             .header("authorization", format!("Bearer {}", self.laptop))
@@ -196,7 +218,12 @@ impl Served {
             .await;
         assert_eq!(status, 201, "{reply}");
         let begun: Value = serde_json::from_str(&reply).unwrap();
-        begun["id"].as_str().unwrap().to_owned()
+        let id = begun["id"].as_str().unwrap().to_owned();
+        self.codes
+            .lock()
+            .unwrap()
+            .insert(id.clone(), begun["code"].as_str().unwrap().to_owned());
+        id
     }
 
     /// Waits for the request `id`'s answer as the holder of `verifier`.
@@ -231,16 +258,16 @@ impl Served {
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<Result<RemoteConnected, RemoteConnectError>>,
     ) {
-        self.connect_then(tool, name, |_, _| {})
+        self.connect_then(tool, name, |_, _, _| {})
     }
 
-    /// As [`Self::connect`], running `meanwhile` with the home directory and the request's id
-    /// once the code shows, before it waits for the answer.
+    /// As [`Self::connect`], running `meanwhile` with the home directory, the request's id and
+    /// its code once the code shows, before it waits for the answer.
     fn connect_then(
         &self,
         tool: Tool,
         name: &str,
-        meanwhile: impl FnOnce(&Path, &str) + Send + 'static,
+        meanwhile: impl FnOnce(&Path, &str, &str) + Send + 'static,
     ) -> (
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<Result<RemoteConnected, RemoteConnectError>>,
@@ -250,11 +277,16 @@ impl Served {
         let dir = self.home.path().to_owned();
         let remote = self.remote();
         let name = name.to_owned();
+        let given = Arc::clone(&self.codes);
         let running = tokio::task::spawn_blocking(move || {
             let mut meanwhile = Some(meanwhile);
             connect_tool(&home, tool, &remote, None, &name, &mut |request| {
+                given
+                    .lock()
+                    .unwrap()
+                    .insert(request.id.clone(), request.code.clone());
                 if let Some(meanwhile) = meanwhile.take() {
-                    meanwhile(&dir, &request.id);
+                    meanwhile(&dir, &request.id, &request.code);
                 }
                 shown.send(request.code.clone()).unwrap();
             })
@@ -308,13 +340,14 @@ fn pairing_on(host: &HeadlessHost, name: &str) -> Option<AgentPairing> {
         .cloned()
 }
 
-/// Approves the request `id` on `host` as `laptop`, with the default answer.
-fn approve_on(host: &HeadlessHost, id: &str) {
+/// Approves the request `id` on `host` as `laptop`, typing `code`, with the default answer.
+fn approve_on(host: &HeadlessHost, id: &str, code: &str) {
     host.answer_pairing_request(
         id,
         "laptop",
         &PairingRequestAnswer {
             approve: true,
+            code: code.to_owned(),
             ..PairingRequestAnswer::default()
         },
     )
@@ -331,6 +364,8 @@ async fn shown_code(codes: mpsc::Receiver<String>) -> String {
 struct ApproverStream {
     response: reqwest::Response,
     buffer: String,
+    /// Everything the stream sent so far, as it came.
+    seen: String,
 }
 
 impl ApproverStream {
@@ -358,6 +393,7 @@ impl ApproverStream {
                 .unwrap()
                 .expect("the stream stays open");
             self.buffer.push_str(&String::from_utf8_lossy(&chunk));
+            self.seen.push_str(&String::from_utf8_lossy(&chunk));
         }
     }
 }
@@ -392,8 +428,22 @@ fn standing(served: &Served, pairing: &AgentPairing) -> Vec<StandingApproval> {
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Whether `text` holds `code` in any form an Approver could read it in: as printed, without its
+/// dash, or in lower case.
+fn holds_code(text: &str, code: &str) -> bool {
+    let bare = code.replace('-', "");
+    let text = text.to_uppercase();
+    text.contains(code) || text.contains(&bare)
+}
+
+/// A code that isn't `code`: its first letter changed.
+fn not_the(code: &str) -> String {
+    let first = if code.starts_with('A') { 'B' } else { 'A' };
+    format!("{first}{}", &code[1..])
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn connect_shows_a_code_and_the_approver_shows_the_same_code_with_the_request() {
+async fn connect_shows_a_code_that_no_approver_is_shown_with_the_request() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
 
@@ -405,9 +455,11 @@ async fn connect_shows_a_code_and_the_approver_shows_the_same_code_with_the_requ
     let _ = running.await.unwrap();
 
     assert_eq!(event, "pairing_request");
-    let request = &offered["request"];
-    assert_eq!(request["code"], code.as_str());
     assert_eq!(code.len(), 9, "{code}");
+    let request = &offered["request"];
+    assert!(request.get("code").is_none(), "{request}");
+    approver.next().await;
+    assert!(!holds_code(&approver.seen, &code), "{}", approver.seen);
     assert_eq!(request["tool"], "cursor");
     assert_eq!(request["tool_name"], "Cursor");
     assert_eq!(request["name"], "build box");
@@ -424,6 +476,122 @@ async fn connect_shows_a_code_and_the_approver_shows_the_same_code_with_the_requ
         "the root Group, the Whole Vault: {paths:?}"
     );
     assert!(offered["seconds_left"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approver_approves_with_the_code_connect_printed_and_a_wrong_one_grants_nothing() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let (codes, running) = served.connect(Tool::Cursor, "build box");
+    let code = shown_code(codes).await;
+    let (_, offered) = approver.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+
+    let wrong = not_the(&code);
+    let (status, reply) = served
+        .answer(&id, json!({ "approve": true, "code": wrong }))
+        .await;
+    assert_eq!(status, 422, "{reply}");
+    let refused: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(refused["error"], "wrong_code");
+    assert!(!holds_code(&reply, &wrong), "{reply}");
+    assert!(served.pairing("build box").is_none());
+    assert!(served.pairing_names().is_empty());
+
+    // Typed as people type it: lower case, a space for the dash.
+    let typed = code.to_lowercase().replace('-', " ");
+    let (status, reply) = served
+        .answer(&id, json!({ "approve": true, "code": typed }))
+        .await;
+    assert_eq!(status, 204, "{reply}");
+    let connected = running.await.unwrap().unwrap();
+
+    assert_eq!(connected.pairing, "build box");
+    assert!(served.pairing("build box").is_some());
+    let log = served.log_text();
+    assert!(!holds_code(&log, &code), "{log}");
+    assert!(!holds_code(&log, &wrong), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_without_the_code_is_refused_and_the_request_waits_on() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let verifier = "a-requester-whose-code-nobody-typed";
+    let id = served.ask("build box", verifier).await;
+    approver.next().await;
+
+    for answer in [
+        json!({ "approve": true }),
+        json!({ "approve": true, "code": "" }),
+    ] {
+        let (status, reply) = served.answer_as_sent(&id, answer).await;
+        assert_eq!(status, 422, "{reply}");
+        assert!(reply.contains("wrong_code"), "{reply}");
+    }
+    assert!(served.pairing_names().is_empty());
+
+    // Still waiting: the right code approves it.
+    let (status, reply) = served.answer(&id, json!({ "approve": true })).await;
+    assert_eq!(status, 204, "{reply}");
+    let (_, answer) = served.wait(&id, verifier).await;
+    assert_eq!(answer["state"], "approved", "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn too_many_wrong_codes_deny_the_request_and_connect_is_told_it_was_denied() {
+    let served = Served::start(TIMEOUT).await;
+    let mut approver = served.approver_stream().await;
+    let (codes, running) = served.connect(Tool::Cursor, "build box");
+    let code = shown_code(codes).await;
+    let (_, offered) = approver.next().await;
+    let id = offered["id"].as_str().unwrap().to_owned();
+    let wrong = not_the(&code);
+
+    for attempt in 1..=MAX_WRONG_CODES {
+        let (status, reply) = served
+            .answer(&id, json!({ "approve": true, "code": wrong }))
+            .await;
+        if attempt < MAX_WRONG_CODES {
+            assert_eq!(status, 422, "attempt {attempt}: {reply}");
+        } else {
+            assert_eq!(status, 409, "attempt {attempt}: {reply}");
+            let refused: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(refused["error"], "denied", "{reply}");
+        }
+    }
+    // Denied: the right code is too late.
+    let (status, _) = served
+        .answer(&id, json!({ "approve": true, "code": code }))
+        .await;
+    assert_eq!(status, 409);
+    let error = running.await.unwrap().unwrap_err();
+    let (event, dismissed) = approver.next().await;
+
+    assert!(
+        matches!(error, RemoteConnectError::Request(RequestError::Denied)),
+        "{error:?}"
+    );
+    assert_eq!(event, "dismissed");
+    assert_eq!(dismissed["id"], id.as_str());
+    assert!(served.pairing_names().is_empty());
+    assert!(!Tool::Cursor.config_path(&served.home()).exists());
+    let denied = served.records(AuditAction::PairingRequest);
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0].outcome, AuditOutcome::Denied);
+    assert_eq!(denied[0].approver.as_deref(), Some("laptop"));
+    assert!(
+        denied[0]
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("wrong"),
+        "{:?}",
+        denied[0].reason
+    );
+    let log = served.log_text();
+    assert!(!holds_code(&log, &code), "{log}");
+    assert!(!holds_code(&log, &wrong), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -560,7 +728,9 @@ async fn the_token_is_handed_over_once_to_the_requester_and_paired_only_once_it_
     let begun: Value = serde_json::from_str(&reply).unwrap();
     let id = begun["id"].as_str().unwrap().to_owned();
     let (_, offered) = approver.next().await;
-    served.answer(&id, json!({ "approve": true })).await;
+    served
+        .answer(&id, json!({ "approve": true, "code": begun["code"] }))
+        .await;
     let stranger = served.wait(&id, "somebody-elses-guess").await;
     let first = served.wait(&id, verifier).await;
     let second = served.wait(&id, verifier).await;
@@ -571,7 +741,7 @@ async fn the_token_is_handed_over_once_to_the_requester_and_paired_only_once_it_
     let confirmed = served.confirm(&id, verifier, &token).await;
     let again = served.confirm(&id, verifier, &token).await;
 
-    assert_eq!(offered["request"]["code"], begun["code"]);
+    assert!(offered["request"].get("code").is_none(), "{offered}");
     assert_eq!(stranger.0, 404, "{}", stranger.1);
     assert!(stranger.1.get("token").is_none());
     assert_eq!(first.0, 200, "{}", first.1);
@@ -775,8 +945,8 @@ async fn a_vault_locked_before_the_requester_confirms_leaves_no_pairing_and_no_s
     let host = Arc::clone(&served.host);
 
     // Approved, then the host is locked before the requester takes the token and confirms.
-    let (codes, running) = served.connect_then(Tool::Cursor, "locked out", move |_, id| {
-        approve_on(&host, id);
+    let (codes, running) = served.connect_then(Tool::Cursor, "locked out", move |_, id, code| {
+        approve_on(&host, id, code);
         host.lock().unwrap();
     });
     shown_code(codes).await;
@@ -815,8 +985,8 @@ async fn a_pairing_that_cant_be_saved_at_confirmation_is_taken_back_and_the_conf
     let (locked_file, locked_dir) = (vault_file.clone(), vault_dir.clone());
 
     // Approved, then the Vault file stops taking saves.
-    let (codes, running) = served.connect_then(Tool::Cursor, "unsaved", move |_, id| {
-        approve_on(&host, id);
+    let (codes, running) = served.connect_then(Tool::Cursor, "unsaved", move |_, id, code| {
+        approve_on(&host, id, code);
         std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     });
@@ -875,7 +1045,7 @@ async fn a_config_that_cant_be_written_once_approved_is_never_confirmed_so_nothi
     let locked_dir = cursor_dir.clone();
 
     // Once it asked, the tool's directory stops taking new files.
-    let (codes, running) = served.connect_then(Tool::Cursor, "build box", move |_, _| {
+    let (codes, running) = served.connect_then(Tool::Cursor, "build box", move |_, _, _| {
         std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     });
     shown_code(codes).await;
@@ -1141,10 +1311,15 @@ async fn names_are_cut_short_and_stripped_of_hidden_characters_before_anyone_see
         .await;
     let (_, offered) = approver.next().await;
     let id = offered["id"].as_str().unwrap().to_owned();
+    let begun: Value = serde_json::from_str(&reply).unwrap();
     served
         .answer(
             &id,
-            json!({ "approve": true, "name": "\u{200F}ops\u{2068} box\u{FEFF}" }),
+            json!({
+                "approve": true,
+                "code": begun["code"],
+                "name": "\u{200F}ops\u{2068} box\u{FEFF}",
+            }),
         )
         .await;
     let handed = served.wait(&id, verifier).await;
@@ -1233,12 +1408,14 @@ async fn an_approvers_answer_to_a_locked_host_says_it_is_locked() {
         .unwrap();
 
     let laptop = served.laptop_host();
+    let code = served.code_of(&id);
     let answered = tokio::task::spawn_blocking(move || {
         answer_pairing_request(
             &laptop,
             &id,
             &PairingRequestAnswer {
                 approve: true,
+                code,
                 ..PairingRequestAnswer::default()
             },
         )
@@ -1578,14 +1755,18 @@ async fn connect_approved(
     approver: &mut ApproverStream,
     args: &[&str],
 ) -> (bool, String, String) {
-    let child = connect_command(served.home.path(), args)
+    let mut child = connect_command(served.home.path(), args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let (code, printed) = printed_code(&mut child).await;
     let (_, offered) = approver.next().await;
     served
-        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
+        .answer(
+            offered["id"].as_str().unwrap(),
+            json!({ "approve": true, "code": code }),
+        )
         .await;
     // Its dismissal.
     approver.next().await;
@@ -1594,16 +1775,39 @@ async fn connect_approved(
         .unwrap();
     (
         output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
+        printed.try_iter().collect::<Vec<_>>().join("\n"),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
 }
 
+/// The code `keefast-agent connect`, run as `child`, printed on its first line, and the lines it
+/// prints after, as they come.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn the_connect_command_shows_the_code_and_says_what_it_wrote_once_approved() {
+async fn printed_code(child: &mut std::process::Child) -> (String, mpsc::Receiver<String>) {
     use std::io::BufRead;
 
+    let (lines, printed) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let _ = lines.send(line.unwrap());
+        }
+    });
+    tokio::task::spawn_blocking(move || {
+        let line = printed.recv_timeout(Duration::from_secs(10)).unwrap();
+        let code = line
+            .strip_prefix("Code: ")
+            .unwrap_or_else(|| panic!("the code first: {line}"))
+            .to_owned();
+        (code, printed)
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connect_command_shows_the_code_to_type_and_says_what_it_wrote_once_approved() {
     let served = Served::start(TIMEOUT).await;
     let mut approver = served.approver_stream().await;
     let mut child = connect_command(
@@ -1620,39 +1824,29 @@ async fn the_connect_command_shows_the_code_and_says_what_it_wrote_once_approved
     .stderr(std::process::Stdio::piped())
     .spawn()
     .unwrap();
-    let (lines, printed) = mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout).lines() {
-            let _ = lines.send(line.unwrap());
-        }
-    });
 
+    let (code, printed) = printed_code(&mut child).await;
     let (_, offered) = approver.next().await;
-    let code_line = tokio::task::spawn_blocking(move || {
-        let line = printed.recv_timeout(Duration::from_secs(10)).unwrap();
-        (line, printed)
-    })
-    .await
-    .unwrap();
     served
-        .answer(offered["id"].as_str().unwrap(), json!({ "approve": true }))
+        .answer(
+            offered["id"].as_str().unwrap(),
+            json!({ "approve": true, "code": code }),
+        )
         .await;
     let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
         .await
         .unwrap();
-    let rest: Vec<String> = code_line.1.try_iter().collect();
+    let rest: Vec<String> = printed.try_iter().collect();
 
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        code_line.0,
-        format!("Code: {}", offered["request"]["code"].as_str().unwrap())
-    );
+    assert_eq!(code.len(), 9, "{code}");
     let said = rest.join("\n");
+    assert!(said.contains("Type this code into keefast"), "{said}");
+    assert!(!said.contains("shows this"), "nothing to compare: {said}");
     assert!(said.contains("Connected Codex"), "{said}");
     assert!(said.contains("“ci runner”"), "{said}");
     assert!(!said.contains("kfa_"), "the token is never printed: {said}");

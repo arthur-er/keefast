@@ -59,8 +59,8 @@ const REFRESH_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_CONSENTS: usize = 8;
 /// How many of them one source may keep waiting, so that it can't crowd out the others.
 pub const MAX_CONSENTS_PER_SOURCE: usize = 2;
-/// Wrong codes typed for one consent before it is denied.
-const MAX_WRONG_CODES: u32 = 5;
+/// Wrong codes typed for one consent, or one pairing request, before it is denied.
+pub const MAX_WRONG_CODES: u32 = 5;
 /// Registered clients kept; past this, the oldest never approved are forgotten.
 const MAX_CLIENTS: usize = 256;
 /// A client never approved within this long is forgotten when room is needed.
@@ -1106,7 +1106,7 @@ pub fn format_code(code: &str) -> String {
 }
 
 /// A code as typed: upper case, without dashes or spaces.
-fn normalise_code(code: &str) -> String {
+pub(crate) fn normalise_code(code: &str) -> String {
     code.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase())

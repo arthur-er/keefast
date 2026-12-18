@@ -130,7 +130,7 @@ export function commandLine(command: readonly string[]): string {
     .join(" ");
 }
 
-/** A consent code as typed: upper case, without dashes or spaces, at most 8 letters. */
+/** A consent or pairing request code as typed: upper case, without dashes or spaces, at most 8 letters. */
 export function normaliseCode(typed: string): string {
   return typed
     .toUpperCase()

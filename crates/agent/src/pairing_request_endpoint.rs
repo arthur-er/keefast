@@ -22,9 +22,11 @@
 //!   config holds it, makes the pairing: `200` with its name, the same when repeated; `404` when there is
 //!   no token waiting to be confirmed, `409` while another confirmation makes it, `422` when a
 //!   Group chosen is gone, `503` while locked, `500` when it couldn't be saved.
-//! - `POST /approver/pairing-requests/<id>`, with a paired Approver's token, answers the request:
-//!   `204`, `409` once it is answered or expired, `422` naming a Group the Vault hasn't, `503`
-//!   while locked.
+//! - `POST /approver/pairing-requests/<id>`, with a paired Approver's token, answers the request;
+//!   approving takes the code its requester printed: `204`, `422` `wrong_code` for any other code
+//!   (none included), `409` `denied` when that wrong code was one too many and denied the request,
+//!   `409` once it is answered or expired, `422` naming a Group the Vault hasn't, `503` while
+//!   locked.
 
 use std::sync::Arc;
 
@@ -261,7 +263,8 @@ async fn answer(
         return refusal(
             StatusCode::BAD_REQUEST,
             "bad_request",
-            "keefast expected {\"approve\": bool, \"name\", \"scope\", \"unattended\", \"shells\"}"
+            "keefast expected {\"approve\": bool, \"code\", \"name\", \"scope\", \"unattended\", \
+             \"shells\"}"
                 .to_owned(),
         );
     };
@@ -285,6 +288,8 @@ async fn answer(
         PairingAnswerError::NoAgentGroup | PairingAnswerError::NoGroup(_) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "pairing")
         }
+        PairingAnswerError::WrongCode => (StatusCode::UNPROCESSABLE_ENTITY, "wrong_code"),
+        PairingAnswerError::TooManyWrongCodes => (StatusCode::CONFLICT, "denied"),
     };
     refusal(status, kind, error.to_string())
 }

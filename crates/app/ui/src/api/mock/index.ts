@@ -15,7 +15,8 @@
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-many"
 //     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
-//     | "agentPairingRequest")   (Cursor on another machine asking the build server for a pairing)
+//     | "agentPairingRequest")   (Cursor on another machine asking the build server for a pairing;
+//       the code keefast-agent connect printed there is W4TN-8HRC)
 //   __keefastMock.reset()
 //   __keefastMock.dropFiles(["qr.png"], x, y)   (files dropped from the desktop at a point of the
 //     window; dragging real files onto the page does the same. "blank.png" has no QR code in it)
@@ -85,6 +86,7 @@ import {
   type MockVault,
 } from "./data";
 import { onSmartList } from "@/shell/smartLists";
+import { normaliseCode } from "@/screens/dialogs/logic";
 
 import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene } from "./plugin-store";
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
@@ -341,7 +343,9 @@ interface MockState {
   agentHosts: AgentHostView[];
   agentPrompts: (Omit<PendingAgentPrompt, "more">)[];
   agentConsents: (Omit<PendingAgentConsent, "more">)[];
-  agentPairingRequests: (Omit<PendingAgentPairingRequest, "more">)[];
+  /** As the host holds them: with the code only their requester was told, and the wrong codes
+   * typed so far, neither of which an Approver is sent. */
+  agentPairingRequests: (Omit<PendingAgentPairingRequest, "more"> & { code: string; wrongCodes: number })[];
   /** The pairing requests this desktop made to connect a tool to a host, until answered: how to
    * settle each one's wait. */
   requested: Map<string, { tool: AiTool; hostName: string; settle: (approved: string | null) => void }>;
@@ -2442,9 +2446,19 @@ export function createMockBackend(): Backend & {
       if (state.agentPrompts.length === before) throw new MockError("conflict", "Another Approver answered first, or the request timed out.");
       return null;
     }),
-    answerAgentPairingRequest: command((host, id, approve, name) => {
+    answerAgentPairingRequest: command((host, id, approve, code, name) => {
       const request = state.agentPairingRequests.find((r) => r.host === host && r.id === id);
       if (!request) throw new MockError("conflict", "That request was answered already, or it expired: run keefast-agent connect again.");
+      // As the host does: approving takes the request's own code, which the app sends itself for
+      // a request it started; five wrong ones deny it.
+      const typed = request.startedHere ? request.code : code;
+      if (approve && normaliseCode(typed) !== normaliseCode(request.code)) {
+        request.wrongCodes += 1;
+        if (request.wrongCodes < 5) throw new MockError("invalid", "That isn't the code keefast-agent connect printed: type the code it printed.");
+        state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
+        changed();
+        throw new MockError("conflict", "The code was typed wrong too many times, so keefast denied the request: run keefast-agent connect again.");
+      }
       state.agentPairingRequests = state.agentPairingRequests.filter((r) => r !== request);
       state.requested.get(id)?.settle(approve ? name.trim() || request.name : null);
       changed();
@@ -2473,6 +2487,7 @@ export function createMockBackend(): Backend & {
         agentGroup: v?.agentGroup ?? null,
         expires: Date.now() / 1000 + 60,
         startedHere: true,
+        wrongCodes: 0,
       };
       state.requested.set(id, { tool, hostName: known.name, settle: () => {} });
       // This desktop is one of the host's Approvers: the request comes to it too.
@@ -2790,7 +2805,9 @@ export function createMockBackend(): Backend & {
   /** The pairing request to show: the oldest this desktop made, else the oldest. */
   function frontPairingRequest(): PendingAgentPairingRequest | null {
     const front = state.agentPairingRequests.find((r) => r.startedHere) ?? state.agentPairingRequests[0];
-    return front ? { ...front, more: state.agentPairingRequests.length - 1 } : null;
+    if (!front) return null;
+    const { code: _code, wrongCodes: _wrongCodes, ...shown } = front;
+    return { ...shown, more: state.agentPairingRequests.length - 1 };
   }
 
   /** Cursor on another machine asking the build server for an Agent pairing, forgotten after a
@@ -2812,6 +2829,7 @@ export function createMockBackend(): Backend & {
       agentGroup: v?.agentGroup ?? null,
       expires: Date.now() / 1000 + 60,
       startedHere: false,
+      wrongCodes: 0,
     };
     state.agentPairingRequests.push(request);
     setTimeout(() => {

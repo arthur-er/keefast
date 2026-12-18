@@ -304,8 +304,8 @@ fn connect_tool(args: &[String]) -> Result<(), String> {
     let connected = connect_tool(&home, tool, &remote, ca, &name, &mut |request| {
         println!("Code: {}", request.code);
         println!(
-            "Approve the request on a desktop keefast that approves for {host}, if it shows this \
-             code. It waits {} seconds.",
+            "Type this code into keefast on a desktop that approves for {host} to approve the \
+             request: nobody else is told it. It waits {} seconds.",
             request.seconds_left
         );
     });

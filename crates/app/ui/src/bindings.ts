@@ -633,10 +633,11 @@ export const commands = {
 	 *  Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
 	 *  of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
 	 *  Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
-	 *  shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Denying
-	 *  tells the requester so.
+	 *  shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Approving
+	 *  takes the `code` `keefast-agent connect` printed, as typed, unless this desktop started the
+	 *  request: then it sends its own. Denying takes no code, and tells the requester so.
 	 */
-	answerAgentPairingRequest: (host: string, id: string, approve: boolean, name: string, scope: GroupId[], unattended: boolean, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_pairing_request", { host, id, approve, name, scope, unattended, shells })),
+	answerAgentPairingRequest: (host: string, id: string, approve: boolean, code: string, name: string, scope: GroupId[], unattended: boolean, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_pairing_request", { host, id, approve, code, name, scope, unattended, shells })),
 	/**  The Activity of the Agent host `host`: its audit log's latest records, newest first. */
 	getAgentActivity: (host: string) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_agent_activity", { host })),
 	/**
@@ -659,7 +660,7 @@ export const commands = {
 	disconnectAiTool: (vault: VaultId, tool: AiTool, pairing: string) => typedError<DisconnectedAiTool, ApiError>(__TAURI_INVOKE("disconnect_ai_tool", { vault, tool, pairing })),
 	/**
 	 *  Asks the Agent host `host` for an Agent pairing for `tool` on this machine, called `name`
-	 *  (the tool's name if empty), and gives the code to compare with the one the Approver shows.
+	 *  (the tool's name if empty), and gives the code to type into another Approver of the host.
 	 *  Its tool's config is checked first; nothing is written until `finish_ai_tool_pairing`.
 	 */
 	requestAiToolPairing: (host: string, tool: AiTool, name: string) => typedError<RequestedAiToolPairing, ApiError>(__TAURI_INVOKE("request_ai_tool_pairing", { host, tool, name })),
@@ -1909,8 +1910,8 @@ export type PendingAgentConsent = {
 
 /**
  *  A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
- *  connect`), which this Approver may approve if `code` is the one the requester shows: the
- *  oldest one waiting, once no prompt does. The tool, the name and the address are what the
+ *  connect`), which this Approver approves with the code the requester printed: the oldest one
+ *  waiting, once no prompt does. The tool, the name and the address are what the
  *  requester and the host say, unverified.
  */
 export type PendingAgentPairingRequest = {
@@ -1918,8 +1919,6 @@ export type PendingAgentPairingRequest = {
 	/**  The Agent host asking, by its id and the name the user gave it. */
 	host: string,
 	hostName: string,
-	/**  The code the requester shows, as people read it: `ABCD-EFGH`. */
-	code: string,
 	/**  The tool, by its id and its name: the requester's claim. */
 	tool: string,
 	toolName: string,
@@ -1939,9 +1938,10 @@ export type PendingAgentPairingRequest = {
 	/**  How many pairing requests wait besides this one. */
 	more: number,
 	/**
-	 *  Whether this desktop asked for it, connecting a tool on this computer. Any other came
-	 *  from another machine, or from someone else: its code is to be compared with the one
-	 *  `keefast-agent connect` showed.
+	 *  Whether this desktop asked for it, connecting a tool on this computer: approving it sends
+	 *  the code this desktop was given, with nothing to type. Any other came from another
+	 *  machine, or from someone else: approving it takes the code `keefast-agent connect`
+	 *  printed, typed, which no Approver is ever told.
 	 */
 	startedHere: boolean,
 };
@@ -2184,12 +2184,18 @@ export type RememberedAccessView = {
 /**  A pending browser request, by number. Answer the one in the snapshot. */
 export type RequestId = number;
 
-/**  A pairing request asked of a host: the code to compare with the Approver's. */
+/**
+ *  A pairing request asked of a host: the code to type into another Approver of it, as this
+ *  desktop's own Approver dialog sends it itself.
+ */
 export type RequestedAiToolPairing = {
 	/**  The request, for `finish_ai_tool_pairing` and `cancel_ai_tool_pairing`. */
 	request: string,
 	hostName: string,
-	/**  The code the Approver shows with the request, as people read it: `ABCD-EFGH`. */
+	/**
+	 *  The code the host gave the request, as people read it: `ABCD-EFGH`. No Approver is told
+	 *  it.
+	 */
 	code: string,
 	/**  How many seconds the Approvers have to answer. */
 	secondsLeft: number,

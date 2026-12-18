@@ -4,7 +4,9 @@
 //!
 //! - **The host makes the pairing, not this desktop, and only once the config holds it.** The
 //!   desktop asks the host for one and shows the code; the host offers the request to its
-//!   Approvers, this desktop among them, which answer the three Connect questions. Approved, the
+//!   Approvers, without the code, this desktop among them, which answer the three Connect
+//!   questions. Approving it here sends the code this desktop holds; on another Approver, the user
+//!   types the code shown. Approved, the
 //!   host hands the token over once; the desktop writes the config, then confirms, and only then
 //!   does the host make the pairing. A config that couldn't be written, a request given up on,
 //!   or a confirmation refused leaves nothing in the host's Vault.
@@ -33,14 +35,16 @@ use crate::agent_hosts::{self, Requested};
 use crate::core::AppCore;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
-/// A pairing request asked of a host: the code to compare with the Approver's.
+/// A pairing request asked of a host: the code to type into another Approver of it, as this
+/// desktop's own Approver dialog sends it itself.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestedAiToolPairing {
     /// The request, for `finish_ai_tool_pairing` and `cancel_ai_tool_pairing`.
     pub request: String,
     pub host_name: String,
-    /// The code the Approver shows with the request, as people read it: `ABCD-EFGH`.
+    /// The code the host gave the request, as people read it: `ABCD-EFGH`. No Approver is told
+    /// it.
     pub code: String,
     /// How many seconds the Approvers have to answer.
     pub seconds_left: u32,
@@ -254,17 +258,14 @@ pub fn cancel(core: &AppCore, id: &str) {
     };
     let deny = PairingRequestAnswer {
         approve: false,
-        name: String::new(),
-        scope: Vec::new(),
-        unattended: false,
-        shells: false,
+        ..PairingRequestAnswer::default()
     };
     // Best effort: another Approver may have answered it, or it may not be offered here.
     let _ = agent_hosts::answer_agent_pairing_request(core, &host, id, &deny);
 }
 
 /// Asks the Agent host `host` for an Agent pairing for `tool` on this machine, called `name`
-/// (the tool's name if empty), and gives the code to compare with the one the Approver shows.
+/// (the tool's name if empty), and gives the code to type into another Approver of the host.
 /// Its tool's config is checked first; nothing is written until `finish_ai_tool_pairing`.
 #[tauri::command]
 #[specta::specta]
@@ -381,6 +382,17 @@ mod tests {
                             r#"{"id":"r1","code":"ABCD-EFGH","seconds_left":60}"#,
                         ),
                         "/connect/requests/r1/wait" => ("200 OK", wait),
+                        // An Approver's answers: taken, the code wrong, the code wrong once too
+                        // often.
+                        "/approver/pairing-requests/r1" => ("204 No Content", ""),
+                        "/approver/pairing-requests/wrong" => (
+                            "422 Unprocessable Entity",
+                            r#"{"error":"wrong_code","message":"that isn't the code keefast-agent connect printed: type the code it printed"}"#,
+                        ),
+                        "/approver/pairing-requests/denied" => (
+                            "409 Conflict",
+                            r#"{"error":"denied","message":"the code was typed wrong too many times, so keefast denied the request: run keefast-agent connect again"}"#,
+                        ),
                         "/connect/requests/r1/confirm" => {
                             confirmed += 1;
                             confirms[(confirmed - 1).min(confirms.len() - 1)]
@@ -411,6 +423,19 @@ mod tests {
 
         fn asked(&self) -> Vec<String> {
             self.asked.lock().unwrap().clone()
+        }
+
+        /// The answers sent for the pairing request `id`, as JSON.
+        fn answers(&self, id: &str) -> Vec<serde_json::Value> {
+            let path = format!("/approver/pairing-requests/{id}");
+            let asked = self.asked();
+            let bodies = self.bodies.lock().unwrap().clone();
+            asked
+                .iter()
+                .zip(bodies)
+                .filter(|(asked, _)| **asked == path)
+                .map(|(_, body)| serde_json::from_str(&body).unwrap())
+                .collect()
         }
 
         fn confirmed(&self) -> bool {
@@ -693,7 +718,6 @@ mod tests {
                 id: "r1".to_owned(),
                 seconds_left: 60,
                 request: PairingRequestPrompt {
-                    code: "ABCD-EFGH".to_owned(),
                     tool: "cursor".to_owned(),
                     tool_name: "Cursor".to_owned(),
                     name: "Cursor".to_owned(),
@@ -806,6 +830,123 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    /// The host offering its Approvers the pairing request `id` for Cursor, from `192.0.2.7`.
+    fn offered(id: &str) -> ApproverClientEvent {
+        ApproverClientEvent::PairingRequest {
+            id: id.to_owned(),
+            seconds_left: 60,
+            request: PairingRequestPrompt {
+                tool: "cursor".to_owned(),
+                tool_name: "Cursor".to_owned(),
+                name: "Cursor".to_owned(),
+                source: Some("192.0.2.7".to_owned()),
+                groups: Vec::new(),
+                agent_group: None,
+            },
+        }
+    }
+
+    fn approving(code: &str) -> PairingRequestAnswer {
+        PairingRequestAnswer {
+            approve: true,
+            code: code.to_owned(),
+            ..PairingRequestAnswer::default()
+        }
+    }
+
+    #[test]
+    fn a_request_started_here_is_approved_with_its_own_code_and_nothing_typed() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        let home_dir = tempfile::tempdir().unwrap();
+        let begun = request(&core, &Home::at(home_dir.path()), &id, AiTool::Cursor, "").unwrap();
+        agent_hosts::heard(&core, &id, offered(&begun.request));
+
+        // What the dialog shows carries no code: the host never sent one.
+        let shown = {
+            let hosts = core.agent_hosts();
+            let front = hosts.front_pairing_request().unwrap();
+            super::super::agent_hosts::PendingAgentPairingRequest::of(
+                front,
+                0,
+                hosts.started_here(front),
+            )
+        };
+        let shown = serde_json::to_value(shown).unwrap();
+        assert_eq!(shown["startedHere"], true);
+        assert!(shown.get("code").is_none(), "{shown}");
+
+        agent_hosts::answer_agent_pairing_request(&core, &id, &begun.request, &approving(""))
+            .unwrap();
+
+        let answers = host.answers(&begun.request);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["approve"], true);
+        assert_eq!(answers[0]["code"], begun.code.as_str());
+    }
+
+    #[test]
+    fn a_request_from_elsewhere_is_approved_with_the_code_typed() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        agent_hosts::heard(&core, &id, offered("r1"));
+        {
+            let hosts = core.agent_hosts();
+            assert!(!hosts.started_here(hosts.front_pairing_request().unwrap()));
+        }
+
+        agent_hosts::answer_agent_pairing_request(&core, &id, "r1", &approving("wxyz wxyz"))
+            .unwrap();
+
+        assert_eq!(host.answers("r1")[0]["code"], "wxyz wxyz");
+    }
+
+    #[test]
+    fn a_wrong_code_keeps_the_request_waiting_and_says_so() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        agent_hosts::heard(&core, &id, offered("wrong"));
+
+        let error =
+            agent_hosts::answer_agent_pairing_request(&core, &id, "wrong", &approving("AAAA-AAAA"))
+                .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Invalid);
+        assert!(
+            error.message.contains("isn't the code"),
+            "{}",
+            error.message
+        );
+        assert_eq!(core.agent_hosts().pairing_requests_waiting(), 1);
+    }
+
+    #[test]
+    fn a_request_denied_for_too_many_wrong_codes_goes_and_says_why() {
+        let (core, _) = core();
+        let host = FakeHost::answering(APPROVED);
+        let id = added(&core, &host.url);
+        agent_hosts::heard(&core, &id, offered("denied"));
+
+        let error = agent_hosts::answer_agent_pairing_request(
+            &core,
+            &id,
+            "denied",
+            &approving("AAAA-AAAA"),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert!(
+            error.message.contains("wrong too many times"),
+            "{}",
+            error.message
+        );
+        assert_eq!(core.agent_hosts().pairing_requests_waiting(), 0);
+    }
+
     #[test]
     fn requests_made_here_are_marked_shown_first_and_few_are_kept() {
         let (core, _) = core();
@@ -813,11 +954,10 @@ mod tests {
         let id = added(&core, &host.url);
         let home_dir = tempfile::tempdir().unwrap();
         let home = Home::at(home_dir.path());
-        let offered = |request: &str, code: &str| ApproverClientEvent::PairingRequest {
+        let offered = |request: &str, _from: &str| ApproverClientEvent::PairingRequest {
             id: request.to_owned(),
             seconds_left: 60,
             request: PairingRequestPrompt {
-                code: code.to_owned(),
                 tool: "cursor".to_owned(),
                 tool_name: "Cursor".to_owned(),
                 name: "Cursor".to_owned(),
@@ -834,7 +974,7 @@ mod tests {
         {
             let hosts = core.agent_hosts();
             let front = hosts.front_pairing_request().unwrap();
-            assert_eq!(front.request.code, "ABCD-EFGH");
+            assert_eq!(front.id, begun.request);
             assert!(hosts.started_here(front));
         }
         agent_hosts::heard(
@@ -847,7 +987,7 @@ mod tests {
         {
             let hosts = core.agent_hosts();
             let front = hosts.front_pairing_request().unwrap();
-            assert_eq!(front.request.code, "WXYZ-WXYZ");
+            assert_eq!(front.id, "stranger");
             assert!(!hosts.started_here(front));
         }
 
@@ -903,7 +1043,6 @@ mod tests {
             id: "r1".to_owned(),
             seconds_left: 60,
             request: PairingRequestPrompt {
-                code: "ABCD-EFGH".to_owned(),
                 tool: "cursor".to_owned(),
                 tool_name: "Cursor".to_owned(),
                 name: "Cursor".to_owned(),
@@ -918,10 +1057,7 @@ mod tests {
         {
             let hosts = core.agent_hosts();
             assert_eq!(hosts.pairing_requests_waiting(), 1);
-            assert_eq!(
-                hosts.front_pairing_request().unwrap().request.code,
-                "ABCD-EFGH"
-            );
+            assert_eq!(hosts.front_pairing_request().unwrap().id, "r1");
         }
 
         agent_hosts::heard(
@@ -945,7 +1081,6 @@ mod tests {
                 id: "r1".to_owned(),
                 seconds_left: 60,
                 request: PairingRequestPrompt {
-                    code: "ABCD-EFGH".to_owned(),
                     tool: "cursor".to_owned(),
                     tool_name: "Cursor".to_owned(),
                     name: "Cursor".to_owned(),
@@ -955,13 +1090,7 @@ mod tests {
                 },
             },
         );
-        let answer = PairingRequestAnswer {
-            approve: true,
-            name: String::new(),
-            scope: Vec::new(),
-            unattended: false,
-            shells: false,
-        };
+        let answer = approving("ABCD-EFGH");
 
         let error =
             agent_hosts::answer_agent_pairing_request(&core, &id, "r1", &answer).unwrap_err();

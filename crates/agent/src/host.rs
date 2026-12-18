@@ -34,9 +34,9 @@ use crate::oauth::{
     ConsentError, IssuedTokens, OAuthServer, PendingConsent, TokenError, TokenRequest,
 };
 use crate::pairing_request::{
-    Approval, BegunPairingRequest, ConfirmStep, ConfirmedPairing, PairingRequestAnswer,
-    PairingRequestAsk, PairingRequestError, PairingRequestPrompt, PairingRequestState,
-    PairingRequests, PendingPairingRequest, RequestGroup, shown_name,
+    Approval, ApproveError, BegunPairingRequest, ConfirmStep, ConfirmedPairing,
+    PairingRequestAnswer, PairingRequestAsk, PairingRequestError, PairingRequestPrompt,
+    PairingRequestState, PairingRequests, PendingPairingRequest, RequestGroup, shown_name,
 };
 use crate::{
     AgentError, AgentPairingId, AgentReply, AgentRequest, AgentSession, AgentSettings,
@@ -124,6 +124,13 @@ pub enum PairingAnswerError {
     NoAgentGroup,
     #[error("the Vault has no Group {0} outside the Recycle Bin")]
     NoGroup(String),
+    #[error("that isn't the code keefast-agent connect printed: type the code it printed")]
+    WrongCode,
+    #[error(
+        "the code was typed wrong too many times, so keefast denied the request: run \
+         keefast-agent connect again"
+    )]
+    TooManyWrongCodes,
 }
 
 /// Why a requester's confirmation made no pairing. Unless the request is gone, it may confirm
@@ -665,7 +672,6 @@ impl HeadlessHost {
         self.approvers.offer_pairing_request(
             &begun.id,
             PairingRequestPrompt {
-                code: begun.code.clone(),
                 tool: request.tool.id().to_owned(),
                 tool_name: request.tool.name().to_owned(),
                 name: request.name.clone(),
@@ -679,10 +685,12 @@ impl HeadlessHost {
     }
 
     /// Answers the pairing request an Approver called `approver` was shown as `id`. Approving
-    /// records what the Approver chose, in memory: the name, the Pairing scope, and whether it
-    /// works unattended, with or without shells and interpreters. Nothing is made yet: the
-    /// pairing is made once its requester takes the token and confirms it wrote it. The first
-    /// answer wins; any other finds the request gone.
+    /// takes the code its requester printed, as the user typed it: a wrong one grants nothing,
+    /// and too many deny the request. It records what the Approver chose, in memory: the name,
+    /// the Pairing scope, and whether it works unattended, with or without shells and
+    /// interpreters. Nothing is made yet: the pairing is made once its requester takes the token
+    /// and confirms it wrote it. The first answer wins; any other finds the request gone. Denying
+    /// takes no code.
     pub fn answer_pairing_request(
         &self,
         id: &str,
@@ -717,10 +725,20 @@ impl HeadlessHost {
             shells: answer.unattended && answer.shells,
             approver: approver.to_owned(),
         };
-        let request = self
-            .pairing_requests
-            .approve(id, approval)
-            .ok_or(PairingAnswerError::Gone)?;
+        let request = match self.pairing_requests.approve(id, &answer.code, approval) {
+            Ok(request) => request,
+            Err(ApproveError::Gone) => return Err(PairingAnswerError::Gone),
+            Err(ApproveError::WrongCode) => return Err(PairingAnswerError::WrongCode),
+            Err(ApproveError::Denied(request)) => {
+                self.approvers.withdraw(id);
+                let mut record = self.request_record(AuditAction::PairingRequest, Some(&request));
+                record.outcome = AuditOutcome::Denied;
+                record.reason = Some("denied: the code was typed wrong too many times".to_owned());
+                record.approver = Some(approver.to_owned());
+                self.audit_log.record(record);
+                return Err(PairingAnswerError::TooManyWrongCodes);
+            }
+        };
         self.approvers.withdraw(id);
         let mut record = self.request_record(AuditAction::PairingRequest, Some(&request));
         record.reason = Some("approved by an Approver".to_owned());

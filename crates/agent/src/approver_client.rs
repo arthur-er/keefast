@@ -107,6 +107,10 @@ pub enum AnswerPromptError {
     /// Reached, but the host couldn't act on it, such as while it is locked: what it said.
     #[error("the Agent host couldn't take the answer: {0}")]
     Failed(String),
+    /// The answer was refused, and the host denied what it answered: a pairing request whose
+    /// code was typed wrong once too often. The host's reason.
+    #[error("{0}")]
+    Denied(String),
 }
 
 /// The longest a stream stays open before it is opened afresh: a connection that died without
@@ -204,15 +208,21 @@ fn post_answer(host: &AgentHost, path: &str, body: String) -> Result<(), AnswerP
     match response.status().as_u16() {
         200..=299 => Ok(()),
         401 => Err(AnswerPromptError::Unpaired),
-        409 => Err(AnswerPromptError::Gone),
         status => {
-            let message = response
+            let refusal = response
                 .body_mut()
                 .read_to_string()
                 .ok()
-                .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+                .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok());
+            let message = refusal
+                .as_ref()
                 .and_then(|body| body["message"].as_str().map(str::to_owned));
+            let denied = refusal
+                .as_ref()
+                .is_some_and(|body| body["error"] == "denied");
             match message {
+                Some(message) if status == 409 && denied => Err(AnswerPromptError::Denied(message)),
+                _ if status == 409 => Err(AnswerPromptError::Gone),
                 Some(message) if (400..500).contains(&status) => {
                     Err(AnswerPromptError::Refused(message))
                 }

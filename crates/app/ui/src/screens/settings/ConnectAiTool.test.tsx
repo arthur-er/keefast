@@ -237,7 +237,7 @@ describe("connecting a tool to an Agent host", () => {
     expect(screen.queryByRole("radiogroup", { name: "Connect to" })).toBeNull();
   });
 
-  it("asks the host, shows the code to compare, and says what keefast wrote once approved", async () => {
+  it("asks the host, shows the code to type on another Approver, and says what keefast wrote once approved", async () => {
     vi.mocked(api.getAgentHosts).mockResolvedValue([buildServer]);
     vi.mocked(api.requestAiToolPairing).mockResolvedValue({ request: "r1", hostName: "Build server", code: "ABCD-EFGH", secondsLeft: 60 });
     let approve: (connected: ConnectedRemoteAiTool) => void = () => {};
@@ -252,7 +252,7 @@ describe("connecting a tool to an Agent host", () => {
     expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
     expect(api.requestAiToolPairing).toHaveBeenCalledWith("h1", "cursor", "");
     expect(api.finishAiToolPairing).toHaveBeenCalledWith("r1");
-    expect(screen.getByText(/Approve it on an Approver of Build server/)).toBeTruthy();
+    expect(screen.getByText(/Approve it here, with nothing to type, or type this code into another Approver of Build server/)).toBeTruthy();
 
     approve(connectedRemote);
     await screen.findByText("Cursor is connected");

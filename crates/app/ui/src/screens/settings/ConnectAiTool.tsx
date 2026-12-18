@@ -10,8 +10,9 @@
 //
 // A tool that can reach a Headless host may be connected instead to an Agent host this desktop
 // is an Approver for (ticket #225): the dialog asks the host for a pairing, as
-// `keefast-agent connect` does, shows the code, and writes the config once an Approver of the
-// host, this desktop among them, approves. The host's Approver answers the three questions, so
+// `keefast-agent connect` does, and writes the config once an Approver of the host approves:
+// this desktop, which sends the request's code itself, or another, where the user types the code
+// the dialog shows. The host's Approver answers the three questions, so
 // the dialog doesn't ask them.
 
 import { useState } from "react";
@@ -276,7 +277,7 @@ export function ConnectDialog({
         open
         onOpenChange={(next) => next || close()}
         title={`Connect ${toolName} to ${requested.hostName}`}
-        description={`Approve it on an Approver of ${requested.hostName} if it shows this code. keefast writes the config once it is approved.`}
+        description={`Approve it here, with nothing to type, or type this code into another Approver of ${requested.hostName}. keefast writes the config once it is approved.`}
         footer={
           <Button variant="ghost" onClick={close}>
             Cancel

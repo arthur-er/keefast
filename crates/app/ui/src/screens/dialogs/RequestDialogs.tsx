@@ -771,27 +771,38 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
 }
 
 /** A tool on another machine asking an Agent host for an Agent pairing (`keefast-agent connect`):
- * the code to compare with the one the requester shows, the tool, name and address as what the
- * request claims, and Connect's three questions: the Pairing scope (nothing ticked: its own
- * subgroup alone), Unattended, off, and, with it, the shells box, unticked. */
+ * the tool, name and address as what the request claims, and Connect's three questions: the Pairing
+ * scope (nothing ticked: its own subgroup alone), Unattended, off, and, with it, the shells box,
+ * unticked. A request this keefast didn't start takes the code `keefast-agent connect` printed,
+ * typed: no Approver is ever told it, so only whoever started the request can approve it, and the
+ * host checks it. Enter in the code field approves, as nothing is granted without the right code; a
+ * wrong code says so and lets the user try again, until too many deny the request. A request this
+ * keefast's Connect started has nothing to type, as the app sends its own code, and no Enter
+ * shortcut: approving it takes a click. */
 function AgentPairingRequestDialog({ request }: { request: NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]> }) {
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [name, setName] = useState(request.name);
   const [scope, setScope] = useState<GroupId[]>([]);
   const [unattended, setUnattended] = useState(false);
   const [shells, setShells] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   const armed = useArmed();
   const now = useNow(1000);
   const left = secondsLeft(request.expires, now);
   const settings = { agentGroup: request.agentGroup, agentGroupName: null, groups: request.groups, pairings: [], gateways: [] };
   const agentGroup = request.groups.find((group) => group.id === request.agentGroup);
   const ready = request.agentGroup !== null;
+  // A request started here sends no code: the app sends the one it was given.
+  const typed = request.startedHere ? "" : normaliseCode(code);
+  const complete = request.startedHere || typed.length === 8;
   const approve = async () => {
-    if (!armed || busy || !ready) return;
+    if (!armed || busy || !ready || !complete) return;
     setBusy(true);
     try {
-      await api.answerAgentPairingRequest(request.host, request.id, true, name.trim(), scope, unattended, unattended && shells);
+      await api.answerAgentPairingRequest(request.host, request.id, true, typed, name.trim(), scope, unattended, unattended && shells);
       toast(
         <>
           Approved <b>{request.toolName}</b>: the pairing <b>{name.trim() || request.name}</b> appears on {request.hostName} once the tool has collected it
@@ -799,7 +810,15 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
         { icon: Plug },
       );
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (isConflict(failure)) {
+        // Answered elsewhere, expired, or denied for too many wrong codes: the dialog goes.
+        fail(failure);
+      } else if (request.startedHere) {
+        setError(errorMessage(failure));
+      } else {
+        setCodeError(errorMessage(failure));
+        field.current?.focus();
+      }
     } finally {
       setBusy(false);
     }
@@ -807,7 +826,7 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
   const deny = () => {
     if (busy) return;
     void api
-      .answerAgentPairingRequest(request.host, request.id, false, "", [], false, false)
+      .answerAgentPairingRequest(request.host, request.id, false, "", "", [], false, false)
       .then(() => toast(<>Denied <b>{request.toolName}</b>'s pairing request</>, { icon: Shield }))
       .catch(fail);
   };
@@ -837,8 +856,8 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
           <Button disabled={busy} onClick={deny} shortcut="Esc">
             Deny
           </Button>
-          {/* No Enter shortcut: approving a stranger's request takes a deliberate click. */}
-          <Button variant="primary" disabled={!armed || busy || !ready} onClick={() => void approve()}>
+          {/* Enter approves only from the code field: a request started here takes a click. */}
+          <Button variant="primary" disabled={!armed || busy || !ready || !complete} onClick={() => void approve()}>
             Approve
           </Button>
         </>
@@ -851,29 +870,56 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
               <Plug />
             </span>
             <div className="min-w-0">
-              <div className="t mono">{request.code}</div>
-              <div className="u truncate">
-                {request.toolName} on this computer, which you are connecting from Settings
-              </div>
+              <div className="t truncate">{request.toolName}</div>
+              <div className="u truncate">On this computer, which you are connecting from Settings</div>
             </div>
           </div>
           <p className="dg-note m-0">
             <Info />
-            <span>This keefast asked for it: its Connect dialog shows the same code.</span>
+            <span>This keefast asked for it, so it sends the request's code itself: there is nothing to type.</span>
           </p>
         </>
       ) : (
         <>
-          <div className="dg-shown-code" aria-label="Code">
-            {request.code}
-          </div>
           <div className="dg-reveal" role="note">
             <TriangleAlert />
             <span>
-              This keefast didn't ask for it. Approve only if <code>keefast-agent connect</code> showed you this very code, on the machine you are connecting:
-              anyone who can reach {request.hostName} can ask.
-              {request.more > 0 && ` ${request.more} more ${request.more === 1 ? "request waits" : "requests wait"}: make sure this is the one you started.`}
+              This keefast didn't ask for it. Type the code <code>keefast-agent connect</code> printed on the machine you are connecting: anyone who can
+              reach {request.hostName} can ask, but only whoever started the request has its code. If you didn't, deny.
             </span>
+          </div>
+          <div className="field">
+            <label htmlFor="pairing-request-code">Code keefast-agent connect printed</label>
+            <div className={cn("input dg-code", codeError && "invalid")}>
+              <input
+                ref={field}
+                id="pairing-request-code"
+                autoFocus
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                inputMode="text"
+                value={formatCode(code)}
+                placeholder="ABCD-EFGH"
+                aria-invalid={codeError !== null}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  setCodeError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void approve();
+                  }
+                }}
+              />
+            </div>
+            {codeError !== null && (
+              <div className="error-msg">
+                <CircleAlert className="ico-sm" />
+                <span>{codeError}</span>
+              </div>
+            )}
           </div>
           <p className="dg-note m-0">
             <Info />
@@ -942,6 +988,11 @@ function AgentPairingRequestDialog({ request }: { request: NonNullable<Workspace
       )}
     </DialogFrame>
   );
+}
+
+/** Whether `failure` is the backend's "conflict": what was answered is gone. */
+function isConflict(failure: unknown): boolean {
+  return typeof failure === "object" && failure !== null && "kind" in failure && failure.kind === "conflict";
 }
 
 /** A site's full address, its scheme muted: "https://github.com". Plain `http` gets an open lock. */
