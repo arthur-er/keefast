@@ -636,6 +636,14 @@ export const commands = {
 	 *  audit log, which this desktop keeps as its in-app host (ADR 0012 "Audit").
 	 */
 	getVaultAgentActivity: (vault: VaultId) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_vault_agent_activity", { vault })),
+	getEntryHiddenFromAgents: (vault: VaultId, entry: EntryId) => typedError<EntryHiddenFromAgents, ApiError>(__TAURI_INVOKE("get_entry_hidden_from_agents", { vault, entry })),
+	/**  Marks the Entry Hidden from Agents, or clears the mark. */
+	setEntryHiddenFromAgents: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_hidden_from_agents", { vault, entry, hidden })),
+	/**
+	 *  Marks the Group Hidden from Agents, with its subgroups and their Entries, or clears the mark.
+	 *  Which Groups are marked is in [`super::agents::AgentSettingsView`].
+	 */
+	setGroupHiddenFromAgents: (vault: VaultId, group: GroupId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_hidden_from_agents", { vault, group, hidden })),
 	/**  Whether Dropbox can be reached, and which account is connected. Reads the OS secret store. */
 	dropboxStatus: () => typedError<DropboxStatus, ApiError>(__TAURI_INVOKE("dropbox_status")),
 	/**
@@ -861,6 +869,11 @@ export type AgentSettingsView = {
 	pairings: AgentPairingView[],
 	/**  The Gateway pairings, listed apart: without revoked ones, in the order they were made. */
 	gateways: AgentPairingView[],
+	/**
+	 *  The Groups marked Hidden from Agents. No pairing reaches them, the Groups below them or
+	 *  their Entries, whatever its Pairing scope says.
+	 */
+	hiddenGroups: GroupId[],
 };
 
 /**  What an Agent access decision is for. */
@@ -1172,6 +1185,17 @@ export type EntryDetail = {
 	/**  Whether deleting it deletes it for good rather than moving it to the Recycle Bin. */
 	deletesForGood: boolean,
 } & EntrySummary;
+
+/**  Whether an Entry is Hidden from Agents. */
+export type EntryHiddenFromAgents = {
+	/**  Whether the Entry itself is marked. */
+	marked: boolean,
+	/**
+	 *  Whether it is in a Group marked Hidden from Agents, at any depth: hidden whatever its own
+	 *  mark says.
+	 */
+	byGroup: boolean,
+};
 
 /**  An Entry, by its UUID in hex. Unique within its Vault. */
 export type EntryId = string;

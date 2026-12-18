@@ -300,9 +300,9 @@ pub fn handle(host: &HeadlessHost, request: AdminRequest) -> AdminReply {
                     let kind = match error {
                         ConsentApprovalError::Consent(_) => AdminErrorKind::Consent,
                         ConsentApprovalError::Locked => AdminErrorKind::Locked,
-                        ConsentApprovalError::Pairing(_) | ConsentApprovalError::NoSubgroup(_) => {
-                            AdminErrorKind::Pairing
-                        }
+                        ConsentApprovalError::Pairing(_)
+                        | ConsentApprovalError::NoSubgroup(_)
+                        | ConsentApprovalError::Scope(_) => AdminErrorKind::Pairing,
                         ConsentApprovalError::Save(_) => AdminErrorKind::Save,
                     };
                     AdminReply::error(kind, error)

@@ -19,6 +19,7 @@ const settings: AgentSettingsView = {
   ],
   pairings: [],
   gateways: [],
+  hiddenGroups: [],
 };
 
 describe("a Pairing scope being picked", () => {
@@ -77,5 +78,37 @@ describe("a Pairing scope being picked", () => {
     expect(marks.get("below-own")).toBe("out");
     expect(scopeSummary(moved, "own", ["dev"])).toBe("Reaches Dev");
     expect(scopeMarks(moved, "own", ["personal"]).get("own")).toBe("inside");
+  });
+
+  it("never shows a Group Hidden from Agents, or one below it, as reached, the Whole Vault's included", () => {
+    const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["github"] };
+
+    const marks = scopeMarks(hidden, "own", ["dev"]);
+
+    expect(marks.get("dev")).toBe("given");
+    expect(marks.get("github")).toBe("hidden");
+    expect(marks.get("ci")).toBe("hidden");
+    expect(marks.get("personal")).toBe("out");
+    expect(scopeMarks(hidden, "own", ["root"]).get("ci")).toBe("hidden");
+  });
+
+  it("marks a Group Hidden from Agents that the scope holds apart, so it shows ticked and can be taken out", () => {
+    const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["github"] };
+
+    const marks = scopeMarks(hidden, "own", ["github"]);
+
+    expect(marks.get("github")).toBe("hiddenGiven");
+    expect(marks.get("ci")).toBe("hidden");
+    expect(marks.get("dev")).toBe("out");
+    expect(scopeMarks(hidden, "own", ["root", "github"]).get("github")).toBe("hiddenGiven");
+  });
+
+  it("names no Group Hidden from Agents among the Groups a pairing reaches", () => {
+    const hidden: AgentSettingsView = { ...settings, hiddenGroups: ["github", "own"] };
+
+    expect(scopeSummary(hidden, "own", ["github", "personal"])).toBe("Reaches Personal");
+    expect(scopeSummary(hidden, "own", ["github"])).toBe("Reaches nothing");
+    expect(scopeSummary(hidden, "own", ["root"])).toBe("Reaches the Whole Vault");
+    expect(scopeSummary({ ...settings, hiddenGroups: ["root"] }, "own", ["root"])).toBe("Reaches nothing");
   });
 });
