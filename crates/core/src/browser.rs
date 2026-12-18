@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::edit::{Kind, child_or_insert, push, set_time, text_element};
 use crate::time::after;
-use crate::vault::{decode_uuid, encode_uuid};
+use crate::vault::{ADDITIONAL_URL_PREFIX, decode_uuid, encode_uuid};
 use crate::xml::{Element, Node};
 use crate::{
     CustomField, EditError, Entry, EntryFields, EntryId, Group, GroupId, Site, Timestamp, Vault,
@@ -42,9 +42,6 @@ const ACCESS_KEY: &str = "KeePassXC-Browser Settings";
 /// An Entry, or a Group's Entries and subgroups, are hidden from browsers when their custom data
 /// has this key set to `true`. A Group with it set to anything else shows its subgroups again.
 const HIDE_KEY: &str = "BrowserHideEntry";
-/// KeePassXC stores an Entry's additional URLs in fields named this, then this with `_1`, `_2`
-/// and so on.
-const ADDITIONAL_URL_KEY: &str = "KP2A_URL";
 /// The Browser group chosen for the Vault, as its UUID in the Vault's custom data. KeePassXC
 /// has no such setting, so the key is keefast's own.
 const BROWSER_GROUP_KEY: &str = "keefast_BROWSER_GROUP";
@@ -467,8 +464,9 @@ impl Vault {
         }
         let mut fields = EntryFields::from(current);
         let taken = |name: &str| fields.custom_fields.iter().any(|field| field.name == name);
-        let name = std::iter::once(ADDITIONAL_URL_KEY.to_owned())
-            .chain((1..).map(|n| format!("{ADDITIONAL_URL_KEY}_{n}")))
+        // KeePassXC names the fields this prefix, then the prefix with `_1`, `_2` and so on.
+        let name = std::iter::once(ADDITIONAL_URL_PREFIX.to_owned())
+            .chain((1..).map(|n| format!("{ADDITIONAL_URL_PREFIX}_{n}")))
             .find(|name| !taken(name))
             .expect("some name is free");
         fields.custom_fields.push(CustomField {

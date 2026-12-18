@@ -282,3 +282,56 @@ fn deleting_a_version_the_history_doesnt_have_deletes_nothing() {
     assert_eq!(refused, Err(EditError::VersionNotFound));
     assert_eq!(passwords(&vault, entry), ["one"]);
 }
+
+#[test]
+fn a_change_says_whether_it_would_push_a_version_out_of_the_history_by_count() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    // Nine versions in history: one more fits, as the Vault keeps ten.
+    let id = edited_entry(&mut vault, 9);
+
+    assert!(!vault.update_drops_history(id, &fields("pw-10")).unwrap());
+    vault.update_entry(id, &fields("pw-10"), at(10)).unwrap();
+    assert_eq!(passwords(&vault, id).len(), 10);
+    assert!(vault.update_drops_history(id, &fields("pw-11")).unwrap());
+    // Setting what it has already keeps no version, so drops none.
+    assert!(!vault.update_drops_history(id, &fields("pw-10")).unwrap());
+    // What it says is what the trim does.
+    vault.update_entry(id, &fields("pw-11"), at(11)).unwrap();
+    assert!(!passwords(&vault, id).contains(&"pw-0".to_owned()));
+}
+
+#[test]
+fn a_change_says_whether_it_would_push_a_version_out_of_the_history_by_size() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    // About 1 MB a version: KeePass's default HistoryMaxSize of 6 MiB holds six of them.
+    let notes = "n".repeat(1_000_000);
+    let large = |password: &str| EntryFields {
+        notes: notes.clone(),
+        ..fields(password)
+    };
+    let id = vault
+        .create_entry(vault.root().id(), &large("pw-0"), at(0))
+        .unwrap();
+    for edit in 1..=5 {
+        vault
+            .update_entry(id, &large(&format!("pw-{edit}")), at(edit))
+            .unwrap();
+    }
+    assert_eq!(passwords(&vault, id).len(), 5);
+
+    assert!(!vault.update_drops_history(id, &large("pw-6")).unwrap());
+    vault.update_entry(id, &large("pw-6"), at(6)).unwrap();
+    assert!(vault.update_drops_history(id, &large("pw-7")).unwrap());
+    vault.update_entry(id, &large("pw-7"), at(7)).unwrap();
+    assert!(!passwords(&vault, id).contains(&"pw-0".to_owned()));
+}
+
+#[test]
+fn an_unknown_entry_has_no_history_to_drop() {
+    let vault = open(KEEPASSXC_KDBX4);
+
+    assert_eq!(
+        vault.update_drops_history(EntryId::from_hex(&"0".repeat(32)).unwrap(), &fields("x")),
+        Err(EditError::EntryNotFound)
+    );
+}

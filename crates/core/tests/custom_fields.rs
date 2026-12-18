@@ -352,3 +352,22 @@ fn custom_field_values_are_never_printed() {
         .unwrap();
     assert!(!format!("{:?}", vault.entry(id).unwrap()).contains("do-not-print"));
 }
+
+#[test]
+fn the_url_and_every_kp2a_url_field_name_a_website_and_nothing_else_does() {
+    for name in ["URL", "KP2A_URL", "KP2A_URL_1", "KP2A_URL_12", "KP2A_URLs"] {
+        assert!(keefast_core::names_a_website(name), "{name}");
+    }
+    for name in [
+        "url",
+        "Url",
+        "kp2a_url",
+        "KP2A_UR",
+        "Website",
+        "otp",
+        "Password",
+        " KP2A_URL",
+    ] {
+        assert!(!keefast_core::names_a_website(name), "{name}");
+    }
+}

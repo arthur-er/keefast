@@ -50,4 +50,4 @@ pub use site::Site;
 pub use strength::{PasswordStrength, StrengthScore};
 pub use time::Timestamp;
 pub use totp::{Totp, TotpAlgorithm, TotpCode, TotpError, is_totp_field};
-pub use vault::{CustomField, Entry, EntryId, Group, GroupId, Vault};
+pub use vault::{CustomField, Entry, EntryId, Group, GroupId, Vault, names_a_website};
