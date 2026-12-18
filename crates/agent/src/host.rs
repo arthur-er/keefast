@@ -32,16 +32,22 @@ use serde::{Deserialize, Serialize};
 use keefast_core::{GroupId, Vault};
 
 use crate::approver::{Approver, ApproverCredentials, ApproverHub, ConsentAnswer, ConsentPrompt};
-use crate::audit::{AuditLog, AuditRecord, AuditSink};
+use crate::audit::{AuditAction, AuditLog, AuditOutcome, AuditRecord, AuditSink};
 use crate::gateway::{GatewayError, GatewaySession};
 use crate::oauth::{
     ACCESS_TOKEN_PREFIX, AuthorizeError, AuthorizeRequest, BegunConsent, CONSENT_LIFETIME,
     ConsentError, IssuedTokens, OAuthServer, PendingConsent, TokenError, TokenRequest,
 };
+use crate::pairing_request::{
+    Approval, ApproveError, BegunPairingRequest, ConfirmStep, ConfirmedPairing,
+    PairingRequestAnswer, PairingRequestAsk, PairingRequestError, PairingRequestPrompt,
+    PairingRequestState, PairingRequests, PendingPairingRequest, RequestGroup, shown_name,
+};
 use crate::scope::{GroupPathError, group_path, hidden_group};
 use crate::{
     AgentError, AgentPairingId, AgentReply, AgentRequest, AgentSession, AgentSettings,
-    AgentSettingsError, AgentSettingsExt, PairingKind, VaultAccess,
+    AgentSettingsError, AgentSettingsExt, PairingKind, StandingApproval, StandingApprovalsExt,
+    VaultAccess,
 };
 
 /// How a Headless host is set up.
@@ -60,6 +66,9 @@ pub struct HostConfig {
     pub approver_credentials: ApproverCredentials,
     /// The MCP clients paired by OAuth and their tokens, in the host's state directory.
     pub oauth: OAuthServer,
+    /// Whether tools on other machines may ask for an Agent pairing (`keefast-agent connect`):
+    /// off, the request endpoints answer as if absent.
+    pub pairing_requests: bool,
 }
 
 /// Whose a bearer token is.
@@ -110,6 +119,59 @@ pub enum ConsentApprovalError {
     Scope(#[from] GroupPathError),
     #[error("{0}")]
     Save(String),
+}
+
+/// Why an Approver's answer to a pairing request wasn't taken. The request waits on, unless it
+/// is gone.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PairingAnswerError {
+    #[error("the pairing request was answered already, or it expired")]
+    Gone,
+    #[error("the Vault is locked, and Agent pairings are kept in it: unlock it first")]
+    Locked,
+    #[error("the Vault has no Agent group: choose one in its settings first")]
+    NoAgentGroup,
+    #[error("the Vault has no Group {0} outside the Recycle Bin")]
+    NoGroup(String),
+    #[error("{0} is Hidden from Agents: no pairing reaches it while it is")]
+    HiddenGroup(String),
+    #[error("that isn't the code keefast-agent connect printed: type the code it printed")]
+    WrongCode,
+    #[error(
+        "the code was typed wrong too many times, so keefast denied the request: run \
+         keefast-agent connect again"
+    )]
+    TooManyWrongCodes,
+}
+
+/// Why a requester's confirmation made no pairing. Unless the request is gone, it may confirm
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PairingConfirmError {
+    #[error("keefast has no token waiting to be confirmed for that request")]
+    Gone,
+    #[error("the pairing is being made: confirm again in a moment")]
+    Busy,
+    #[error("the Vault is locked, and Agent pairings are kept in it: unlock it first")]
+    Locked,
+    #[error("a Group the Approver chose is no longer in the Vault")]
+    NoGroup,
+    #[error(transparent)]
+    Pairing(#[from] AgentSettingsError),
+    #[error("{0}")]
+    Save(String),
+}
+
+/// How often, at most, the audit log gets a record of the pairing requests refused at once or
+/// left unanswered: a stranger can make those, so they are counted rather than logged each.
+pub const UNANSWERED_SUMMARY_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The pairing requests refused at once or left unanswered since the last summary record, and
+/// when that was, in the Workspace's time (Unix seconds).
+#[derive(Default)]
+struct Unanswered {
+    count: u64,
+    written: Option<i64>,
 }
 
 /// Where an unattended unlock finds the Master key at startup. Anyone who can read these can
@@ -182,6 +244,9 @@ pub struct HeadlessHost {
     approvers: Arc<ApproverHub>,
     approver_credentials: ApproverCredentials,
     oauth: OAuthServer,
+    pairing_requests: PairingRequests,
+    takes_pairing_requests: bool,
+    unanswered: Mutex<Unanswered>,
 }
 
 struct Inner {
@@ -207,6 +272,9 @@ impl HeadlessHost {
             unattended: config.unattended.is_some(),
             secret_store: config.secret_store,
             audit_log: config.audit_log,
+            pairing_requests: PairingRequests::new(config.approvers.timeout()),
+            takes_pairing_requests: config.pairing_requests,
+            unanswered: Mutex::new(Unanswered::default()),
             approvers: config.approvers,
             approver_credentials: config.approver_credentials,
             oauth: config.oauth,
@@ -282,6 +350,7 @@ impl HeadlessHost {
     /// Locks the Vault, saving its unsaved changes first. Agents are shut out at once; if the
     /// save fails, the Vault stays [`HostState::Locking`] until a later save succeeds.
     pub fn lock(&self) -> Result<(), String> {
+        self.write_counts();
         let saves = {
             let mut inner = self.lock_inner();
             let Some(id) = inner.vault else {
@@ -585,6 +654,315 @@ impl HeadlessHost {
         }
     }
 
+    /// Whether tools on other machines may ask this host for an Agent pairing.
+    pub fn takes_pairing_requests(&self) -> bool {
+        self.takes_pairing_requests
+    }
+
+    /// Begins a pairing request from a tool on another machine (`keefast-agent connect`), from
+    /// `source`, and shows it to every Approver. It is refused at once while the Vault is locked,
+    /// or with no Approver online, as nobody could approve it. Nothing is logged of it until an
+    /// Approver answers: a refused one is only counted (see [`UNANSWERED_SUMMARY_EVERY`]).
+    pub fn request_pairing(
+        &self,
+        ask: &PairingRequestAsk,
+        source: Option<std::net::IpAddr>,
+    ) -> Result<BegunPairingRequest, PairingRequestError> {
+        // A request that could never be taken is told so before anything of the host is looked
+        // at, and isn't counted: it is no more a pairing request than a body that isn't JSON.
+        ask.checked()?;
+        self.sweep_pairing_requests();
+        let refused = |error: PairingRequestError| {
+            self.count_unanswered(1);
+            error
+        };
+        // Checked before anything is kept, so a refused request leaves nothing behind.
+        let shown = self
+            .with_vault(|workspace, vault| {
+                let open = workspace.readable_vault(vault)?;
+                let settings = AgentSettings::of(open.vault());
+                let groups = request_groups(open.vault());
+                let hidden_groups = groups
+                    .iter()
+                    .filter(|group| {
+                        GroupId::from_hex(&group.id)
+                            .is_some_and(|id| settings.group_marked_hidden(id))
+                    })
+                    .map(|group| group.id.clone())
+                    .collect();
+                Some((
+                    groups,
+                    settings.agent_group().map(GroupId::to_hex),
+                    hidden_groups,
+                ))
+            })
+            .flatten();
+        let Some((groups, agent_group, hidden_groups)) = shown else {
+            return Err(refused(PairingRequestError::Locked));
+        };
+        if !self.approvers.is_connected() {
+            return Err(refused(PairingRequestError::NoApprover));
+        }
+        let (begun, request) = self.pairing_requests.begin(ask, source).map_err(refused)?;
+        self.approvers.offer_pairing_request(
+            &begun.id,
+            PairingRequestPrompt {
+                tool: request.tool.id().to_owned(),
+                tool_name: request.tool.name().to_owned(),
+                name: request.name.clone(),
+                source: request.source.map(|source| source.to_string()),
+                groups,
+                agent_group,
+                hidden_groups,
+            },
+            self.pairing_requests.lifetime(),
+        );
+        Ok(begun)
+    }
+
+    /// Answers the pairing request an Approver called `approver` was shown as `id`. Approving
+    /// takes the code its requester printed, as the user typed it: a wrong one grants nothing,
+    /// and too many deny the request. It records what the Approver chose, in memory: the name,
+    /// the Pairing scope, and whether it works unattended, with or without shells and
+    /// interpreters. Nothing is made yet: the pairing is made once its requester takes the token
+    /// and confirms it wrote it. The first answer wins; any other finds the request gone. Denying
+    /// takes no code.
+    pub fn answer_pairing_request(
+        &self,
+        id: &str,
+        approver: &str,
+        answer: &PairingRequestAnswer,
+    ) -> Result<(), PairingAnswerError> {
+        self.sweep_pairing_requests();
+        if !answer.approve {
+            let request = self
+                .pairing_requests
+                .deny(id)
+                .ok_or(PairingAnswerError::Gone)?;
+            self.approvers.withdraw(id);
+            let mut record = self.request_record(AuditAction::PairingRequest, Some(&request));
+            record.outcome = AuditOutcome::Denied;
+            record.reason = Some("denied by an Approver".to_owned());
+            record.approver = Some(approver.to_owned());
+            self.audit_log.record(record);
+            return Ok(());
+        }
+        let request = self
+            .pairing_requests
+            .waiting(id)
+            .ok_or(PairingAnswerError::Gone)?;
+        let scope = self
+            .with_vault(|workspace, vault| approved_scope(workspace, vault, &answer.scope))
+            .ok_or(PairingAnswerError::Locked)??;
+        let approval = Approval {
+            name: shown_name(&answer.name).unwrap_or_else(|| request.name.clone()),
+            scope,
+            unattended: answer.unattended,
+            shells: answer.unattended && answer.shells,
+            approver: approver.to_owned(),
+        };
+        let request = match self.pairing_requests.approve(id, &answer.code, approval) {
+            Ok(request) => request,
+            Err(ApproveError::Gone) => return Err(PairingAnswerError::Gone),
+            Err(ApproveError::WrongCode) => return Err(PairingAnswerError::WrongCode),
+            Err(ApproveError::Denied(request)) => {
+                self.approvers.withdraw(id);
+                let mut record = self.request_record(AuditAction::PairingRequest, Some(&request));
+                record.outcome = AuditOutcome::Denied;
+                record.reason = Some("denied: the code was typed wrong too many times".to_owned());
+                record.approver = Some(approver.to_owned());
+                self.audit_log.record(record);
+                return Err(PairingAnswerError::TooManyWrongCodes);
+            }
+        };
+        self.approvers.withdraw(id);
+        let mut record = self.request_record(AuditAction::PairingRequest, Some(&request));
+        record.reason = Some("approved by an Approver".to_owned());
+        record.approver = Some(approver.to_owned());
+        self.audit_log.record(record);
+        Ok(())
+    }
+
+    /// Waits, up to `longest`, for the pairing request `id` to be answered, for the requester
+    /// holding `verifier`; approved, a token is handed over now and never again. It blocks, so
+    /// async callers run it on a blocking thread.
+    pub fn wait_pairing_request(
+        &self,
+        id: &str,
+        verifier: &str,
+        longest: Duration,
+    ) -> PairingRequestState {
+        self.sweep_pairing_requests();
+        let state = self.pairing_requests.wait(id, verifier, longest);
+        // The wait may have seen the request expire: dismiss it.
+        self.sweep_pairing_requests();
+        state
+    }
+
+    /// The requester holding `verifier` wrote `token`, the token of the request `id`, into its
+    /// tool's config: makes the Agent pairing with that token, as the Approver chose, never creating
+    /// Entries. Safe to repeat. `replaced_hash`, the [`crate::token_hash`] of the token the
+    /// config held before, names the Agent pairing of this host it belongs to, if one, which is
+    /// left as it is.
+    pub fn confirm_pairing_request(
+        &self,
+        id: &str,
+        verifier: &str,
+        token: &str,
+        replaced_hash: Option<&str>,
+    ) -> Result<ConfirmedPairing, PairingConfirmError> {
+        self.sweep_pairing_requests();
+        let (request, approval, credential) =
+            match self.pairing_requests.confirm(id, verifier, token) {
+                ConfirmStep::Make {
+                    request,
+                    approval,
+                    credential,
+                } => (request, approval, credential),
+                ConfirmStep::Done(done) => return Ok(done),
+                ConfirmStep::Busy => return Err(PairingConfirmError::Busy),
+                ConfirmStep::Gone => return Err(PairingConfirmError::Gone),
+            };
+        let made = self.edit(|workspace, vault| {
+            let pairing = make_requested_pairing(workspace, vault, &approval, credential)?;
+            let replaced = replaced_hash.and_then(|hash| {
+                let settings = workspace.agent_settings(vault)?;
+                let held = settings.pairing_with_token_hash(hash)?;
+                (held.kind() == PairingKind::Agent && held.id() != pairing.id())
+                    .then(|| held.name().to_owned())
+            });
+            Ok::<_, PairingConfirmError>((pairing, replaced))
+        });
+        let (pairing, replaced) = match made {
+            None => {
+                self.pairing_requests.unconfirmed(id);
+                return Err(PairingConfirmError::Locked);
+            }
+            Some((Err(error), _)) => {
+                self.pairing_requests.unconfirmed(id);
+                return Err(error);
+            }
+            Some((Ok(made), Err(error))) => {
+                // Not saved: take it back now, in memory, so that no later save keeps a pairing
+                // its requester was told failed. It may confirm again.
+                let _ = self
+                    .edit(|workspace, vault| workspace.revoke_agent_pairing(vault, made.0.id()));
+                self.pairing_requests.unconfirmed(id);
+                return Err(PairingConfirmError::Save(error));
+            }
+            Some((Ok(made), Ok(()))) => made,
+        };
+        let done = ConfirmedPairing {
+            pairing: pairing.name().to_owned(),
+            replaced,
+        };
+        self.pairing_requests.confirmed(id, done.clone());
+        let mut record = self.request_record(AuditAction::Pair, Some(&request));
+        record.pairing = pairing.name().to_owned();
+        record.pairing_id = pairing.id().as_str().to_owned();
+        record.approver = Some(approval.approver);
+        self.audit_log.record(record);
+        Ok(done)
+    }
+
+    /// Dismisses the pairing requests nobody answered in time, and counts them; forgets what
+    /// nobody needs any longer. Nothing of a request is in the Vault before its requester
+    /// confirms, so nothing is revoked.
+    pub fn sweep_pairing_requests(&self) {
+        let expired = self.pairing_requests.sweep();
+        for request in &expired {
+            self.approvers.withdraw(&request.id);
+        }
+        if expired.is_empty() {
+            self.write_due_counts();
+        } else {
+            self.count_unanswered(expired.len());
+        }
+    }
+
+    /// Writes how many pairing requests were refused at once or left unanswered since the last
+    /// such record, if there were any and that record is [`UNANSWERED_SUMMARY_EVERY`] old. Any
+    /// pairing request's activity does it; `serve` also does it every minute, so a count is
+    /// written when the hour is up whatever happens on the host.
+    pub fn write_due_counts(&self) {
+        self.write_unanswered(false);
+    }
+
+    /// Writes what is counted now, however soon after the last record: what locking does, and
+    /// `serve` as it stops, so a count isn't lost.
+    pub fn write_counts(&self) {
+        self.write_unanswered(true);
+    }
+
+    /// Counts `more` pairing requests refused at once or left unanswered, and writes the count
+    /// if it is due: the first at once, then at most once per [`UNANSWERED_SUMMARY_EVERY`].
+    fn count_unanswered(&self, more: usize) {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .count += u64::try_from(more).unwrap_or(u64::MAX);
+        self.write_unanswered(false);
+    }
+
+    fn write_unanswered(&self, whenever: bool) {
+        let now = self.lock_inner().workspace.now().unix_seconds();
+        let every = i64::try_from(UNANSWERED_SUMMARY_EVERY.as_secs()).unwrap_or(i64::MAX);
+        let count = {
+            let mut unanswered = self
+                .unanswered
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let due = whenever
+                || unanswered
+                    .written
+                    .is_none_or(|written| now.saturating_sub(written) >= every);
+            if unanswered.count == 0 || !due {
+                return;
+            }
+            unanswered.written = Some(now);
+            std::mem::take(&mut unanswered.count)
+        };
+        let mut record = self.request_record(AuditAction::PairingRequest, None);
+        record.outcome = AuditOutcome::Denied;
+        record.reason = Some(format!(
+            "{count} pairing request{} refused or left unanswered",
+            if count == 1 { "" } else { "s" }
+        ));
+        self.audit_log.record(record);
+    }
+
+    /// A record of a pairing request, allowed until said otherwise, named as it asked.
+    fn request_record(
+        &self,
+        action: AuditAction,
+        request: Option<&PendingPairingRequest>,
+    ) -> AuditRecord {
+        let time = self.lock_inner().workspace.now().unix_seconds();
+        AuditRecord {
+            time,
+            pairing: request
+                .map(|request| request.name.clone())
+                .unwrap_or_default(),
+            pairing_id: String::new(),
+            kind: PairingKind::Agent,
+            action,
+            entry: None,
+            program: None,
+            method: None,
+            host: None,
+            field: None,
+            outcome: AuditOutcome::Allowed,
+            reason: None,
+            decided_by: None,
+            claimed_for: None,
+            tool: request.map(|request| request.tool.id().to_owned()),
+            source: request
+                .and_then(|request| request.source)
+                .map(|source| source.to_string()),
+            approver: None,
+        }
+    }
+
     /// The Approvers connected to this host, and the prompts waiting for them.
     pub fn approvers(&self) -> &Arc<ApproverHub> {
         &self.approvers
@@ -757,6 +1135,155 @@ pub fn subgroups_named(
                 .ok_or_else(|| name.clone())
         })
         .collect()
+}
+
+/// The Groups of `vault` a Pairing scope can hold, in tree order from the root Group: every
+/// Group outside the Recycle Bin.
+fn request_groups(vault: &Vault) -> Vec<RequestGroup> {
+    fn walk(
+        vault: &Vault,
+        group: &keefast_core::Group,
+        path: &str,
+        depth: u32,
+        out: &mut Vec<RequestGroup>,
+    ) {
+        if vault.recycle_bin() == Some(group.id()) {
+            return;
+        }
+        out.push(RequestGroup {
+            id: group.id().to_hex(),
+            name: group.name().to_owned(),
+            path: path.to_owned(),
+            depth,
+        });
+        for child in group.groups() {
+            let child_path = match path {
+                "" => child.name().to_owned(),
+                _ => format!("{path}/{}", child.name()),
+            };
+            walk(vault, child, &child_path, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(vault, vault.root(), "", 0, &mut out);
+    out
+}
+
+/// The Groups `scope`, by UUID in hex, as an Approver chose them for a pairing request's
+/// Pairing scope: each must be a Group of the Vault outside the Recycle Bin and not Hidden from
+/// Agents, as `pairing add` and an OAuth consent refuse one, and the Vault must have an Agent
+/// group for the pairing's own subgroup.
+fn approved_scope(
+    workspace: &Workspace,
+    vault: VaultId,
+    scope: &[String],
+) -> Result<Vec<GroupId>, PairingAnswerError> {
+    let open = workspace
+        .readable_vault(vault)
+        .ok_or(PairingAnswerError::Locked)?;
+    let settings = AgentSettings::of(open.vault());
+    if settings.agent_group().is_none() {
+        return Err(PairingAnswerError::NoAgentGroup);
+    }
+    let groups = request_groups(open.vault());
+    scope
+        .iter()
+        .map(|id| {
+            let group = groups
+                .iter()
+                .find(|group| group.id.eq_ignore_ascii_case(id.trim()))
+                .ok_or_else(|| PairingAnswerError::NoGroup(shown_name(id).unwrap_or_default()))?;
+            let found = GroupId::from_hex(&group.id)
+                .ok_or_else(|| PairingAnswerError::NoGroup(shown_name(id).unwrap_or_default()))?;
+            if hidden_group(open.vault(), &settings, found) {
+                let path = match group.path.as_str() {
+                    "" => crate::WHOLE_VAULT,
+                    path => path,
+                };
+                return Err(PairingAnswerError::HiddenGroup(path.to_owned()));
+            }
+            Ok(found)
+        })
+        .collect()
+}
+
+/// Makes the Agent pairing an Approver approved, with `credential`, the token its requester
+/// holds; on any failure, nothing is left of it. Its name is the one approved, made unique. The
+/// Groups of its scope are checked again, as one may have gone since.
+fn make_requested_pairing(
+    workspace: &mut Workspace,
+    vault: VaultId,
+    approval: &Approval,
+    credential: crate::AgentCredential,
+) -> Result<crate::AgentPairing, PairingConfirmError> {
+    let settings = workspace
+        .agent_settings(vault)
+        .ok_or(PairingConfirmError::Locked)?;
+    let open = workspace
+        .readable_vault(vault)
+        .ok_or(PairingConfirmError::Locked)?;
+    let groups = request_groups(open.vault());
+    if approval
+        .scope
+        .iter()
+        .any(|group| !groups.iter().any(|known| known.id == group.to_hex()))
+    {
+        return Err(PairingConfirmError::NoGroup);
+    }
+    let name = free_name(&settings, &approval.name);
+    // A pairing made by Connect never creates Entries (ADR 0016 "Narrow by default").
+    let pairing = workspace.create_agent_pairing_with(
+        vault,
+        &name,
+        approval.scope.clone(),
+        false,
+        credential,
+    )?;
+    if approval.unattended {
+        // What Unattended covers is one rule, the desktop's Connect's and the migration's too.
+        let groups = {
+            let settings = workspace
+                .agent_settings(vault)
+                .ok_or(PairingConfirmError::Locked)?;
+            let open = workspace
+                .readable_vault(vault)
+                .ok_or(PairingConfirmError::Locked)?;
+            crate::unattended_scope(open.vault(), &settings, &pairing)
+        };
+        for group in groups {
+            let given = workspace.set_standing_approval(
+                vault,
+                pairing.id(),
+                StandingApproval {
+                    group,
+                    ends_at: None,
+                    shells: approval.shells,
+                },
+            );
+            if let Err(error) = given {
+                let _ = workspace.revoke_agent_pairing(vault, pairing.id());
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(pairing)
+}
+
+/// The first of `name`, `name 2`, `name 3`… no pairing of the Vault has.
+fn free_name(settings: &AgentSettings, name: &str) -> String {
+    let taken = |candidate: &str| {
+        settings
+            .pairings()
+            .iter()
+            .any(|pairing| pairing.name() == candidate)
+    };
+    if !taken(name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{name} {n}"))
+        .find(|candidate| !taken(candidate))
+        .expect("some number is free")
 }
 
 /// A Headless host has no clipboard: locking has nothing to clear from one.

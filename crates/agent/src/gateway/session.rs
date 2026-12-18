@@ -460,6 +460,9 @@ impl GatewaySession {
             reason: Some(reason.to_owned()),
             decided_by: Some(DecidingRule::AlwaysAsk),
             claimed_for: call.claimed_for.and_then(ClaimedFor::capped),
+            tool: None,
+            source: None,
+            approver: None,
         });
     }
 

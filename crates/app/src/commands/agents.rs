@@ -71,7 +71,7 @@ pub struct AgentPairingView {
 }
 
 impl AgentPairingView {
-    fn of(pairing: &AgentPairing) -> Self {
+    pub(crate) fn of(pairing: &AgentPairing) -> Self {
         Self {
             id: pairing.id().as_str().to_owned(),
             name: pairing.name().to_owned(),

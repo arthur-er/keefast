@@ -171,8 +171,12 @@ An AI agent, or a gateway relaying for several, that reaches a Vault's secrets t
 _Avoid_: Client, bot, integration, AI
 
 **Agent pairing**:
-The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it.
+The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool.
 _Avoid_: Token, API key, connection, grant
+
+**Connect**:
+Pairing an AI tool, such as Claude Code or Codex, with a Vault and writing keefast into the tool's MCP config, in one step, from Vault settings → Agents or with `keefast-agent connect`. It makes an Agent pairing named after the tool, with the Pairing scope the user chose (its own subgroup by default), Unattended if they said so; it is not a new kind of pairing. Disconnect revokes that pairing and takes keefast out of the config. A tool whose config keefast can't write is paired all the same, and given the config to add by hand.
+_Avoid_: Install, integrate, link, set up, add an MCP server
 
 **Gateway pairing**:
 A pairing for another program's vault, such as agentes-chat's, that resolves values for its own agents and keeps them from its models. It reaches only a Headless host, through `/gateway/v1/` rather than MCP, and every Group it was given carries a Standing approval, so it resolves their values without a prompt, except an Entry marked Always ask. Made only by a person, never through OAuth. An Agent pairing and a Gateway pairing are the two kinds of pairing a Vault holds for Agents.
@@ -203,8 +207,12 @@ The hosts an Entry's secrets may be sent to by `http_request`: host names, IP ad
 _Avoid_: Allow-list, whitelist, domains
 
 **Standing approval**:
-A pairing's approval, given by the user ahead of time, to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking, until the user removes it or until a date they chose. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it.
+A pairing's approval, given by the user ahead of time, to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking, until the user removes it or until a date they chose. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it. A pairing with one in force is Unattended there.
 _Avoid_: Auto-allow, trusted subgroup, pre-authorization
+
+**Unattended**:
+What an Agent pairing is in the Groups where it has a Standing approval in force: its uses there aren't asked about, except of an Entry marked Always ask. It is the switch in Connect that gives that approval, and what the pairing's row in Vault settings says; it is a way of saying the pairing has a Standing approval, not a setting or a state of its own.
+_Avoid_: Always allow, auto-allow, trusted, autonomous
 
 **Handle**:
 What an Agent gets for a value the user typed into a prompt for one use, in place of a value the Vault doesn't hold. It stands for that value in one `run`, once, within 10 minutes, for the same pairing at the same host. The value is never kept in the Vault.
@@ -219,7 +227,7 @@ A mark on an Entry, set in its Agents section, that lets `reveal_secret` hand on
 _Avoid_: Exposable, readable, show secret
 
 **Default agent policy**:
-A per-Vault setting, ask or always deny, applied when nothing else answers a request: no Always ask, Agent access decision or Standing approval. Starts as ask. It never allows: unattended use comes only from a Standing approval.
+A per-Vault setting, ask or always deny, applied when nothing else answers a request: no Always ask, Agent access decision or Standing approval. Starts as ask. It never allows: a pairing is Unattended only under a Standing approval.
 _Avoid_: Global permission, auto-allow
 
 **Secret reference**:

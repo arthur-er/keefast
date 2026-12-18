@@ -106,7 +106,8 @@ impl TrayStatus {
             clipboard: workspace.clipboard_clears_in().is_some(),
         });
         let hosts = core.agent_hosts();
-        status.requests += hosts.waiting() + hosts.consents_waiting();
+        status.requests +=
+            hosts.waiting() + hosts.consents_waiting() + hosts.pairing_requests_waiting();
         status
     }
 }

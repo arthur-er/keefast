@@ -23,6 +23,7 @@ base64.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 hyper-util = { workspace = true, optional = true }
+jsonc-parser.workspace = true
 keefast-core.workspace = true
 # The socket or pipe `keefast-agent` reaches the desktop app at, made and checked as the
 # browser's is (ADR 0004).
@@ -36,7 +37,8 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, optional = true, features = ["io-std", "macros", "net", "rt-multi-thread", "sync", "time"] }
+toml_edit.workspace = true
+tokio = { workspace = true, optional = true, features = ["io-std", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }

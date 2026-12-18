@@ -260,6 +260,19 @@ impl AgentCredential {
         Self::TokenHash(token_hash(token))
     }
 
+    /// Whether `hash`, a [`token_hash`], is this credential's token's.
+    pub fn has_token_hash(&self, hash: &str) -> bool {
+        match self {
+            Self::TokenHash(held) => hash
+                .trim()
+                .to_ascii_lowercase()
+                .as_bytes()
+                .ct_eq(held.as_bytes())
+                .into(),
+            Self::OAuthClient(_) => false,
+        }
+    }
+
     /// Whether `token` is this credential's token.
     pub fn accepts_token(&self, token: &str) -> bool {
         match self {
@@ -269,7 +282,9 @@ impl AgentCredential {
     }
 }
 
-fn token_hash(token: &str) -> String {
+/// The SHA-256 of `token`, in hex, as the Vault keeps an Agent pairing's token: what a
+/// requester sends to name a token without sending it.
+pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -321,7 +336,7 @@ pub struct CreatedAgentPairing {
 pub const TOKEN_PREFIX: &str = "kfa_";
 
 /// A new random bearer token: 256 bits, in URL-safe base64.
-fn new_token() -> Zeroizing<String> {
+pub(crate) fn new_token() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(bytes.as_mut()).expect("the OS random number generator is available");
     Zeroizing::new(format!(
@@ -704,6 +719,13 @@ impl AgentSettings {
             .find(|pairing| pairing.credential().accepts_token(token))
     }
 
+    /// The pairing whose token's [`token_hash`] is `hash`, if one is.
+    pub fn pairing_with_token_hash(&self, hash: &str) -> Option<&AgentPairing> {
+        self.pairings
+            .iter()
+            .find(|pairing| pairing.credential().has_token_hash(hash))
+    }
+
     /// The Agent pairing an OAuth client registered with a Headless host pairs as, if one does.
     pub fn pairing_with_oauth_client(&self, client: &str) -> Option<&AgentPairing> {
         self.pairings.iter().find(|pairing| {
@@ -793,6 +815,18 @@ pub trait AgentSettingsExt {
     ) -> Result<CreatedAgentPairing, AgentSettingsError> {
         self.create_pairing(vault, PairingKind::Gateway, name, scope, can_write)
     }
+
+    /// Creates an Agent pairing called `name` that proves itself with `credential`, with its own
+    /// subgroup as [`Self::create_agent_pairing`] makes one: for a token made and handed over
+    /// before the pairing exists, as a pairing request's is.
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError>;
 
     /// Creates an Agent pairing called `name` for the OAuth client `client`, whose tokens the
     /// Headless host it registered with keeps, with its own subgroup as
@@ -957,6 +991,27 @@ impl AgentSettingsExt for Workspace {
             },
         )?;
         Ok(CreatedAgentPairing { pairing, token })
+    }
+
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError> {
+        pair_in_subgroup(
+            self,
+            vault,
+            InSubgroup {
+                name,
+                scope,
+                can_create,
+                credential,
+                kind: PairingKind::Agent,
+            },
+        )
     }
 
     fn create_oauth_agent_pairing(
