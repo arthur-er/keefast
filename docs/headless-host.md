@@ -187,7 +187,8 @@ decides:
    approve `curl`, and a remembered deny wins over a Standing approval.
 2. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
    carries one (see [Working unattended](#working-unattended)).
-3. The Vault's **Default agent policy**.
+3. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
+   itself; set it in keefast on a desktop, under Vault settings → Agents.
 
 Shells and interpreters can run anything, so no decision for them is ever remembered, and they ask
 unless a Standing approval with "also shells and interpreters" ticked covers them. That covers
@@ -248,6 +249,22 @@ changes made on copies that never saw each other's go by their clocks. An end da
 against each host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
 until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
 so a Merge keeps those given on different desktops.
+
+A Vault an older keefast saved with a Default agent policy of always allow keeps working
+unattended. When the host unlocks it, and after any Merge that brings always allow back, each
+Agent pairing that isn't revoked gets a Standing approval with no end date and the shells box
+unticked on the outermost Groups it reaches among its own subgroup and the Groups of its scope: a
+Group inside another of them gets none, so a Whole Vault pairing gets one approval, on the top
+Group, and neither does a Group Hidden from Agents, which then asks once the mark is cleared. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
+the pairing already has an approval for, or had one removed from, and leaves Gateway pairings
+alone. What it writes is dated from when always allow was stored, so a change you made since, on
+any machine, wins over it in a Merge. Narrowing the pairing's scope later removes the approval on
+a Group it no longer reaches, and its own subgroup then asks: add an approval there if it should
+keep working unattended. Always allow never allows anything by itself.
+
+If the Vault file can't be saved, the host still decides each use by the migrated settings, but it
+can't lock until the Vault file is writable again: `keefast-agent lock` fails, and `status` says
+the host is locking.
 
 ## Using a secret in an HTTP request
 

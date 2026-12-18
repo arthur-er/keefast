@@ -167,6 +167,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::vault_settings::rename_pairing,
             commands::agents::get_agent_settings,
             commands::agents::set_agent_group,
+            commands::agents::set_default_agent_policy,
             commands::agents::create_agent_pairing,
             commands::agents::create_gateway_pairing,
             commands::agents::set_agent_pairing_access,

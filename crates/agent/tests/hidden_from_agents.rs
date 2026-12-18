@@ -26,8 +26,8 @@ use zeroize::Zeroizing;
 
 /// A Vault whose Agent group, `Agents`, holds the own subgroups of an Agent pairing, `claude`,
 /// and a Gateway pairing, `agentes`, both given the whole Vault and both allowed to write, and
-/// the Groups `Dev`, `Dev/GitHub` and `Dev/GitHub/CI`. The Default agent policy allows, so that
-/// what decides a use here is only whether the pairing reaches the Entry.
+/// the Groups `Dev`, `Dev/GitHub` and `Dev/GitHub/CI`. `claude` has a Standing approval on the
+/// root Group, so that what decides a use here is only whether the pairing reaches the Entry.
 struct Fixture {
     shared: Arc<SharedVault>,
     vault: VaultId,
@@ -65,7 +65,15 @@ impl Fixture {
             .unwrap()
             .pairing;
         workspace
-            .set_default_agent_policy(vault, DefaultAgentPolicy::Allow)
+            .set_standing_approval(
+                vault,
+                claude.id(),
+                StandingApproval {
+                    group: root,
+                    ends_at: None,
+                    shells: false,
+                },
+            )
             .unwrap();
         let audit = Arc::new(MemoryAudit::default());
         let approver = FakeApprover::answering([]);

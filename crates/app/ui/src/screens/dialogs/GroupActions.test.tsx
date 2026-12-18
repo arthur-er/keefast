@@ -23,6 +23,7 @@ const { api } = await import("@/api");
 const none: AgentSettingsView = {
   agentGroup: null,
   agentGroupName: null,
+  defaultAgentPolicy: "ask",
   groups: [
     { id: "root", name: "Vault", path: "", depth: 0 },
     { id: "dev", name: "Dev", path: "Dev", depth: 1 },

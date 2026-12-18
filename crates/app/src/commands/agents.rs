@@ -1,8 +1,8 @@
 //! A Vault's Agent settings (ADR 0012, ADR 0016), kept in its Vault file: the Agent group, which
-//! holds each pairing's own subgroup, and the Agent and Gateway pairings with their Pairing
-//! scopes, any Groups of the Vault up to the whole Vault. A pairing's token is shown once, in the
-//! reply to the command that creates it; the Vault keeps only its hash, and no other command
-//! returns it.
+//! holds each pairing's own subgroup, the Default agent policy, ask or always deny, and the Agent
+//! and Gateway pairings with their Pairing scopes, any Groups of the Vault up to the whole Vault.
+//! A pairing's token is shown once, in the reply to the command that creates it; the Vault keeps
+//! only its hash, and no other command returns it.
 //!
 //! The Entry editor's Agents section shows and changes the Agent access decisions remembered
 //! for an Entry, by program (`keefast-agent run`) or host (`http_request`), whether allowed
@@ -12,8 +12,8 @@
 //! history.
 
 use keefast_agent::{
-    AgentDecision, AgentPairing, AgentSettings, AgentSettingsExt, AgentUse, PairingKind,
-    pairings_reading,
+    AgentDecision, AgentPairing, AgentSettings, AgentSettingsExt, AgentUse, DefaultAgentPolicy,
+    PairingKind, pairings_reading,
 };
 use keefast_core::{Group, Vault};
 use serde::{Deserialize, Serialize};
@@ -82,11 +82,39 @@ impl AgentPairingView {
     }
 }
 
+/// The Default agent policy, applied when nothing else answers an Agent's use of an Entry. It
+/// never allows (ADR 0016): unattended use comes only from a Standing approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPolicy {
+    Ask,
+    AlwaysDeny,
+}
+
+impl From<DefaultAgentPolicy> for AgentPolicy {
+    fn from(policy: DefaultAgentPolicy) -> Self {
+        match policy {
+            DefaultAgentPolicy::Ask => Self::Ask,
+            DefaultAgentPolicy::Deny => Self::AlwaysDeny,
+        }
+    }
+}
+
+impl From<AgentPolicy> for DefaultAgentPolicy {
+    fn from(policy: AgentPolicy) -> Self {
+        match policy {
+            AgentPolicy::Ask => Self::Ask,
+            AgentPolicy::AlwaysDeny => Self::Deny,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSettingsView {
     pub agent_group: Option<GroupId>,
     pub agent_group_name: Option<String>,
+    pub default_agent_policy: AgentPolicy,
     /// The Groups a Pairing scope can hold, in tree order from the root Group: every Group
     /// outside the Recycle Bin.
     pub groups: Vec<ScopeGroup>,
@@ -113,6 +141,7 @@ fn view(vault: &Vault) -> AgentSettingsView {
     AgentSettingsView {
         agent_group: agent_group.map(|group| group.id().into()),
         agent_group_name: agent_group.map(|group| group.name().to_owned()),
+        default_agent_policy: settings.default_agent_policy().into(),
         groups: scope_groups(vault),
         pairings: of_kind(&settings, PairingKind::Agent),
         gateways: of_kind(&settings, PairingKind::Gateway),
@@ -202,6 +231,21 @@ pub async fn set_agent_group(core: Core<'_>, vault: VaultId, group: GroupId) -> 
     let (vault, group) = core
         .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, group.resolve()?)))?;
     core.update(|workspace| workspace.set_agent_group(vault, group))?;
+    core.autosave();
+    Ok(())
+}
+
+/// Sets the Default agent policy: ask, or always deny. There is no always allow: a pairing works
+/// unattended under its Standing approvals.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_default_agent_policy(
+    core: Core<'_>,
+    vault: VaultId,
+    policy: AgentPolicy,
+) -> ApiResult<()> {
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    core.update(|workspace| workspace.set_default_agent_policy(vault, policy.into()))?;
     core.autosave();
     Ok(())
 }
@@ -561,7 +605,7 @@ mod tests {
     use keefast_agent::AgentSettingsExt;
     use keefast_workspace::{LocalStorage, UnlockSecrets, VaultLocation, Workspace};
 
-    use super::{entry_access, view};
+    use super::{AgentPolicy, entry_access, view};
 
     /// A Vault whose Agent group `Agents` has the subgroup `shared`, with the Agent pairing
     /// `claude` and the Gateway pairing `agentes`, which reads `shared` and writes.
@@ -736,5 +780,30 @@ mod tests {
             "{:?}",
             shown.groups
         );
+    }
+
+    #[test]
+    fn the_default_agent_policy_set_is_the_one_stored_and_shown() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let shown = |workspace: &Workspace| {
+            view(workspace.readable_vault(vault).unwrap().vault()).default_agent_policy
+        };
+        assert_eq!(shown(&workspace), AgentPolicy::Ask);
+
+        for (policy, stored) in [
+            (
+                AgentPolicy::AlwaysDeny,
+                keefast_agent::DefaultAgentPolicy::Deny,
+            ),
+            (AgentPolicy::Ask, keefast_agent::DefaultAgentPolicy::Ask),
+        ] {
+            workspace
+                .set_default_agent_policy(vault, policy.into())
+                .unwrap();
+
+            let settings = workspace.agent_settings(vault).unwrap();
+            assert_eq!(settings.default_agent_policy(), stored);
+            assert_eq!(shown(&workspace), policy);
+        }
     }
 }

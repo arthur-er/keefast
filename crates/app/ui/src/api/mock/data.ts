@@ -114,6 +114,8 @@ export interface MockVault {
   tagColors?: Record<string, Color>;
   /** The Agent group's id, once chosen. */
   agentGroup?: string | null;
+  /** The Default agent policy; ask when never set. */
+  agentPolicy?: "ask" | "alwaysDeny";
   agentPairings?: MockAgentPairing[];
   /** Agent access decisions: an Agent pairing using an Entry with a program or at a host. */
   agentDecisions?: MockAgentDecision[];
