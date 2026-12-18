@@ -4,7 +4,9 @@ agentes-chat keeps logins and keys for its agents in its own Vault, and can read
 password managers it connects to. keefast is one of them: agentes-chat connects to a
 [Headless host](headless-host.md) through a **Gateway pairing**, lists the logins and keys in
 that pairing's scope, and **resolves** a value, without a prompt, each time one of its
-agents uses one (ADR 0015, [the Gateways spec](specs/gateways.md)). agentes-chat then types the
+agents uses one: each Group you give it carries a **Standing approval** (ADR 0015, ADR 0016,
+[the Gateways spec](specs/gateways.md)). An Entry you mark [Always ask](#always-ask) is the
+exception: each resolve of it waits for your answer on an Approver. agentes-chat then types the
 value into a browser or puts it in a command's environment, and keeps it from its model: that is
 agentes-chat's promise, not something keefast can check.
 
@@ -67,8 +69,9 @@ startup, and agentes-chat keeps working through reboots. The price (ADR 0004):
   systemd credential, so it may be readable by root alone; give its path as a string, not a Nix
   path, so it stays out of the Nix store. Don't keep the Key file beside the Vault file, or in
   whatever syncs the Vault file.
-- **A stolen token works at any hour.** A Gateway pairing never prompts, and with the host
-  always unlocked nothing stops a token used at 3am. Revoke it (below) and it stops at once.
+- **A stolen token works at any hour.** A Gateway pairing prompts only for an Entry marked
+  Always ask, and with the host always unlocked nothing else stops a token used at 3am. Revoke it
+  (below) and it stops at once.
 
 That is why the Vault should be one kept for Agents: what it exposes is only what you chose to
 give them.
@@ -181,6 +184,36 @@ logins and keys, by these rules:
 Each item's ref is its Entry's UUID, so renaming or moving an Entry within the scope keeps
 it the same item in agentes-chat. Moving it out of the scope makes it missing there.
 
+## Unattended, and Always ask
+
+Every Group you give agentes-chat, and its own subgroup, carries a **Standing approval** for as
+long as it is in the pairing's scope, with no end date and nothing to tick: a resolve names no
+program, so there is no shells box. That is what lets agentes-chat's routines resolve at 3am with
+nobody at an Approver, whatever the Vault's Default agent policy says. Nothing is stored for those
+approvals, so a Gateway pairing made before Standing approvals keeps resolving after the upgrade,
+on every copy of the Vault. To stop agentes-chat using a Group, take it out of the pairing's scope:
+its resolves answer `not_found` from the next request. To keep one Entry of a Group it is given
+back from it entirely, mark the Entry **Hidden from Agents**.
+
+### Always ask
+
+Mark an Entry **Always ask** in the desktop app (open it, **Agents → Always ask**) to have every
+resolve of it ask you. agentes-chat still lists it. When one of its agents uses it, keefast shows
+the prompt on your [Approvers](headless-host.md#approvers): the Gateway pairing, the Entry, and
+whom agentes-chat says it is for (its claim, unverified), and waits up to a minute for your
+answer, while serving everything else. Allow hands the value to agentes-chat for that one use;
+the prompt never offers to remember it, so the next resolve asks again. Deny, no answer within
+the minute, or no Approver online (answered at once, without waiting) refuses it as
+`403 not_approved`:
+
+> keefast's user denied this resolve: the Entry is marked Always ask, so each resolve asks them
+> on an Approver
+
+which agentes-chat tells apart from `not_found` (the item is gone) and `locked` (keefast is
+locked): the item is still there, and the next use asks you again. If the host is locked, or the
+pairing revoked, while you are asked, an allow answers `locked` or `unauthorized` instead, and no
+value is handed out.
+
 ## What is logged
 
 Each list, resolve, created login and changed login is a record in the host's audit log, with
@@ -195,8 +228,9 @@ keefast-agent log --lines 500
 ```
 
 ```text
-2026-11-17T03:00:12Z  agentes-chat (gateway)  resolve GitHub (4f0c…)  allowed
-2026-11-17T03:00:12Z  agentes-chat (gateway)  resolve OPENAI_API_KEY (9a1e…) for agent research, run 812 (claimed, unverified)  allowed
+2026-11-17T03:00:12Z  agentes-chat (gateway)  resolve GitHub (4f0c…)  allowed by Standing approval
+2026-11-17T03:00:12Z  agentes-chat (gateway)  resolve OPENAI_API_KEY (9a1e…) for agent research, run 812 (claimed, unverified)  allowed by Standing approval
+2026-11-17T03:02:31Z  agentes-chat (gateway)  resolve Bank (77d2…) for agent accountant (claimed, unverified)  allowed by Always ask: allowed once at a prompt
 2026-11-17T03:05:40Z  agentes-chat (gateway)  resolve  denied: not found
 ```
 
@@ -204,10 +238,10 @@ A gateway may say whom a resolve or change is for: its agent, its person, its ru
 keeps that as **claimed, unverified**: it is what agentes-chat said, which keefast has no way to
 check. A record without it names only the pairing and the Entry; agentes-chat's keefast source
 doesn't send a claim yet. A resolve denied as not found asked for an Entry outside the pairing's
-scope, or one that is no longer a login or key. One denied as `marked Always ask, which a
-gateway can't be asked about yet` asked for an Entry you marked [Always ask](headless-host.md#always-ask):
-agentes-chat still lists it, but keefast refuses its value, answering `not_found`, until a
-gateway's resolve can wait for your answer on an Approver.
+scope, or one that is no longer a login or key. A resolve of an Entry marked
+[Always ask](#always-ask) is logged with your answer: allowed or denied by Always ask, once at a
+prompt, nobody answered in time, or no Approver to ask. A resolve an older host logged as allowed
+by the gateway's Groups reads as allowed by Standing approval.
 
 In keefast on a desktop paired as an [Approver](headless-host.md#approvers), the same log is
 under Settings → Agent hosts → **Activity…**, where Gateway pairings show as `<name> (Gateway)`,

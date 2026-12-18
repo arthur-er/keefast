@@ -2,7 +2,7 @@
 // as a sentence, the rule that decided it, such as a Standing approval (ADR 0016), with whom a
 // Gateway said it was for (ADR 0015), and the filters by pairing, Entry and outcome.
 
-import type { AgentActivityRecord } from "@/bindings";
+import type { AgentActivityClaim, AgentActivityRecord } from "@/bindings";
 
 export type OutcomeFilter = "all" | "allowed" | "denied";
 
@@ -76,8 +76,8 @@ export function ruleText(record: AgentActivityRecord): string | null {
 }
 
 /** Whom a Gateway said the request was for, as `keefast-agent log` shows it: its own claim,
- * which keefast can't verify. Null when it named nobody. */
-export function claimText(record: AgentActivityRecord): string | null {
+ * which keefast can't verify. Null when it named nobody. A record, or a Gateway's prompt. */
+export function claimText(record: { claimedFor: AgentActivityClaim | null }): string | null {
   const claim = record.claimedFor;
   if (!claim) return null;
   const parts = (["agent", "person", "run"] as const).flatMap((part) => (claim[part] ? [`${part} ${claim[part]}`] : []));

@@ -2,8 +2,9 @@
 //!
 //! An [`AgentSession`](crate::AgentSession) asks its [`Approver`] when no Agent access decision
 //! and no Default agent policy answers a use, for every use by a shell or interpreter, and for
-//! every use of an Entry marked Always ask (ADR 0016). The
-//! ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
+//! every use of an Entry marked Always ask (ADR 0016); a
+//! [`GatewaySession`](crate::gateway::GatewaySession), for every resolve of an Entry marked so.
+//! The ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
 //! session lets go of the Workspace first: a Headless host keeps serving while its user decides.
 //!
 //! On a Headless host the Approver is an [`ApproverHub`]: the desktop keefasts paired with the
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::audit::ClaimedFor;
 
 /// Where a connected Approver's prompts stream from, as server-sent events: `prompt` and
 /// `dismissed`, each with an [`ApproverEvent`] as JSON.
@@ -42,10 +45,11 @@ pub const MAX_ACTIVITY_LINES: usize = 10_000;
 /// How long a prompt waits for an answer before the use is denied.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What an Approver is asked: may this pairing use this Entry's secret for this command?
+/// What an Approver is asked: may this pairing use this Entry's secret for this command, or,
+/// for a Gateway pairing, resolve its value?
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPrompt {
-    /// The Agent pairing's name.
+    /// The pairing's name: an Agent pairing's, or a Gateway pairing's for a resolve.
     pub pairing: String,
     pub entry_uuid: String,
     pub entry_title: String,
@@ -70,7 +74,21 @@ pub struct AgentPrompt {
     /// answer can't be remembered, whatever the program.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// For a Gateway pairing's resolve, true: allowing it hands the value to the gateway, such
+    /// as agentes-chat, which keeps it from its models. Only Always ask asks about a resolve,
+    /// so `always_ask` is true too. It names no program: its `program` is then
+    /// [`RESOLVE`], its `command` that and the Entry's Secret reference, for Approvers that
+    /// don't know `resolve`, and it can't be remembered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolve: bool,
+    /// For a resolve, whom the gateway says the value is for: its own claim, which keefast
+    /// can't verify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_for: Option<ClaimedFor>,
 }
+
+/// What a resolve is called where a prompt would name a program.
+pub const RESOLVE: &str = "resolve";
 
 /// What an Approver is asked when an MCP client pairs by OAuth: approve the code its consent
 /// page shows, naming the new Agent pairing and choosing what it reads.

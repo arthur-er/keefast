@@ -5,9 +5,13 @@
 //! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
 //! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
 //! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
-//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
-//! approval, except for an Entry marked Always ask. Every call but `whoami` goes to the audit
-//! log, never with a value.
+//! Agent pairings' uses share ([`crate::decision`]): the Standing approval each of the
+//! pairing's Groups carries allows it without a prompt, except for an Entry marked Always ask,
+//! whose resolve asks the session's [`Approver`] and waits for the answer, without holding the
+//! Workspace (ADR 0016 "Gateways are pairings like any other"). Denied, unanswered, or with no
+//! Approver online, it is refused as [`GatewayError::NotApproved`], which a gateway tells apart
+//! from not found, not writable and locked. Every call but `whoami` goes to the audit log,
+//! never with a value.
 
 use std::sync::Arc;
 
@@ -18,11 +22,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::items::{GatewayItem, gateway_item};
+use crate::approver::{AgentPrompt, Approval, Approver, NoApprover, RESOLVE};
 use crate::audit::{
     AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule,
 };
 use crate::decision::{self, Verdict};
-use crate::scope::{PairingScope, ScopeError, scope_group_path};
+use crate::scope::{PairingScope, Readable, ScopeError, scope_group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
 /// The longest Vault name `whoami` answers with, in characters.
@@ -63,6 +68,42 @@ pub enum GatewayError {
          in its own subgroup"
     )]
     NotWritable,
+    /// A resolve of an Entry marked Always ask that its user didn't allow at a prompt.
+    #[error("{0}")]
+    NotApproved(Unapproved),
+}
+
+/// Why a resolve that asks the user, of an Entry marked Always ask, got no value. Each is the
+/// refusal `not_approved`; the message says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unapproved {
+    #[error(
+        "keefast's user denied this resolve: the Entry is marked Always ask, so each resolve \
+         asks them on an Approver"
+    )]
+    Denied,
+    #[error(
+        "nobody answered keefast's prompt for this resolve in time: the Entry is marked Always \
+         ask, so each resolve waits up to a minute for its user's answer on an Approver"
+    )]
+    Unanswered,
+    #[error(
+        "the Entry is marked Always ask, so each resolve asks keefast's user, and there is no \
+         Approver to ask them now: ask them to open keefast on their desktop, paired with this \
+         host as an Approver, then try again"
+    )]
+    NoApprover,
+}
+
+impl Unapproved {
+    /// Why, as the audit log says it.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Denied => "denied once at a prompt",
+            Self::Unanswered => "nobody answered the prompt in time",
+            Self::NoApprover => "no Approver to ask",
+        }
+    }
 }
 
 impl From<ScopeError> for GatewayError {
@@ -84,6 +125,7 @@ impl GatewayError {
             Self::InvalidInput(_) => "invalid_input",
             Self::ReadOnly => "read_only",
             Self::NotWritable => "not_writable",
+            Self::NotApproved(_) => "not_approved",
         }
     }
 }
@@ -142,12 +184,33 @@ pub(super) struct Call<'a> {
 pub struct GatewaySession {
     pairing: AgentPairingId,
     audit: Arc<dyn AuditSink>,
+    approver: Arc<dyn Approver>,
+}
+
+/// What the first look at the Vault decided about a resolve.
+enum Decided {
+    /// Allowed without asking: the value.
+    Value(SecretString),
+    /// The user must be asked, with this prompt, at this time.
+    Ask { prompt: Box<AgentPrompt>, time: i64 },
 }
 
 impl GatewaySession {
-    /// A session for the Gateway pairing `pairing`, recording what it does in `audit`.
+    /// A session for the Gateway pairing `pairing`, recording what it does in `audit`, with
+    /// nobody to ask: a resolve of an Entry marked Always ask is refused until
+    /// [`Self::with_approver`] gives one.
     pub fn new(pairing: AgentPairingId, audit: Arc<dyn AuditSink>) -> Self {
-        Self { pairing, audit }
+        Self {
+            pairing,
+            audit,
+            approver: Arc::new(NoApprover),
+        }
+    }
+
+    /// Asks `approver` about resolves of Entries marked Always ask.
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.approver = approver;
+        self
     }
 
     pub fn pairing(&self) -> &AgentPairingId {
@@ -164,19 +227,19 @@ impl GatewaySession {
         entry: Option<(EntryId, &str)>,
         refusal: Option<&str>,
     ) {
-        self.audit_decided(workspace, pairing, call, entry, refusal, None);
+        self.audit
+            .record(self.record(workspace, pairing, call, entry, refusal));
     }
 
-    /// As [`Self::audit`], for a call `decided_by` a rule of the one decision.
-    fn audit_decided(
+    /// The record [`Self::audit`] writes, for a caller to add to.
+    fn record(
         &self,
         workspace: &Workspace,
         pairing: &AgentPairing,
         call: &Call<'_>,
         entry: Option<(EntryId, &str)>,
         refusal: Option<&str>,
-        decided_by: Option<DecidingRule>,
-    ) {
+    ) -> AuditRecord {
         let outcome = match refusal {
             Some(_) => AuditOutcome::Denied,
             None => AuditOutcome::Allowed,
@@ -192,9 +255,8 @@ impl GatewaySession {
             title: title.to_owned(),
         });
         record.reason = refusal.map(str::to_owned);
-        record.decided_by = decided_by;
         record.claimed_for = call.claimed_for.and_then(ClaimedFor::capped);
-        self.audit.record(record);
+        record
     }
 
     pub fn whoami(&self, vault: &impl VaultAccess) -> Result<Whoami, GatewayError> {
@@ -238,59 +300,167 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so
-    /// nothing is asked, and neither Agent access decisions nor the Default agent policy apply.
-    /// An Entry marked Always ask is the exception: its resolve is refused, as not found, until
-    /// a gateway's resolve can wait for an Approver's answer.
+    /// The one decision allows it without a prompt, by the Standing approval each of the
+    /// pairing's Groups carries, whatever the Default agent policy or an Agent access decision
+    /// says. For an Entry marked Always ask it asks the Approver, in three steps: decide, holding
+    /// the Workspace; ask, without it, for up to the Approver's timeout; then, holding it again,
+    /// read the pairing and the Entry afresh, so that a lock, a revoke, or the Entry leaving the
+    /// scope while the user was asked is answered as such, and hand out the value. Each resolve
+    /// asks again: the answer is never remembered.
     pub fn resolve(
         &self,
         vault: &impl VaultAccess,
         reference: &str,
         request: &Resolve,
     ) -> Result<SecretString, GatewayError> {
-        self.read(vault, |workspace, _, scope| {
-            let pairing = scope.pairing();
-            let call = Call {
-                action: AuditAction::Resolve,
-                claimed_for: request.claimed_for.as_ref(),
-            };
-            let entry = EntryId::from_hex(reference)
-                .and_then(|id| scope.entry(id))
-                .map(|readable| readable.entry)
-                .filter(|entry| gateway_item(entry).is_some());
-            let Some(entry) = entry else {
-                self.audit(workspace, pairing, &call, None, Some("not found"));
-                return Err(GatewayError::NotFound);
-            };
-            let decision =
-                decision::decide(scope, entry.id(), &decision::Use::Resolve, workspace.now());
-            let refusal = match decision.verdict {
-                Verdict::Allow => None,
-                // Reached only for an Entry marked Always ask, the one rule that asks about a
-                // gateway's resolve: its Groups allow every other. A gateway can't be asked
-                // yet, so the resolve fails closed rather than ignore the mark. `NotFound`
-                // below is a placeholder, not the intended answer: a resolve that waits for an
-                // Approver, and a refusal of the gateway's own, come with #222.
-                Verdict::Ask { .. } => {
-                    Some("marked Always ask, which a gateway can't be asked about yet")
-                }
-                Verdict::Deny => Some("denied"),
-            };
-            self.audit_decided(
-                workspace,
-                pairing,
-                &call,
-                Some((entry.id(), entry.title())),
-                refusal,
-                Some(decision.by),
-            );
-            if refusal.is_some() {
-                return Err(GatewayError::NotFound);
+        let call = Call {
+            action: AuditAction::Resolve,
+            claimed_for: request.claimed_for.as_ref(),
+        };
+        let (prompt, first_time) = match self.read(vault, |workspace, _, scope| {
+            self.decide_resolve(workspace, scope, &call, reference)
+        })? {
+            Decided::Value(value) => return Ok(value),
+            Decided::Ask { prompt, time } => (prompt, time),
+        };
+        let unapproved = match self.approver.ask(&prompt) {
+            // Offered no remembering, so a wish to is ignored.
+            Approval::Allow { .. } => None,
+            Approval::Deny { .. } => Some(Unapproved::Denied),
+            Approval::Unanswered => Some(Unapproved::Unanswered),
+            Approval::NoApprover => Some(Unapproved::NoApprover),
+        };
+        if let Some(unapproved) = unapproved {
+            let time = vault
+                .read(|workspace, _| workspace.now().unix_seconds())
+                .unwrap_or(first_time);
+            self.audit_refused_answer(&prompt, &call, time, unapproved.reason());
+            return Err(GatewayError::NotApproved(unapproved));
+        }
+        let handed = self.read(vault, |workspace, _, scope| {
+            let entry = self.lookup(workspace, scope, &call, reference)?.entry;
+            let item = Some((entry.id(), entry.title()));
+            let mut record = self.record(workspace, scope.pairing(), &call, item, None);
+            record.decided_by = Some(DecidingRule::AlwaysAsk);
+            record.reason = Some("allowed once at a prompt".to_owned());
+            self.audit.record(record);
+            Ok(password(entry))
+        });
+        // The user allowed it, but the value can't be handed out: log the answer as a refusal,
+        // with why, so the log never shows an allow that handed out nothing.
+        let unhanded = match &handed {
+            Err(GatewayError::Locked) => Some(
+                "allowed once at a prompt, but keefast was locked before the value was handed out",
+            ),
+            Err(GatewayError::Unauthorized) => Some(
+                "allowed once at a prompt, but the pairing was revoked before the value was \
+                 handed out",
+            ),
+            _ => None,
+        };
+        if let Some(reason) = unhanded {
+            self.audit_refused_answer(&prompt, &call, first_time, reason);
+        }
+        handed
+    }
+
+    /// The first look at a resolve: the Entry, if the pairing reaches it as an item, and what
+    /// the one decision says of it.
+    fn decide_resolve(
+        &self,
+        workspace: &Workspace,
+        scope: &PairingScope<'_>,
+        call: &Call<'_>,
+        reference: &str,
+    ) -> Result<Decided, GatewayError> {
+        let pairing = scope.pairing();
+        let readable = self.lookup(workspace, scope, call, reference)?;
+        let entry = readable.entry;
+        let decision =
+            decision::decide(scope, entry.id(), &decision::Use::Resolve, workspace.now());
+        let item = Some((entry.id(), entry.title()));
+        match decision.verdict {
+            Verdict::Allow => {
+                let mut record = self.record(workspace, pairing, call, item, None);
+                record.decided_by = Some(decision.by);
+                self.audit.record(record);
+                Ok(Decided::Value(password(entry)))
             }
-            Ok(SecretString::from(
-                entry.password().expose_secret().to_owned(),
-            ))
+            // Only Always ask asks about a resolve: the Standing approval of the pairing's
+            // Groups answers every other one first.
+            Verdict::Ask { .. } => {
+                let reference = format!("{}#password", readable.path);
+                Ok(Decided::Ask {
+                    prompt: Box::new(AgentPrompt {
+                        pairing: pairing.name().to_owned(),
+                        entry_uuid: entry.id().to_hex(),
+                        entry_title: entry.title().to_owned(),
+                        command: vec![RESOLVE.to_owned(), reference.clone()],
+                        reference,
+                        program: RESOLVE.to_owned(),
+                        can_remember: false,
+                        host: None,
+                        reveal: false,
+                        always_ask: decision.by == DecidingRule::AlwaysAsk,
+                        resolve: true,
+                        claimed_for: call.claimed_for.and_then(ClaimedFor::capped),
+                    }),
+                    time: workspace.now().unix_seconds(),
+                })
+            }
+            // Not reached for an Entry the pairing reaches, which its Groups' Standing approval
+            // covers; refused as unapproved all the same, rather than handed out.
+            Verdict::Deny => {
+                let mut record = self.record(workspace, pairing, call, item, Some("denied"));
+                record.decided_by = Some(decision.by);
+                self.audit.record(record);
+                Err(GatewayError::NotApproved(Unapproved::Denied))
+            }
+        }
+    }
+
+    /// The Entry the item `reference` names, if the pairing reaches it and it maps to an item;
+    /// otherwise the resolve is audited and refused as not found, as for an Entry that doesn't
+    /// exist.
+    fn lookup<'s, 'v>(
+        &self,
+        workspace: &Workspace,
+        scope: &'s PairingScope<'v>,
+        call: &Call<'_>,
+        reference: &str,
+    ) -> Result<&'s Readable<'v>, GatewayError> {
+        let readable = EntryId::from_hex(reference)
+            .and_then(|id| scope.entry(id))
+            .filter(|readable| gateway_item(readable.entry).is_some());
+        readable.ok_or_else(|| {
+            self.audit(workspace, scope.pairing(), call, None, Some("not found"));
+            GatewayError::NotFound
         })
+    }
+
+    /// Audits a resolve refused at or after its prompt, for `reason`, as decided by Always ask,
+    /// with the pairing and the Entry as the prompt names them, since the pairing may be gone by
+    /// then.
+    fn audit_refused_answer(&self, prompt: &AgentPrompt, call: &Call<'_>, time: i64, reason: &str) {
+        self.audit.record(AuditRecord {
+            time,
+            pairing: prompt.pairing.clone(),
+            pairing_id: self.pairing.as_str().to_owned(),
+            kind: PairingKind::Gateway,
+            action: call.action,
+            entry: Some(AuditEntry {
+                uuid: prompt.entry_uuid.clone(),
+                title: prompt.entry_title.clone(),
+            }),
+            program: None,
+            method: None,
+            host: None,
+            field: None,
+            outcome: AuditOutcome::Denied,
+            reason: Some(reason.to_owned()),
+            decided_by: Some(DecidingRule::AlwaysAsk),
+            claimed_for: call.claimed_for.and_then(ClaimedFor::capped),
+        });
     }
 
     /// Runs `f` with the pairing's scope, read afresh: `Locked` while the Vault is, and
@@ -325,4 +495,9 @@ fn vault_name(name: &str, location: &VaultLocation) -> String {
         name.to_owned()
     };
     name.chars().take(MAX_VAULT_NAME).collect()
+}
+
+/// The value a resolve hands out: the Entry's password, whichever field was asked for.
+fn password(entry: &keefast_core::Entry) -> SecretString {
+    SecretString::from(entry.password().expose_secret().to_owned())
 }

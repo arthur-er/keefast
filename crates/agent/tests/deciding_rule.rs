@@ -1,6 +1,7 @@
 //! Each audit record of a use says which rule decided it (ADR 0016 "One order decides", spec
 //! #213 "The audit record gains the deciding rule"): a remembered Agent access decision, the
-//! user's answer at a prompt, the Default agent policy, or a Gateway pairing's Groups. Records
+//! user's answer at a prompt, the Default agent policy, or a Standing approval, such as the one each
+//! of a Gateway pairing's Groups carries. Records
 //! no rule decided, such as a list, a write or a refused host, name none, and the rule is a name,
 //! never a value.
 
@@ -399,7 +400,7 @@ fn a_reveal_is_logged_as_decided_by_the_prompt_or_by_a_policy_that_denies() {
 }
 
 #[test]
-fn a_gateways_resolve_is_logged_as_decided_by_its_groups_whatever_the_policy() {
+fn a_gateways_resolve_is_logged_as_decided_by_its_groups_standing_approval_whatever_the_policy() {
     let fixture = Fixture::new();
     fixture.set_policy(DefaultAgentPolicy::Deny);
     let audit: Arc<dyn AuditSink> = fixture.audit.clone();
@@ -418,7 +419,7 @@ fn a_gateways_resolve_is_logged_as_decided_by_its_groups_whatever_the_policy() {
         [(
             AuditAction::Resolve,
             AuditOutcome::Allowed,
-            Some(DecidingRule::GatewayGroups)
+            Some(DecidingRule::StandingApproval)
         )]
     );
 }
@@ -490,7 +491,7 @@ fn the_log_file_names_the_deciding_rule_and_never_a_value() {
         .collect();
     assert_eq!(
         rules,
-        ["prompt", "agent_access_decision", "gateway_groups"].map(serde_json::Value::from)
+        ["prompt", "agent_access_decision", "standing_approval"].map(serde_json::Value::from)
     );
     assert!(
         !written.contains(TOKEN),
@@ -508,4 +509,11 @@ fn the_log_file_names_the_deciding_rule_and_never_a_value() {
     )
     .unwrap();
     assert_eq!(later.decided_by, Some(DecidingRule::Other));
+    // A gateway's resolve an older keefast logged as allowed by its Groups was allowed by the
+    // Standing approval they carry.
+    let gateway: AuditRecord = serde_json::from_str(
+        r#"{"time":1,"pairing":"agentes","pairing_id":"cd","kind":"gateway","action":"resolve","outcome":"allowed","decided_by":"gateway_groups"}"#,
+    )
+    .unwrap();
+    assert_eq!(gateway.decided_by, Some(DecidingRule::StandingApproval));
 }

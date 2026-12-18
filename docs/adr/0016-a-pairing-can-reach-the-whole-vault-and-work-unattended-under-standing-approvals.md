@@ -34,3 +34,11 @@ So a **Pairing scope** is now any Groups of the Vault, up to the whole Vault, an
 - **ADR 0015's "no prompt"** holds except for Always ask Entries, whose resolve now waits up to the Approver's timeout and is denied with no Approver online.
 - **ADR 0004 gains wider damage from a stolen token**: see its update of 2026-12-16.
 - **Values the Vault doesn't hold**, typed by the user into a prompt, reach a `run` as a one-use **Handle** and are never stored. That follows from this ADR but is specified with it, later.
+
+## Update 2026-12-18: a gateway's Standing approvals follow from its scope
+
+"Every Group it is given carries a Standing approval" is a rule, not an item stored for each Group as an Agent pairing's Standing approvals are. Each Group of a Gateway pairing's scope, and its own subgroup, carries one for as long as it is in the scope, with no end date and no shells box, and nothing is stored for it. The decision reads it as the Standing approval step of "One order decides", and the audit log names it so, as `standing_approval`; a gateway's resolve is never left to the Default agent policy, as #213 says only Always ask and Standing approvals apply to it.
+
+- **Stored approvals were rejected.** One removed or ended would leave its Group's Entries to the Default agent policy, which asks, so a gateway's 3am resolve would wait for nobody, the failure ADR 0015 made its Groups the approval to avoid. They would also need a migration for every Gateway pairing made before them, dated so that every copy of the Vault writes the same items, and emptying whenever a Group leaves the scope or the pairing is revoked, so that a Merge with an older copy can't bring one back. With nothing stored, a gateway made before keeps resolving on every copy, and taking a Group out of its scope or revoking it leaves nothing to Merge.
+- **No end date.** To have a gateway stop using a Group, take the Group out of its scope; to stop it using one Entry, mark the Entry Hidden from Agents, or Always ask to be asked each time.
+- **Always ask** asks the Approvers about each resolve, and waits for the answer up to the Approver timeout without holding the Vault. Denied, unanswered, or with no Approver online, the resolve is refused as `not_approved` (`403`), which a gateway tells apart from `not_found`, `not_writable` and `locked`; the answer is never remembered.

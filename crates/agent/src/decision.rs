@@ -1,5 +1,6 @@
 //! The one decision that allows, denies or asks about a pairing's use of an Entry (ADR 0012
-//! "Agent access decisions", ADR 0015 "No prompt", ADR 0016 "One order decides").
+//! "Agent access decisions", ADR 0016 "One order decides", "Gateways are pairings like any
+//! other").
 //!
 //! [`AgentSession`](crate::AgentSession) decides each Entry a `run` or an `http_request` uses
 //! here, and [`GatewaySession`](crate::gateway::GatewaySession) each resolve, so that one order
@@ -13,19 +14,18 @@
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
 //!    One may still have been remembered by a keefast that didn't yet know its program as a
 //!    shell or interpreter: its deny still holds, and its allow is ignored.
-//! 3. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 4. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
-//!    pairing, in force by the Workspace's clock ([`crate::standing`]).
-//! 5. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
+//! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
+//!    pairing, in force by the Workspace's clock ([`crate::standing`]). Every Group a Gateway
+//!    pairing is given carries one, so this answers every resolve of an Entry it reaches.
+//! 4. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
 //!    set to always allow reads as ask until it is migrated to Standing approvals
-//!    ([`crate::always_allow`]).
+//!    ([`crate::always_allow`]). A gateway's resolve never gets this far.
 //!
 //! This is ADR 0016's order whole: Always ask, a remembered Agent access decision, a Standing
-//! approval, the Default agent policy, with a gateway's Groups standing in for the Standing
-//! approvals ADR 0016 gives them. Since Always ask answers first, a remembered deny, a Standing
-//! approval with or without its shells box (one migrated from always allow too), and a Default
-//! agent policy of deny all leave a marked Entry asked about, and the audit log names Always ask
-//! as the rule.
+//! approval, the Default agent policy. Since Always ask answers first, a remembered deny, a
+//! Standing approval with or without its shells box (one migrated from always allow, and a
+//! gateway's, included), and a Default agent policy of deny all leave a marked Entry asked
+//! about, and the audit log names Always ask as the rule.
 //!
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
@@ -82,7 +82,6 @@ pub(crate) fn decide(
 ) -> Decision {
     always_ask(scope, entry)
         .or_else(|| remembered_decision(scope, entry, used))
-        .or_else(|| gateway_groups(used))
         .or_else(|| standing::decide(scope, entry, used, now))
         .unwrap_or_else(|| default_agent_policy(scope, used))
 }
@@ -120,14 +119,6 @@ fn remembered_decision(
     Some(Decision {
         verdict,
         by: DecidingRule::AgentAccessDecision,
-    })
-}
-
-/// A gateway's resolve: being in its Groups is the approval, so nothing is asked.
-fn gateway_groups(used: &Use<'_>) -> Option<Decision> {
-    matches!(used, Use::Resolve).then_some(Decision {
-        verdict: Verdict::Allow,
-        by: DecidingRule::GatewayGroups,
     })
 }
 

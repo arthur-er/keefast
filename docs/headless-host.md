@@ -143,9 +143,12 @@ your proxy set them (Caddy does by default; with nginx, `proxy_set_header`), or 
 
 A Gateway pairing is for another program's vault, such as agentes-chat's, which resolves values
 for its own agents rather than using them through keefast: `keefast-agent pairing add --gateway
-<name>`. Its token works only at `/gateway/v1/`, never at `/mcp`, and it gets the values in its
-scope without a prompt, except an Entry marked [Always ask](#always-ask), whose resolve is
-refused for now. [Connecting agentes-chat](agentes-chat.md) covers it.
+<name>`. Its token works only at `/gateway/v1/`, never at `/mcp`. Each Group of its scope, and its
+own subgroup, carries a [Standing approval](#working-unattended) for as long as it is in the scope,
+with no end date and no shells box, so it gets the values there without a prompt, except an Entry
+marked [Always ask](#always-ask), whose resolve waits for an Approver. Nothing is stored for those
+approvals: taking a Group out of its scope takes its approval with it.
+[Connecting agentes-chat](agentes-chat.md) covers it.
 
 ## Self-signed certificates
 
@@ -231,9 +234,13 @@ decided as usual. The log records each such use as decided by Always ask. `revea
 its own rule ([below](#revealing-a-secret)), which the mark doesn't loosen, and an Entry that is
 also Hidden from Agents is unknown to every pairing, so nothing is asked about it.
 
-A [Gateway pairing](#gateway-pairings) can't be asked yet, so its resolve of an Entry marked
-Always ask is refused, as `not_found`, and logged as denied by Always ask; the gateway still lists
-the Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
+A [Gateway pairing](#gateway-pairings)'s resolve of an Entry marked Always ask asks too, whatever
+the Standing approval its Groups carry: the prompt names the gateway, the Entry and whom the gateway
+says it is for, and the resolve waits for the answer, up to 60 seconds, without holding the Vault.
+An allow hands it the value once; a deny, no answer, or no Approver online (at once) answers it
+`403 not_approved`, a refusal of its own that the gateway tells apart from not found, not writable
+and locked (see [Connecting agentes-chat](agentes-chat.md#always-ask)). The gateway still lists the
+Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
 settings.
 
 ## Working unattended
@@ -279,7 +286,7 @@ unticked on the outermost Groups it reaches among its own subgroup and the Group
 Group inside another of them gets none, so a Whole Vault pairing gets one approval, on the top
 Group, and neither does a Group Hidden from Agents, which then asks once the mark is cleared. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
 the pairing already has an approval for, or had one removed from, and leaves Gateway pairings
-alone. What it writes is dated from when always allow was stored, so a change you made since, on
+alone: each Group a gateway is given carries a Standing approval already, without one stored. What it writes is dated from when always allow was stored, so a change you made since, on
 any machine, wins over it in a Merge. Narrowing the pairing's scope later removes the approval on
 a Group it no longer reaches, and its own subgroup then asks: add an approval there if it should
 keep working unattended. Always allow never allows anything by itself.
@@ -352,7 +359,8 @@ An Approver is a desktop keefast paired with the host, which shows its prompts: 
 Entry, and the whole command line. Allow or deny, once or remembered for that program; a
 remembered answer is saved in the Vault as an Agent access decision, so it reaches every host
 serving it, and the prompt doesn't come back. Shells and interpreters ask every time, and so does
-an Entry marked [Always ask](#always-ask), whose prompt says so and offers no remembering. A prompt
+an Entry marked [Always ask](#always-ask), whose prompt says so and offers no remembering; a
+Gateway pairing's resolve of one shows as a Gateway request, with whom it says it is for. A prompt
 nobody answers within 60 seconds is denied. With several Approvers, the first answer wins and
 the others dismiss the prompt.
 

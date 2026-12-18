@@ -804,9 +804,10 @@ export type AgentActivityRule =
 "alwaysAsk" | 
 /**  An Agent access decision remembered for the Entry and the program or host. */
 "agentAccessDecision" | 
-/**  A Gateway pairing's Groups. */
-"gatewayGroups" | 
-/**  A Standing approval on the Entry's Group or one above it. */
+/**
+ *  A Standing approval on the Entry's Group or one above it: for a Gateway pairing, the one
+ *  each of its Groups carries.
+ */
 "standingApproval" | 
 /**  The Default agent policy. */
 "defaultAgentPolicy" | 
@@ -1858,6 +1859,14 @@ export type PendingAgentPrompt = {
 	 *  remembered, whatever the program.
 	 */
 	alwaysAsk: boolean,
+	/**
+	 *  For a Gateway pairing's resolve: allowing it hands the value to the gateway, such as
+	 *  agentes-chat, which keeps it from its models. `pairing` is then the Gateway pairing's,
+	 *  and it names no program.
+	 */
+	resolve: boolean,
+	/**  For a resolve, whom the gateway says it is for: its claim, which keefast can't verify. */
+	claimedFor: AgentActivityClaim | null,
 	/**  When the host denies it unanswered, in seconds since 1970 UTC. */
 	expires: number,
 	/**  How many prompts wait besides this one. */

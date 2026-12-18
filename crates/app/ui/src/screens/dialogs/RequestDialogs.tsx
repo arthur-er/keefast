@@ -22,6 +22,7 @@ import {
   LogOut,
   Shield,
   Timer,
+  Waypoints,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
@@ -34,6 +35,8 @@ import { cn } from "@/lib/utils";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
 import { vaultIcon } from "@/shell/vaultStatus";
+
+import { claimText } from "@/screens/settings/activity";
 
 import { DialogFrame, Kicker, Tile } from "./DialogFrame";
 import {
@@ -433,10 +436,13 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
 }
 
 /** An Agent host asks whether an Agent pairing may use an Entry's secret to run a command, send it
- * in an HTTP request, or have it revealed. Allow or Deny, remembered for the program or host as an
+ * in an HTTP request, or have it revealed, or whether a Gateway pairing may resolve the value of an
+ * Entry marked Always ask (ADR 0016). Allow or Deny, remembered for the program or host as an
  * Agent access decision in the Vault if the user wants, except for shells and interpreters, reveals
  * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
- * so its prompt says so, in place of a command, and its button says Reveal. Escape denies; nothing
+ * so its prompt says so, in place of a command, and its button says Reveal. A resolve names no
+ * program: its prompt says that the value goes to the gateway, and for whom the gateway claims it
+ * is. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
 function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
@@ -445,6 +451,7 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
   const armed = useArmed();
   const now = useNow(1000);
   const left = secondsLeft(prompt.expires, now);
+  const claim = claimText(prompt);
   const answer = (allow: boolean) => {
     if ((allow && !armed) || busy) return;
     setBusy(true);
@@ -457,6 +464,10 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
             {prompt.reveal ? (
               <>
                 {allow ? "Revealed" : "Didn't reveal"} <b>{prompt.entryTitle}</b> to <b>{prompt.pairing}</b>
+              </>
+            ) : prompt.resolve ? (
+              <>
+                {allow ? "Allowed" : "Denied"} <b>{prompt.pairing}</b> resolving <b>{prompt.entryTitle}</b>
               </>
             ) : (
               <>
@@ -478,12 +489,20 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
       width={520}
       autoFocus={false}
       lead={
-        <Kicker icon={<Bot />}>
-          {[`${prompt.pairing} on ${prompt.hostName}`, "Agent request", ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : [])]}
+        <Kicker icon={prompt.resolve ? <Waypoints /> : <Bot />}>
+          {[
+            `${prompt.pairing} on ${prompt.hostName}`,
+            prompt.resolve ? "Gateway request" : "Agent request",
+            ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : []),
+          ]}
         </Kicker>
       }
       title={
-        prompt.reveal ? `Reveal “${prompt.entryTitle}” to ${prompt.pairing}?` : `Let ${prompt.pairing} use “${prompt.entryTitle}”?`
+        prompt.reveal
+          ? `Reveal “${prompt.entryTitle}” to ${prompt.pairing}?`
+          : prompt.resolve
+            ? `Let ${prompt.pairing} resolve “${prompt.entryTitle}”?`
+            : `Let ${prompt.pairing} use “${prompt.entryTitle}”?`
       }
       onEscape={() => answer(false)}
       hint={
@@ -521,6 +540,22 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
             longer hide or take it back. Reveal only a secret that must be written somewhere, and only if you expect it.
           </span>
         </div>
+      ) : prompt.resolve ? (
+        <>
+          {claim && (
+            <div className="dg-command" aria-label="Claimed for">
+              <span className="prompt" aria-hidden>
+                →
+              </span>
+              <code>{claim}</code>
+            </div>
+          )}
+          <p className="dialog-desc m-0">
+            A Gateway paired as <b>{prompt.pairing}</b> asks <b>{prompt.hostName}</b> for this secret's value, for one
+            of its own agents. If you allow it, <b>the value goes to the gateway</b>, which promises to keep it from its
+            models. Allow only if you expect it.
+          </p>
+        </>
       ) : prompt.httpHost ? (
         <>
           <div className="dg-command" aria-label="Request">

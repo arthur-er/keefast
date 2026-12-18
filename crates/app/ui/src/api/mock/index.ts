@@ -13,7 +13,7 @@
 //     | "plugin-new" | "plugin-update" | "plugin-clash" | "plugin-key-changed" | "plugin-malformed"
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
-//     | "agentPrompt-many"
+//     | "agentPrompt-alwaysAsk" | "agentPrompt-resolve" (a Gateway's resolve of an Always ask Entry) | "agentPrompt-many"
 //     | "agentConsent" | "agentConsent-again")   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
 //   __keefastMock.reset()
 //   __keefastMock.dropFiles(["qr.png"], x, y)   (files dropped from the desktop at a point of the
@@ -432,6 +432,7 @@ export type MockScene =
   | "agentPrompt-http"
   | "agentPrompt-reveal"
   | "agentPrompt-alwaysAsk"
+  | "agentPrompt-resolve"
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
@@ -2557,7 +2558,8 @@ export function createMockBackend(): Backend & {
     const base = { pairing: "claude", kind: "agent", entryUuid: "e1", program: null, method: null, httpHost: null, field: null, reason: null, decidedBy: null, claimedFor: null } as const;
     const gateway = { ...base, pairing: "agentes-chat", kind: "gateway" } as const;
     return [
-      { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", decidedBy: "gatewayGroups", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
+      { ...gateway, time: at(1), action: "resolve", entryTitle: "Vercel", outcome: "allowed", decidedBy: "standingApproval", claimedFor: { agent: "deployer", person: "arthur", run: "run_8f2c" } },
+      { ...gateway, time: at(1), action: "resolve", entryTitle: "Bank", outcome: "allowed", reason: "allowed once at a prompt", decidedBy: "alwaysAsk", claimedFor: { agent: "accountant", person: null, run: "run_8f30" } },
       { ...base, time: at(1), action: "use", entryTitle: "prod-db-01", program: "psql", outcome: "allowed", decidedBy: "standingApproval" },
       { ...base, time: at(2), action: "reveal", entryTitle: "Wallet seed", field: "password", outcome: "denied", reason: "denied once at a prompt", decidedBy: "prompt" },
       { ...base, time: at(3), action: "http_request", entryTitle: "Cloudflare", method: "GET", httpHost: "api.cloudflare.com", outcome: "allowed", decidedBy: "standingApproval" },
@@ -2589,24 +2591,28 @@ export function createMockBackend(): Backend & {
     ];
   }
 
-  /** A prompt from the build server, denied by itself after a minute as the host would. */
+  /** A prompt from the build server, denied by itself after a minute as the host would. A
+   * Gateway's resolve, `["resolve", reference]`, comes from agentes-chat, for whom it claims. */
   function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
+    const resolve = program === "resolve";
     const prompt = {
       id: `p${state.nextId++}`,
       host: "h-build",
       hostName: "Build server",
-      pairing: "claude",
+      pairing: resolve ? "agentes-chat" : "claude",
       entryTitle: title,
       reference,
       program,
       command,
-      canRemember: !alwaysAsk && !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
+      canRemember: !alwaysAsk && !reveal && !resolve && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
-      alwaysAsk,
+      alwaysAsk: alwaysAsk || resolve,
+      resolve,
+      claimedFor: resolve ? { agent: "accountant", person: "arthur", run: "run_8f30" } : null,
       expires: Date.now() / 1000 + 60,
     };
     state.agentPrompts.push(prompt);
@@ -2691,6 +2697,9 @@ export function createMockBackend(): Backend & {
         break;
       case "agentPrompt-alwaysAsk":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/deploy token#password", "deploy token", null, true);
+        break;
+      case "agentPrompt-resolve":
+        agentPrompt(["resolve", "Finance/Bank#password"], "Finance/Bank#password", "Bank");
         break;
       case "agentPrompt-many":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/GitHub/deploy token#password", "deploy token");

@@ -81,14 +81,14 @@ impl std::fmt::Display for AuditAction {
 #[serde(rename_all = "snake_case")]
 pub enum DecidingRule {
     /// The Entry is marked Always ask: the user's answer at a prompt that is never remembered,
-    /// or the lack of one. A gateway's resolve of such an Entry is refused by it, as gateways
-    /// can't be asked yet.
+    /// or the lack of one, for any pairing's use, a gateway's resolve included.
     AlwaysAsk,
     /// An Agent access decision remembered for the Entry, the pairing and the program or host.
     AgentAccessDecision,
-    /// A Gateway pairing's Groups, which are its approval to resolve their Entries (ADR 0015).
-    GatewayGroups,
-    /// A Standing approval on the Entry's Group, or a Group above it.
+    /// A Standing approval on the Entry's Group, or a Group above it: for a Gateway pairing,
+    /// the one each of its Groups carries. A resolve an older keefast logged as allowed by the
+    /// gateway's Groups, `gateway_groups`, reads as this.
+    #[serde(alias = "gateway_groups")]
     StandingApproval,
     /// The Default agent policy.
     DefaultAgentPolicy,

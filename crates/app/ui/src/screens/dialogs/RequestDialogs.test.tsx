@@ -84,6 +84,8 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       httpHost: null,
       reveal: false,
       alwaysAsk: false,
+      resolve: false,
+      claimedFor: null,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -392,6 +394,35 @@ describe("an Agent host's prompt", () => {
 
     act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
     fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+
+  it("asks whether a Gateway may resolve an Always ask Entry, saying the value goes to the gateway and for whom it claims", () => {
+    show(
+      agent({
+        pairing: "agentes-chat",
+        entryTitle: "Bank",
+        reference: "Finance/Bank#password",
+        program: "resolve",
+        command: ["resolve", "Finance/Bank#password"],
+        canRemember: false,
+        alwaysAsk: true,
+        resolve: true,
+        claimedFor: { agent: "accountant", person: null, run: "run_8f30" },
+      }),
+    );
+
+    expect(screen.getByRole("alertdialog", { name: "Let agentes-chat resolve “Bank”?" })).toBeTruthy();
+    expect(screen.getByText("Gateway request")).toBeTruthy();
+    expect(screen.getByLabelText("Claimed for").textContent).toContain("For agent accountant, run run_8f30 (claimed, unverified)");
+    expect(screen.getByText(/the value goes to the gateway/)).toBeTruthy();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByLabelText("Command")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 
     expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
   });

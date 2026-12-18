@@ -79,6 +79,12 @@ pub struct PendingAgentPrompt {
     /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
     /// remembered, whatever the program.
     pub always_ask: bool,
+    /// For a Gateway pairing's resolve: allowing it hands the value to the gateway, such as
+    /// agentes-chat, which keeps it from its models. `pairing` is then the Gateway pairing's,
+    /// and it names no program.
+    pub resolve: bool,
+    /// For a resolve, whom the gateway says it is for: its claim, which keefast can't verify.
+    pub claimed_for: Option<AgentActivityClaim>,
     /// When the host denies it unanswered, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many prompts wait besides this one.
@@ -101,6 +107,8 @@ impl PendingAgentPrompt {
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
             always_ask: prompt.always_ask,
+            resolve: prompt.resolve,
+            claimed_for: prompt.claimed_for.clone().map(AgentActivityClaim::from),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
@@ -286,9 +294,8 @@ pub enum AgentActivityRule {
     AlwaysAsk,
     /// An Agent access decision remembered for the Entry and the program or host.
     AgentAccessDecision,
-    /// A Gateway pairing's Groups.
-    GatewayGroups,
-    /// A Standing approval on the Entry's Group or one above it.
+    /// A Standing approval on the Entry's Group or one above it: for a Gateway pairing, the one
+    /// each of its Groups carries.
     StandingApproval,
     /// The Default agent policy.
     DefaultAgentPolicy,
@@ -304,7 +311,6 @@ impl From<keefast_agent::DecidingRule> for AgentActivityRule {
         match rule {
             DecidingRule::AlwaysAsk => Self::AlwaysAsk,
             DecidingRule::AgentAccessDecision => Self::AgentAccessDecision,
-            DecidingRule::GatewayGroups => Self::GatewayGroups,
             DecidingRule::StandingApproval => Self::StandingApproval,
             DecidingRule::DefaultAgentPolicy => Self::DefaultAgentPolicy,
             DecidingRule::Prompt => Self::Prompt,
@@ -321,6 +327,16 @@ pub struct AgentActivityClaim {
     pub agent: Option<String>,
     pub person: Option<String>,
     pub run: Option<String>,
+}
+
+impl From<keefast_agent::ClaimedFor> for AgentActivityClaim {
+    fn from(claim: keefast_agent::ClaimedFor) -> Self {
+        Self {
+            agent: claim.agent,
+            person: claim.person,
+            run: claim.run,
+        }
+    }
 }
 
 /// One record of a Headless host's audit log: something an Agent or a Gateway did, or was
@@ -376,11 +392,7 @@ impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
             },
             reason: record.reason,
             decided_by: record.decided_by.map(Into::into),
-            claimed_for: record.claimed_for.map(|claim| AgentActivityClaim {
-                agent: claim.agent,
-                person: claim.person,
-                run: claim.run,
-            }),
+            claimed_for: record.claimed_for.map(Into::into),
         }
     }
 }

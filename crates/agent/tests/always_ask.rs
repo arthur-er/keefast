@@ -3,15 +3,15 @@
 //! a Standing approval (with or without its shells box) or the Default agent policy would say.
 //! Its prompt offers to allow once or deny, never to remember, and with no Approver online the
 //! use is denied at once. An Entry also Hidden from Agents is unknown, so nothing is asked about
-//! it. A gateway can't be asked yet, so its resolve of a marked Entry is refused. Each use is
-//! logged as decided by Always ask, never with a value.
+//! it. A gateway's resolve of a marked Entry asks too, whatever the Standing approval its Groups
+//! carry. Each use is logged as decided by Always ask, never with a value.
 
 mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use keefast_agent::gateway::{GatewayError, GatewaySession, Resolve, reference};
+use keefast_agent::gateway::{GatewayError, GatewaySession, Resolve, Unapproved, reference};
 use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentError, AgentPairingId, AgentPrompt, AgentRequest, AgentSession,
@@ -113,7 +113,7 @@ impl Fixture {
 
     fn gateway(&self) -> GatewaySession {
         let audit: Arc<dyn AuditSink> = self.audit.clone();
-        GatewaySession::new(self.agentes.clone(), audit)
+        GatewaySession::new(self.agentes.clone(), audit).with_approver(self.approver.clone())
     }
 
     fn run_with(&self, references: &[&str], program: &str) -> Result<Vec<String>, AgentError> {
@@ -610,35 +610,44 @@ fn the_mark_never_loosens_reveal_secret() {
 }
 
 #[test]
-fn a_gateways_resolve_of_an_always_ask_entry_is_refused_and_logged_as_denied_by_always_ask() {
+fn a_gateways_resolve_of_an_always_ask_entry_asks_whatever_its_groups_standing_approval_allows() {
     let fixture = Fixture::new();
     let gateway = fixture.gateway();
     let item = reference(fixture.login);
+    let resolve = || gateway.resolve(&*fixture.shared, &item, &asking_for("password"));
+    // Unmarked, the Standing approval its own subgroup carries allows it without asking.
+    assert_eq!(resolve().unwrap().expose_secret(), TOKEN);
+    assert!(fixture.prompts().is_empty());
+
     fixture.mark(fixture.login, true);
-
-    let refused = gateway
-        .resolve(&*fixture.shared, &item, &asking_for("password"))
-        .unwrap_err();
-
-    assert_eq!(refused, GatewayError::NotFound);
-    // Still listed: only resolving it is refused.
-    let listed = gateway.list(&*fixture.shared).unwrap();
-    assert_eq!(listed.items.len(), 1);
-    let resolve = &fixture.records()[0];
-    assert_eq!(resolve.action, AuditAction::Resolve);
-    assert_eq!(resolve.outcome, AuditOutcome::Denied);
-    assert_eq!(resolve.decided_by, Some(DecidingRule::AlwaysAsk));
+    fixture.approver.answer(Approval::Allow { remember: true });
+    assert_eq!(resolve().unwrap().expose_secret(), TOKEN);
+    // Nothing was remembered: with no Approver online, the next resolve is refused at once.
     assert_eq!(
-        resolve.reason.as_deref(),
-        Some("marked Always ask, which a gateway can't be asked about yet")
+        resolve().unwrap_err(),
+        GatewayError::NotApproved(Unapproved::NoApprover)
     );
 
-    // With the mark off, its Groups allow it again.
-    fixture.mark(fixture.login, false);
-    let value = gateway
-        .resolve(&*fixture.shared, &item, &asking_for("password"))
-        .unwrap();
-    assert_eq!(value.expose_secret(), TOKEN);
+    let prompts = fixture.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.always_ask && prompt.resolve && !prompt.can_remember)
+    );
+    // Still listed: only its value waits for the user.
+    assert_eq!(gateway.list(&*fixture.shared).unwrap().items.len(), 1);
+    let by_approval = Some(DecidingRule::StandingApproval);
+    let by_always_ask = Some(DecidingRule::AlwaysAsk);
+    assert_eq!(
+        fixture.decided(),
+        [
+            (AuditAction::Resolve, AuditOutcome::Allowed, by_approval),
+            (AuditAction::Resolve, AuditOutcome::Allowed, by_always_ask),
+            (AuditAction::Resolve, AuditOutcome::Denied, by_always_ask),
+            (AuditAction::List, AuditOutcome::Allowed, None),
+        ]
+    );
 }
 
 #[test]

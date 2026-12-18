@@ -399,13 +399,15 @@ impl HeadlessHost {
     }
 
     /// A [`GatewaySession`] for the Gateway pairing whose token is `token`, recording in the
-    /// audit log. Any other token, an Agent pairing's included, is unauthorized; while the
+    /// audit log and asking the connected Approvers about resolves of Entries marked Always ask,
+    /// which block for up to a minute. Any other token, an Agent pairing's included, is unauthorized; while the
     /// Vault is locked no token can be told, so it is locked. It blocks on the Workspace.
     pub fn gateway_session(&self, token: &str) -> Result<GatewaySession, GatewayError> {
         match self.token_owner(token) {
             TokenOwner::Pairing(pairing, PairingKind::Gateway) => {
                 let audit: Arc<dyn AuditSink> = self.audit_log.clone();
-                Ok(GatewaySession::new(pairing, audit))
+                let approver: Arc<dyn Approver> = self.approvers.clone();
+                Ok(GatewaySession::new(pairing, audit).with_approver(approver))
             }
             TokenOwner::Pairing(_, PairingKind::Agent) | TokenOwner::Unknown => {
                 Err(GatewayError::Unauthorized)

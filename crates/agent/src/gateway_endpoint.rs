@@ -104,7 +104,9 @@ async fn items(
     json_response(StatusCode::OK, &listing, [(header::ETAG, etag)])
 }
 
-/// `POST /items/{ref}/resolve` with `{ field, for? }`: `{ value }`, the Entry's password.
+/// `POST /items/{ref}/resolve` with `{ field, for? }`: `{ value }`, the Entry's password. For
+/// an Entry marked Always ask it waits, on a blocking thread, for an Approver's answer, up to
+/// the Approver's timeout, and answers `403 not_approved` unless the user allows it.
 async fn resolve(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -217,7 +219,9 @@ fn refusal(error: &GatewayError) -> Response {
         GatewayError::Locked => StatusCode::LOCKED,
         GatewayError::NotFound => StatusCode::NOT_FOUND,
         GatewayError::InvalidInput(_) => StatusCode::BAD_REQUEST,
-        GatewayError::ReadOnly | GatewayError::NotWritable => StatusCode::FORBIDDEN,
+        GatewayError::ReadOnly | GatewayError::NotWritable | GatewayError::NotApproved(_) => {
+            StatusCode::FORBIDDEN
+        }
     };
     let body = json!({ "code": error.code(), "message": error.to_string() });
     let challenge = match error {

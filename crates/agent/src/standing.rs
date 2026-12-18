@@ -19,6 +19,15 @@
 //! pairing. If that approval has ended, doesn't cover the shell or interpreter used, or can't
 //! be read, nothing further up answers either: an approval on a subgroup narrows one on its
 //! parent.
+//!
+//! A Gateway pairing's Standing approvals aren't stored: every Group it is given, and its own
+//! subgroup, carries one for as long as it is in the pairing's scope (ADR 0016 "Gateways are
+//! pairings like any other"). It has no end date and no shells box, since a resolve names no
+//! program, and it is taken away with its Group, by narrowing the scope or revoking the
+//! pairing, which leaves nothing behind to Merge. So every Gateway pairing, one made before
+//! Standing approvals included, resolves what it reaches without a prompt, on every copy of
+//! the Vault, and the only rule that asks about its resolve is Always ask. Items stored for a
+//! Gateway pairing, which this version never writes, are not read.
 
 use keefast_core::{EntryId, Group, GroupId, Timestamp, Vault};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
@@ -207,20 +216,28 @@ pub fn reaches_group(
 /// The rule of [`crate::decision`] for Standing approvals: `Allow`, by
 /// [`DecidingRule::StandingApproval`], when the nearest Group at or above `entry`, within what
 /// the pairing reaches, that carries an approval for it carries one in force at `now` that
-/// covers `used`; otherwise it doesn't answer. A gateway's resolve is left to its own rule.
+/// covers `used`; otherwise it doesn't answer. For a gateway's resolve, that is any Group it
+/// reaches, each of which carries its Standing approval.
 pub(crate) fn decide(
     scope: &PairingScope<'_>,
     entry: EntryId,
     used: &Use<'_>,
     now: Timestamp,
 ) -> Option<Decision> {
-    if !matches!(used, Use::Agent(_)) {
-        return None;
-    }
     let pairing = scope.pairing();
     let settings = scope.settings();
     let groups = groups_above_entry(scope.vault(), entry)?;
     let reached = reached(scope.vault(), pairing, settings.agent_group(), &groups);
+    if matches!(used, Use::Resolve) {
+        // A Gateway pairing's Groups each carry its Standing approval, with no end and no
+        // shells box: reaching the Entry is being covered by one.
+        return (pairing.kind() == PairingKind::Gateway && !reached.is_empty()).then_some(
+            Decision {
+                verdict: Verdict::Allow,
+                by: DecidingRule::StandingApproval,
+            },
+        );
+    }
     let nearest = reached
         .iter()
         .rev()
