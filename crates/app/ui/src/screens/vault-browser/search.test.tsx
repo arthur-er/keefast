@@ -83,7 +83,9 @@ describe("searching the Entry list", SLOW, () => {
   it("keeps the marks on rows selected together", async () => {
     await app();
     await search("o");
-    await waitFor(() => expect(titles()).toContain("Google"), WAIT);
+    // The list keeps the last results, Google among them, until the search's come: only the count
+    // says they have (#265).
+    await screen.findByText(/^\d+ match(es)?$/, undefined, WAIT);
     fireEvent.mouseDown(row("Google"), { button: 0 });
     fireEvent.mouseDown(row("Proton Mail"), { button: 0, ctrlKey: true });
     await screen.findByRole("toolbar", { name: "Selected Entries" }, WAIT);
@@ -172,8 +174,12 @@ describe("sorting the Entry list", SLOW, () => {
 
   it("starts in the order last chosen", async () => {
     await app((api) => api.setEntryListOrder({ sort: "title", reversed: true, grouped: false }));
-    await waitFor(() => expect(headings()).toBe(0), WAIT);
-    const shown = titles();
-    expect(shown).toEqual([...shown].sort((a, b) => b.localeCompare(a, undefined, { sensitivity: "base" })));
+    // The saved order ungroups the list at once, but its rows stay in the first order until the
+    // Entries come back in the saved one: wait for those (#265).
+    await waitFor(() => {
+      expect(headings()).toBe(0);
+      const shown = titles();
+      expect(shown).toEqual([...shown].sort((a, b) => b.localeCompare(a, undefined, { sensitivity: "base" })));
+    }, WAIT);
   });
 });
