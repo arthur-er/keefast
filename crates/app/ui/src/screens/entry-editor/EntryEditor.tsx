@@ -1,11 +1,19 @@
 // Entry editor A: the selected Entry (or a new one) edited in place in Vault browser C's detail
-// area. "Done" (Ctrl S) saves every change at once; "Cancel" (Esc) drops them. Attachments,
-// custom icons and a saved Entry's TOTP apply as they are made: they have commands of their own.
+// area. "Done" (Ctrl S) saves every change at once; "Cancel" (Esc) drops them, after asking.
+// Attachments, custom icons and a saved Entry's TOTP apply as they are made: they have commands of
+// their own. A New Entry's TOTP and attachments are staged, and added once it is created.
+// The Group the Entry is in is picked here too, and moving it is part of Done.
+//
+// Values being edited copy before they are saved, through keefast's clipboard as saved ones do
+// (`copy_text`, kept out of clipboard history when secret, and cleared after the wait).
 // Plugins' facets with an editor section (a Card) are sections after Login, added beside
 // "+ Field" and saved with the Entry.
 //
 // The editor stays on what it edits while the list's selection moves: moving away asks before
-// dropping unsaved changes, and otherwise just shows the newly selected Entry.
+// dropping unsaved changes, and otherwise just shows the newly selected Entry. Every other way out
+// asks the same question first: Cancel and Esc, and the shell's own (the Sidebar, settings pages,
+// Open a Vault, the palette's and the shortcuts' commands), through the guard the editor sets on
+// the shell (`ShellActions.guardLeaving`).
 //
 // A Merge can change the Entry while it is being edited. Saving is then refused, so the change
 // made elsewhere is never overwritten unseen: the user reloads the Entry, or keeps their edits,
@@ -14,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowUpRight, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff, Folder, History, Pencil, Plus, Timer, WandSparkles, X,
+  ArchiveRestore, ArrowUpRight, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff, Folder, History, Pencil, Plus, Timer, WandSparkles, X,
 } from "lucide-react";
 
 import { api, ApiError, errorMessage } from "@/api";
@@ -29,8 +37,10 @@ import {
   addableFacets, addFacet, type FacetDraft, type OwnedRow, sameFacet, withChange, withFormatted, withRevealed,
 } from "@/screens/plugins/editing";
 import { FacetEditor, rowsWithErrors, useFacetChecks } from "@/screens/plugins/FacetEditor";
+import { REMOVE_TOTP } from "@/screens/totp/totp";
 import { LiveTotp, TotpSetupPanel } from "@/screens/totp/TotpSetup";
-import { copyField, openUrl } from "@/screens/vault-browser/actions";
+import { GroupPicker } from "@/screens/settings/GroupPicker";
+import { copyField, copyValue, openUrl, restoreEntries } from "@/screens/vault-browser/actions";
 import { useAppCommand } from "@/shell/commands";
 import { useKeysActive } from "@/shell/hooks";
 import { findGroup, groupPath } from "@/shell/Sidebar";
@@ -39,12 +49,13 @@ import { useShell } from "@/shell/state";
 import { showView, useView } from "@/shell/view";
 
 import { AgentAccess } from "./AgentAccess";
-import { Attachments } from "./Attachments";
+import { Attachments, type StagedFile } from "./Attachments";
 import {
   type Draft, draftExpired, draftOf, ERROR_TEXT, type FieldRow, hiddenFields, isDirty, newDraft, problems, rowKey,
-  savedIndex, toInput,
+  savedIndex, toInput, type UrlRow,
 } from "./draft";
 import { IconPicker } from "./IconPicker";
+import { CustomFieldValue } from "./CustomFieldValue";
 import { ColorChip, ExpiryChip, TagInput } from "./Props";
 import { type NewEntryTarget, setEntryWithChanges, takeNewEntryRequest, useNewEntryRequest } from "./session";
 import "./entry-editor.css";
@@ -75,6 +86,7 @@ export function EntryEditorHost() {
       title: title.current ? `Discard your changes to “${title.current}”?` : "Discard the new Entry?",
       description: "They haven't been saved. Keep editing to save them with Done.",
       confirmLabel: "Discard",
+      cancelLabel: "Keep editing",
       danger: true,
       onConfirm: () => {
         dirty.current = false;
@@ -82,6 +94,13 @@ export function EntryEditorHost() {
       },
     });
   };
+  // The shell asks the same question before it takes the user elsewhere.
+  const latestLeave = useRef(leave);
+  latestLeave.current = leave;
+  useEffect(() => {
+    actions.guardLeaving((proceed) => latestLeave.current(proceed));
+    return () => actions.guardLeaving(null);
+  }, [actions]);
 
   // A new Entry asked for: taken at once, edited after asking about changes to this one.
   useEffect(() => {
@@ -165,13 +184,18 @@ function EditorForm({
   const vault = entry?.vault ?? target!.vault;
   const groups = useGroups(vault).data;
   const colorOf = useTagColor();
-  const [saved] = useState<Draft>(() => (entry ? draftOf(entry) : newDraft({ tags: target?.tags, color: target?.color })));
+  const [saved] = useState<Draft>(() => (entry ? draftOf(entry) : newDraft(target!.group, { tags: target?.tags, color: target?.color })));
   const [draft, setDraft] = useState<Draft>(saved);
   const [stagedTotp, setStagedTotp] = useState<TotpSetup | null>(null);
+  const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [totpOpen, setTotpOpen] = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [shownFields, setShownFields] = useState<ReadonlySet<number>>(new Set());
+  // Custom fields the user turned to several lines.
+  const [multiline, setMultiline] = useState<ReadonlySet<number>>(new Set());
+  // The custom field the generator is open on.
+  const [generatorFor, setGeneratorFor] = useState<number | null>(null);
   const [tried, setTried] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -182,7 +206,7 @@ function EditorForm({
   const titleField = useRef<HTMLInputElement>(null);
   const doc = useRef<HTMLDivElement>(null);
 
-  const changed = isDirty(saved, draft) || stagedTotp !== null;
+  const changed = isDirty(saved, draft) || stagedTotp !== null || stagedFiles.length > 0;
   dirty.current = changed;
   title.current = entry?.title ?? "";
   // The Entry list marks the Entry while it has unsaved changes, until the editor closes.
@@ -198,6 +222,8 @@ function EditorForm({
   };
   const updateRow = (key: number, change: Partial<FieldRow>) =>
     setDraft((current) => ({ ...current, fields: current.fields.map((row) => (row.key === key ? { ...row, ...change } : row)) }));
+  const updateUrl = (key: number, change: Partial<UrlRow>) =>
+    setDraft((current) => ({ ...current, urls: current.urls.map((row) => (row.key === key ? { ...row, ...change } : row)) }));
   const updateFacets = (change: (facets: FacetDraft[]) => FacetDraft[]) => {
     setDraft((current) => ({ ...current, facets: change(current.facets) }));
     setSaveError(null);
@@ -207,8 +233,8 @@ function EditorForm({
   const ownedErrors = rowsWithErrors(draft.facets, checks);
 
   useEffect(() => {
-    // A new Entry starts at its title; an Entry being edited, where the user clicks.
-    if (!entry) titleField.current?.focus();
+    // The editor starts at the title, as a new Entry's or the one being edited.
+    titleField.current?.focus();
     // Revealed secrets go when the window is left.
     const hide = () => {
       setShowPassword(false);
@@ -293,14 +319,20 @@ function EditorForm({
         }
         // The backend refuses it too if the Entry changes between reading it and saving.
         await api.updateEntry(entry.vault, entry.id, toInput(draft, latest), latest.modified);
+        if (draft.group !== latest.group) await api.moveEntry(entry.vault, entry.id, draft.group);
         // The detail shows the Entry as saved, not as it was a moment ago.
         await client.refetchQueries({ queryKey: keys.entry(entry.vault, entry.id) });
         toast(<>{draft.title || "(untitled)"} updated</>, { icon: "check" });
         onDone(null);
       } else {
-        const id = await api.createEntry(target!.vault, target!.group, toInput(draft, null));
+        const id = await api.createEntry(target!.vault, draft.group, toInput(draft, null));
         if (stagedTotp) {
           await api.setTotp(target!.vault, id, stagedTotp).catch((error) => toast(errorMessage(error), { icon: "error" }));
+        }
+        if (stagedFiles.length > 0) {
+          const ids = stagedFiles.map((file) => file.id);
+          setStagedFiles([]);
+          await api.attachStaged(target!.vault, id, ids).catch((error) => toast(`The Entry was created without its attachments. ${errorMessage(error)}`, { icon: "error", duration: 8000 }));
         }
         // The list has it before it's selected: a list without it would select its first Entry.
         await client.refetchQueries({ queryKey: ["entries"], type: "active" });
@@ -319,11 +351,13 @@ function EditorForm({
     await onReload();
     toast(<>Reloaded {entry.title}</>, { icon: "check" });
   };
-  const cancel = () => {
-    if (changed) toast("Changes discarded", { icon: X });
-    dirty.current = false;
-    actions.showEntry();
-  };
+  /** Cancel and Esc: back to the Entry, after asking when that drops unsaved changes. */
+  const cancel = () =>
+    leave(() => {
+      if (changed) toast("Changes discarded", { icon: X });
+      dirty.current = false;
+      actions.showEntry();
+    });
 
   // Ctrl S (or Ctrl Enter) is Done here, before the app saves every Vault with it; Esc cancels
   // once popovers and fields have had it.
@@ -360,17 +394,14 @@ function EditorForm({
 
   const vaultName = entry?.vaultName ?? snapshot?.vaults.find((candidate) => candidate.id === vault)?.name ?? "";
   const place = useMemo(() => {
-    if (entry) return entry.groupPath.slice(1);
-    if (!groups || !target) return [];
-    return groupPath(groups, target.group)
+    if (entry && draft.group === entry.group) return entry.groupPath.slice(1);
+    if (!groups) return [];
+    return groupPath(groups, draft.group)
       .slice(1)
       .map((group) => (group.isRecycleBin ? "Recycle Bin" : group.name));
-  }, [entry, groups, target]);
+  }, [entry, groups, draft.group]);
   // The Group the Entry is in, or goes into.
-  const home = useMemo(() => {
-    const id = entry?.group ?? target?.group;
-    return groups && id ? findGroup(groups, (group) => group.id === id) : null;
-  }, [entry, groups, target]);
+  const home = useMemo(() => (groups ? findGroup(groups, (group) => group.id === draft.group) : null), [groups, draft.group]);
   const passwordKept = draft.password === null || draft.password === draft.savedPassword;
   const totpReady = entry?.totp?.status === "ready";
   const errors = [
@@ -397,6 +428,12 @@ function EditorForm({
           <Pencil className="ico-sm" />
           Editing
         </Badge>
+        {entry?.inRecycleBin && (
+          <Button variant="ghost" size="sm" className="ml-1" onClick={() => restoreEntries([{ vault: entry.vault, entry: entry.id }], actions, entry.title)}>
+            <ArchiveRestore className="ico-sm" />
+            Restore
+          </Button>
+        )}
         <span className="spacer" />
         <span className={cn("ee-dirty", changed && "is-on")} role="status">
           <i />
@@ -406,7 +443,7 @@ function EditorForm({
         <Button variant="ghost" onClick={cancel} shortcut="Escape">
           Cancel
         </Button>
-        <Button variant="primary" onClick={() => void save()} disabled={busy} shortcut="Ctrl S">
+        <Button variant="primary" onClick={() => void save()} disabled={busy} shortcut="save">
           {entry ? "Done" : "Create"}
         </Button>
       </div>
@@ -437,6 +474,16 @@ function EditorForm({
               expired={draftExpired(draft)}
               invalid={!!found?.expiry}
               onChange={(change) => update(change)}
+            />
+            <GroupPicker
+              vault={vault}
+              label="Group"
+              value={draft.group}
+              valueName={home?.isRecycleBin ? "Recycle Bin" : (home?.name ?? null)}
+              placeholder="Group"
+              menuLabel={entry ? "Move the Entry to" : "Create the Entry in"}
+              binNote="Delete the Entry to move it to the Recycle Bin."
+              onPick={(group) => update({ group })}
             />
             <span className="vdivider mx-1 h-4 self-center" />
             <TagInput
@@ -482,9 +529,13 @@ function EditorForm({
                 <input aria-label="Username" value={draft.username} spellCheck={false} autoComplete="off" onChange={(event) => update({ username: event.target.value })} />
                 <IconButton
                   size="sm"
-                  label={entry && draft.username === saved.username ? "Copy · Ctrl B" : "Copy the saved username: save first"}
-                  disabled={!entry || !entry.username || draft.username !== saved.username}
-                  onClick={() => entry && void copyField(entry.vault, entry.id, { kind: "username" }, "Username")}
+                  label={entry && draft.username === saved.username ? "Copy · Ctrl B" : "Copy"}
+                  disabled={!draft.username}
+                  onClick={() =>
+                    entry && draft.username === saved.username
+                      ? void copyField(entry.vault, entry.id, { kind: "username" }, "Username")
+                      : void copyValue(draft.username, "Username", false)
+                  }
                 >
                   <Copy />
                 </IconButton>
@@ -498,7 +549,7 @@ function EditorForm({
                 onUse={(password) => {
                   update({ password });
                   setShowPassword(true);
-                  toast(<>Generated password filled in<span className="subtle"> · {entry ? "Done" : "Create"} saves it</span></>, { icon: WandSparkles });
+                  toast(<>Generated password filled in<span className="subtle"> · {entry ? "Done" : "Create"} saves it, Copy copies it now</span></>, { icon: WandSparkles });
                 }}
                 onOpenSettings={() => leave(() => actions.openSettings("generator"))}
               >
@@ -527,9 +578,13 @@ function EditorForm({
                   </IconButton>
                   <IconButton
                     size="sm"
-                    label={entry && passwordKept ? "Copy · Ctrl C" : "Copy the saved password: save first"}
-                    disabled={!entry?.hasPassword || !passwordKept}
-                    onClick={() => entry && void copyField(entry.vault, entry.id, { kind: "password" }, "Password")}
+                    label={entry && passwordKept ? "Copy · Ctrl C" : "Copy"}
+                    disabled={passwordKept ? !entry?.hasPassword : !draft.password}
+                    onClick={() =>
+                      entry && passwordKept
+                        ? void copyField(entry.vault, entry.id, { kind: "password" }, "Password")
+                        : draft.password && void copyValue(draft.password, "Password", true)
+                    }
                   >
                     <Copy />
                   </IconButton>
@@ -559,8 +614,41 @@ function EditorForm({
                 >
                   <ArrowUpRight />
                 </IconButton>
+                <IconButton
+                  size="sm"
+                  label="Add another URL the Entry is for"
+                  onClick={() => {
+                    const key = rowKey();
+                    update({ urls: [...draft.urls, { key, value: "", original: null }] });
+                    requestAnimationFrame(() => doc.current?.querySelector<HTMLInputElement>(`[data-url-row="${key}"]`)?.focus());
+                  }}
+                >
+                  <Plus />
+                </IconButton>
               </div>
             </div>
+            {draft.urls.map((row, index) => (
+              <div key={row.key} className="ee-kv">
+                <span className="k subtle">{index === 0 ? "Other URLs" : ""}</span>
+                <div className="gi-group">
+                  <input
+                    aria-label={`Other URL ${index + 1}`}
+                    data-url-row={row.key}
+                    value={row.value}
+                    placeholder="https://"
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(event) => updateUrl(row.key, { value: event.target.value })}
+                  />
+                  <IconButton size="sm" label="Copy" disabled={!row.value.trim()} onClick={() => void copyValue(row.value.trim(), "URL", false)}>
+                    <Copy />
+                  </IconButton>
+                  <IconButton size="sm" label="Remove this URL" onClick={() => update({ urls: draft.urls.filter((candidate) => candidate.key !== row.key) })}>
+                    <X />
+                  </IconButton>
+                </div>
+              </div>
+            ))}
             <div className="ee-kv">
               <span className="k">TOTP</span>
               {totpReady || entry?.totp?.status === "unreadable" || stagedTotp ? (
@@ -593,6 +681,8 @@ function EditorForm({
                 <TotpSetupPanel
                   title={entry.totp ? "TOTP settings" : "Set up TOTP"}
                   load={totpReady ? () => api.revealTotpSetup(entry.vault, entry.id) : undefined}
+                  saved={entry.totp?.status === "ready" ? { vault: entry.vault, entry: entry.id } : undefined}
+                  confirmRemove={REMOVE_TOTP}
                   note="Saved to the Entry at once, encrypted like its password."
                   onSave={async (setup) => {
                     await applyNow(() => api.setTotp(entry.vault, entry.id, setup));
@@ -711,44 +801,33 @@ function EditorForm({
                         spellCheck={false}
                         onChange={(event) => updateRow(row.key, { name: event.target.value })}
                       />
-                      <div className="gi-group">
-                        <input
-                          aria-label={`${row.name || "Field"} value`}
-                          className={cn(row.protected && "mono", row.value === null && "kept")}
-                          type={shown ? "text" : "password"}
-                          value={row.value ?? ""}
-                          placeholder={row.value === null ? "••••••••••" : "Value"}
-                          spellCheck={false}
-                          autoComplete="off"
-                          onFocus={() => void revealField(row)}
-                          onChange={(event) => updateRow(row.key, { value: event.target.value })}
-                        />
-                        {row.protected && (
-                          <IconButton
-                            size="sm"
-                            label={shown ? "Hide" : "Show"}
-                            onClick={async () => {
-                              if (!shown) await revealField(row);
-                              setShownFields((current) => {
-                                const next = new Set(current);
-                                if (shown) next.delete(row.key);
-                                else next.add(row.key);
-                                return next;
-                              });
-                            }}
-                          >
-                            {shown ? <EyeOff /> : <Eye />}
-                          </IconButton>
-                        )}
-                        <IconButton
-                          size="sm"
-                          label={kept ? "Copy" : "Copy the saved value: save first"}
-                          disabled={!kept || !entry}
-                          onClick={() => entry && row.original !== null && void copyField(entry.vault, entry.id, { kind: "customField", name: row.original }, row.name)}
-                        >
-                          <Copy />
-                        </IconButton>
-                      </div>
+                      <CustomFieldValue
+                        row={row}
+                        shown={shown}
+                        multiline={multiline.has(row.key) || (row.value ?? "").includes("\n")}
+                        generatorOpen={generatorFor === row.key}
+                        onChange={(value) => updateRow(row.key, { value })}
+                        onReveal={() => void revealField(row)}
+                        onShow={async (show) => {
+                          if (show) await revealField(row);
+                          showRow(row.key, show);
+                        }}
+                        onMultiline={(on) =>
+                          setMultiline((current) => {
+                            const next = new Set(current);
+                            if (on) next.add(row.key);
+                            else next.delete(row.key);
+                            return next;
+                          })
+                        }
+                        onCopy={() =>
+                          kept && entry && row.original !== null
+                            ? void copyField(entry.vault, entry.id, { kind: "customField", name: row.original }, row.name)
+                            : row.value && void copyValue(row.value, row.name || "Field", row.protected)
+                        }
+                        onGeneratorOpen={(open) => setGeneratorFor(open ? row.key : null)}
+                        onOpenSettings={() => leave(() => actions.openSettings("generator"))}
+                      />
                       <label className="ee-prot" title="Protected values are masked and kept encrypted in memory">
                         <Switch
                           label="Protected"
@@ -774,7 +853,7 @@ function EditorForm({
             </div>
           </div>
 
-          <Attachments entry={entry} applyNow={applyNow} />
+          <Attachments entry={entry} applyNow={applyNow} staged={stagedFiles} onStaged={setStagedFiles} />
           <AgentAccess entry={entry} />
 
           <div className="ee-hr" />
@@ -802,7 +881,7 @@ function EditorForm({
           </div>
           {!entry && (
             <p className="hint mt-3">
-              New Entries go into {[vaultName, ...place].join(" / ")}. <Kbd combo="Ctrl S" /> creates it.
+              New Entries go into {[vaultName, ...place].join(" / ")}. <Kbd combo="save" /> creates it.
             </p>
           )}
         </div>

@@ -1,6 +1,7 @@
 // Open a Vault B: the Vault files on a rail (locked Vaults, recent Vault files), and the chosen
-// one's unlock pane, or its New Vault state (`NewVault.tsx`). A Vault file in Dropbox is chosen
-// in Open from Dropbox A, a dialog over it.
+// one's unlock pane, or its New Vault state (`NewVault.tsx`), or General Settings before any
+// Vault is unlocked. A Vault file in Dropbox is chosen in Open from Dropbox A, a dialog over it.
+// The arrow keys, Home and End move along the rail; Enter or Space chooses.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -9,16 +10,18 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError, api, errorMessage } from "@/api";
+import { api } from "@/api";
 import type { Location, LocationView, WorkspaceSnapshot } from "@/bindings";
 import { keys, useLaunch } from "@/api/queries";
-import { Badge, Button, Kbd, Tooltip } from "@/kit";
-import { useShortcut } from "@/lib/shortcuts";
+import { Badge, Button, CapsLockHint, Kbd, Tooltip, useRevealed } from "@/kit";
+import { SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DropboxDialog } from "@/screens/dropbox/DropboxDialog";
+import { SettingsPage } from "@/screens/settings/SettingsPage";
 import type { OpenVaultMode } from "@/shell/state";
 
 import { NewVault } from "./NewVault";
+import { useUnlockForm } from "./useUnlockForm";
 import "./open-vault.css";
 
 interface Choice extends LocationView {
@@ -30,7 +33,7 @@ const sameLocation = (a: Location | null, b: Location | null) => !!a && !!b && a
 /** A Vault file chosen from disk, named as the Vault would be. */
 export function locationOfPath(path: string): LocationView {
   const file = path.split(/[\\/]/).pop() ?? path;
-  return { provider: "local", path, name: file.replace(/\.kdbx$/i, ""), description: path };
+  return { provider: "local", path, name: file.replace(/\.kdbx$/i, ""), description: path, keyFile: null };
 }
 
 /** A Vault file in Dropbox, named as the Vault would be. */
@@ -52,10 +55,12 @@ export function OpenVault({
   onDone: () => void;
   /** Back to the open Vaults; none when no Vault is unlocked. */
   onClose?: () => void;
-  /** To the settings, which show in the shell: none when no Vault is unlocked. */
+  /** To the settings, which show in the shell; none when no Vault is unlocked, when they show here. */
   onSettings?: () => void;
 }) {
-  const launch = useLaunch().data;
+  const showSettings = onSettings ?? (() => onModeChange("settings"));
+  const launchQuery = useLaunch();
+  const launch = launchQuery.data;
   const locked: Choice[] = snapshot.vaults.filter((vault) => vault.state === "locked").map((vault) => ({ ...vault.location, locked: true }));
   const recents: Choice[] = snapshot.recentVaults.map((recent) => ({ ...recent, locked: false }));
   const [chosen, setChosen] = useState<LocationView | null>(null);
@@ -67,6 +72,9 @@ export function OpenVault({
   // most recent Vault file. A later launch that named a Vault file (ADR 0013) moves to it.
   const launchShown = useRef<number | null>(null);
   useEffect(() => {
+    // Shown for a launch or a dropped Vault file, the launch may still be on its way: choosing
+    // before it arrives would keep the first Vault file over the one named.
+    if (launchQuery.isPending) return;
     const laterLaunch = launch !== undefined && launchShown.current !== null && launch.number !== launchShown.current;
     if (launch) launchShown.current = launch.number;
     if (chosen && !laterLaunch) return;
@@ -89,10 +97,10 @@ export function OpenVault({
     setChosen(known ?? locationOfPath(path));
     onModeChange("unlock");
   };
-  useShortcut("Ctrl O", () => void chooseFile(), { enabled: !dropboxOpen });
+  useShortcut(SHORTCUTS.openVault, () => void chooseFile(), { enabled: !dropboxOpen });
   useShortcut("Ctrl N", () => onModeChange("new"), { enabled: !dropboxOpen });
-  useShortcut("Escape", () => (mode === "new" ? onModeChange("unlock") : onClose?.()), {
-    enabled: !dropboxOpen && (mode === "new" || !!onClose),
+  useShortcut("Escape", () => (mode !== "unlock" ? onModeChange("unlock") : onClose?.()), {
+    enabled: !dropboxOpen && (mode !== "unlock" || !!onClose),
   });
 
   const item = (choice: Choice) => (
@@ -151,7 +159,18 @@ export function OpenVault({
           </span>
           keefast
         </div>
-        <div className="b-rail-scroll" role="listbox" aria-label="Vault files">
+        <div
+          className="b-rail-scroll"
+          role="listbox"
+          aria-label="Vault files"
+          onKeyDown={(event) => {
+            const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')];
+            const next = railStep(event.key, options.findIndex((option) => option.contains(document.activeElement)), options.length);
+            if (next === null) return;
+            event.preventDefault();
+            options[next]?.focus();
+          }}
+        >
           {locked.length > 0 && (
             <div className="b-sec">
               <div className="nav-head">Locked Vaults</div>
@@ -165,7 +184,7 @@ export function OpenVault({
         </div>
         <div className="b-rail-foot">
           <button type="button" className="nav-item w-full text-left" onClick={() => void chooseFile()}>
-            <FolderOpen /> Choose Vault file… <Kbd combo="Ctrl O" />
+            <FolderOpen /> Choose Vault file… <Kbd combo="openVault" />
           </button>
           {dropbox?.available && (
             <button type="button" className="nav-item w-full text-left" onClick={() => setDropboxOpen(true)}>
@@ -181,19 +200,22 @@ export function OpenVault({
           </button>
         </div>
       </aside>
+      {mode === "settings" ? (
+        <main className="b-main">
+          <SettingsPage page={{ kind: "settings" }} />
+        </main>
+      ) : (
       <main className="b-main">
         <div className="toolbar">
           <div className="crumbs">
             <b>{mode === "new" ? "New Vault" : "Open a Vault"}</b>
           </div>
           <div className="hstack gap-0.5">
-            {onSettings && (
-              <Tooltip content="Settings" shortcut="Ctrl ,">
-                <button type="button" className="btn ghost icon sm" aria-label="Settings" onClick={onSettings}>
-                  <Settings />
-                </button>
-              </Tooltip>
-            )}
+            <Tooltip content="Settings" shortcut="settings">
+              <button type="button" className="btn ghost icon sm" aria-label="Settings" onClick={showSettings}>
+                <Settings />
+              </button>
+            </Tooltip>
             {onClose && (
               <Tooltip content="Back to the open Vaults" shortcut="Escape">
                 <button type="button" className="btn ghost icon sm" aria-label="Back to the open Vaults" onClick={onClose}>
@@ -210,7 +232,7 @@ export function OpenVault({
             key={`${chosen.provider}:${chosen.path}`}
             location={chosen}
             locked={chosenLocked}
-            initialKeyFile={sameLocation(chosen, launch?.vaultFile ?? null) ? launchKeyFile : null}
+            initialKeyFile={(sameLocation(chosen, launch?.vaultFile ?? null) ? launchKeyFile : null) ?? chosen.keyFile}
             onDone={onDone}
           />
         ) : (
@@ -221,13 +243,14 @@ export function OpenVault({
               </span>
               <div className="font-medium text-fg-0">No Vault file selected</div>
               <div className="hint">Pick a Vault file on the left, or open one from disk.</div>
-              <Button className="mt-1.5" onClick={() => void chooseFile()} shortcut="Ctrl O">
+              <Button className="mt-1.5" onClick={() => void chooseFile()} shortcut="openVault">
                 <FolderOpen /> Choose Vault file…
               </Button>
             </div>
           </div>
         )}
       </main>
+      )}
       {dropboxOpen && (
         <DropboxDialog
           onClose={() => setDropboxOpen(false)}
@@ -241,6 +264,23 @@ export function OpenVault({
       )}
     </div>
   );
+}
+
+/** Where an arrow key, Home or End moves the focus along the rail's `count` options from `at` (-1: none). */
+export function railStep(key: string, at: number, count: number): number | null {
+  if (count === 0) return null;
+  switch (key) {
+    case "ArrowDown":
+      return Math.min(at + 1, count - 1);
+    case "ArrowUp":
+      return Math.max(at - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
 }
 
 function VaultTile({ location, locked, xl }: { location: LocationView; locked: boolean; xl?: boolean }) {
@@ -264,30 +304,9 @@ function UnlockPane({
   initialKeyFile: string | null;
   onDone: () => void;
 }) {
-  const [password, setPassword] = useState("");
-  const [shown, setShown] = useState(false);
-  const [keyFile, setKeyFile] = useState<string | null>(initialKeyFile);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [shake, setShake] = useState(0);
-
-  const unlock = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const unlocked = await api.unlockVault({ provider: location.provider, path: location.path }, { password, keyFile });
-      setPassword("");
-      // `null`: the OS locked while the key was derived, so the Vault stays locked, to unlock again.
-      if (unlocked !== null) onDone();
-    } catch (failure) {
-      const apiError = failure instanceof ApiError ? failure : new ApiError({ kind: "unavailable", message: errorMessage(failure), detail: null });
-      setError(apiError);
-      if (apiError.kind === "wrongKey") setShake((count) => count + 1);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const form = useUnlockForm(location, initialKeyFile, onDone);
+  const [shown, setShown] = useRevealed();
+  const { busy, error, keyFile } = form;
 
   const dropbox = location.provider === "dropbox";
   return (
@@ -296,7 +315,7 @@ function UnlockPane({
         className="b-pane"
         onSubmit={(event) => {
           event.preventDefault();
-          void unlock();
+          void form.unlock();
         }}
       >
         <div className="b-id">
@@ -317,19 +336,20 @@ function UnlockPane({
         <div className="b-form">
           <div className="field">
             <label htmlFor="master-password">Master password</label>
-            <div key={shake} className={cn("pw", shake > 0 && "shake")}>
+            <div key={form.shake} className={cn("pw", form.shake > 0 && "shake")}>
               <div className={cn("input lg pr-1", error?.kind === "wrongKey" && "invalid")}>
                 <input
+                  ref={form.inputRef}
                   id="master-password"
                   type={shown ? "text" : "password"}
                   className={cn(shown && "revealed")}
-                  value={password}
+                  value={form.password}
                   placeholder="Type your master password"
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => form.setPassword(event.target.value)}
                 />
                 <button
                   type="button"
@@ -342,6 +362,7 @@ function UnlockPane({
                 </button>
               </div>
             </div>
+            <CapsLockHint />
           </div>
           <div className="field">
             <label>Key file</label>
@@ -353,7 +374,10 @@ function UnlockPane({
                     {keyFile}
                   </span>
                   <span className="spacer" />
-                  <button type="button" className="btn ghost icon sm" aria-label="Remove the Key file" onClick={() => setKeyFile(null)}>
+                  {keyFile === location.keyFile && (
+                    <Badge title="The Key file that last unlocked this Vault file. Remove it, and unlock without it, to forget it.">Remembered</Badge>
+                  )}
+                  <button type="button" className="btn ghost icon sm" aria-label="Remove the Key file" onClick={() => form.setKeyFile(null)}>
                     <X />
                   </button>
                 </>
@@ -361,14 +385,7 @@ function UnlockPane({
                 <>
                   <span className="text-sm">None (optional)</span>
                   <span className="spacer" />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={async () => {
-                      const picked = await api.chooseKeyFile().catch(() => null);
-                      if (picked) setKeyFile(picked);
-                    }}
-                  >
+                  <Button variant="ghost" size="sm" onClick={() => void form.chooseKeyFile()}>
                     Choose Key file…
                   </Button>
                 </>

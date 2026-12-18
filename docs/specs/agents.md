@@ -2,6 +2,12 @@
 
 Decisions: [ADR 0012](../adr/0012-agents-reach-secrets-through-mcp.md), with updates to [ADR 0004](../adr/0004-threat-model.md) and [ADR 0005](../adr/0005-browser-settings-live-in-the-vault.md). Terms: the Agents section of [GLOSSARY.md](../../GLOSSARY.md). Tracking issue: [#152](https://github.com/arthur-er/keefast/issues/152). Gateway pairings, for vaults like agentes-chat's that resolve values: [ADR 0015](../adr/0015-gateways-resolve-values-for-another-vault.md) and [gateways.md](gateways.md).
 
+**Update 2026-12-16 ([ADR 0016](../adr/0016-a-pairing-can-reach-the-whole-vault-and-work-unattended-under-standing-approvals.md), [#217](https://github.com/arthur-er/keefast/issues/217)):** a pairing's **Pairing scope** is now its own subgroup of the Agent group plus any Groups of the Vault, up to the whole Vault (the root Group), never the Recycle Bin. The Agent group only holds the own subgroups; it no longer bounds what a pairing sees. Secret reference paths start at the Vault's root Group, with no fallback for paths relative to the Agent group. Where this spec says otherwise below, the update wins.
+
+**Update 2026-12-16 ([ADR 0016](../adr/0016-a-pairing-can-reach-the-whole-vault-and-work-unattended-under-standing-approvals.md), [#218](https://github.com/arthur-er/keefast/issues/218)):** a Group or an Entry marked **Hidden from Agents** is out of every pairing's Pairing scope, Agent and Gateway, present and future, whatever the scope says; a Group so marked takes its subgroups and their Entries with it, at any depth. An Agent is told of a hidden Entry exactly what it is told of one that doesn't exist: `list_secrets` leaves it out, a Secret reference to it by path or UUID is unknown, it makes no path ambiguous, and the audit log records the same. Nothing a pairing writes changes it: a `store` or `create_entry` naming its path in the pairing's own subgroup creates a new Entry beside it, and a pairing whose own subgroup is hidden creates nothing, told what it is told once that subgroup is gone. An OAuth consent offers no hidden subgroup, and approving one with it is refused as `pairing add` refuses it. The mark is set in the app on a Group (its right-click menu) and in the Entry editor's Agents section.
+
+**Update 2026-12-16 ([ADR 0016](../adr/0016-a-pairing-can-reach-the-whole-vault-and-work-unattended-under-standing-approvals.md), [#219](https://github.com/arthur-er/keefast/issues/219)):** an Agent pairing can work unattended under a **Standing approval**, given in Vault settings → Agents on a Group it reaches, covering its subgroups, with an optional end date and an "also shells and interpreters" box, unticked by default. A use of an Entry is decided by, in order: a remembered Agent access decision for the Entry and program or host; the Standing approval on the nearest Group, at or above the Entry and within the pairing's reach, that carries one for the pairing (ended, or not covering the shell or interpreter used, it leaves the use to the Default agent policy, and no approval further up answers); then the Default agent policy. It covers `run` and `http_request`, never `reveal_secret`. Each lives in the Vault's custom data as a timed item per pairing and Group (`keefast_AGENT_STANDING_<pairing id>_<Group UUID in lowercase hex>`, exactly `{"ends_at":<seconds since 1970 UTC, from 0 to 9999's end, or null for no end date>,"shells":<bool>}`, left empty once removed); a non-empty item this version can't read in full, such as one with a key it doesn't know, allows nothing and stops the search upward, and a change rewrites the item whole. Its end is an instant: it allows while the Workspace's clock is before it. Narrowing a pairing's scope empties its approvals on the Groups it no longer reaches; one whose Group is moved out of reach or to the Recycle Bin is kept and answers once the Group is back. A use that names an Entry allowed without asking and one asked about decides the first again once the user answers, and is refused if it is no longer allowed. The audit log names the deciding rule (`"decided_by":"standing_approval"`), and Activity and `keefast-agent log` say "by Standing approval".
+
 ## Problem Statement
 
 AI agents I run (Claude Code, Codex, agents behind a gateway such as Executor) need API keys, tokens and passwords to do their work. Today I paste these into `.env` files, shell profiles or MCP configs, or straight into a chat. That leaves them on disk in plain text, in transcripts, and in the model provider's logs. A prompt-injected agent can read them and send them anywhere, and I can't see which agent used which secret.
@@ -10,7 +16,7 @@ My secrets already live in KeePass Vaults that I trust, but those Vaults reach o
 
 ## Solution
 
-keefast serves an MCP server that Agents connect to like any other. Agents see only a Vault's **Agent group**, and only what their **Agent pairing** reaches. They see metadata about secrets, and they *use* secrets in ways that mostly keep the value away from the model:
+keefast serves an MCP server that Agents connect to like any other. Agents see only what their **Agent pairing** reaches: its **Pairing scope** (originally the Vault's **Agent group**; any Groups since ADR 0016). They see metadata about secrets, and they *use* secrets in ways that mostly keep the value away from the model:
 
 - **Agents with a shell** run `keefast-agent run --env NAME=<Secret reference> -- <program>`, which puts the value in that program's environment and redacts it from the output.
 - **Agents with only MCP** call `http_request`, and keefast makes the HTTP call itself, sending the secret only to that Entry's allowed hosts.
@@ -49,11 +55,11 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
 ### Pairing Agents
 
-18. As a user, I want to choose a Vault's Agent group, so that Agents can never see anything outside it.
+18. As a user, I want to choose a Vault's Agent group, so that Agents can never see anything outside it. *(Since ADR 0016 the Agent group holds own subgroups, and each pairing's scope bounds what it sees.)*
 19. As a user, I want to create an Agent pairing from the desktop app, so that I can give one Agent access without a terminal.
 20. As an operator, I want to create, list and revoke Agent pairings with `keefast-agent pairing` on the host, so that I can manage a Headless host from ssh.
 21. As a user, I want a new pairing to get its own subgroup in the Agent group, so that what each Agent creates stays separate.
-22. As a user, I want to give a pairing read access to other subgroups, such as a shared one, so that several Agents can use the same secret without copies.
+22. As a user, I want to give a pairing read access to other subgroups, such as a shared one, so that several Agents can use the same secret without copies. *(Since ADR 0016: any Groups of the Vault, or the Whole Vault.)*
 23. As a user, I want to decide whether a pairing may create Entries, so that read-only Agents stay read-only.
 24. As a user, I want a pairing's token to be shown only once and kept only as a hash, so that reading the Vault file doesn't reveal working tokens.
 25. As a user, I want pairings to live in the Vault, so that a pairing I make on my desktop works on every Headless host that serves that Vault.
@@ -67,7 +73,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
 ### Seeing secrets
 
-33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags, field names and a hint, so that I can pick the right one.
+33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags and field names, so that I can pick the right one.
 34. As an Agent, I want each secret listed with a Secret reference by UUID and by path, so that I can name it reliably and readably.
 35. As a user, I want Agents never to see an Entry's notes, so that text planted in notes can't steer them and secrets kept in notes stay put.
 36. As a user, I want text from Entries marked as untrusted when an Agent sees it, so that a malicious title is less likely to be taken as an instruction.
@@ -149,16 +155,17 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 - **`AgentSession`** is the single entry point, shaped like `BrowserSession`. It is built for one Agent pairing and handles requests against a `Workspace`. It is given its collaborators: an `Approver` (prompt → allow/deny, once or remembered, or timeout), an HTTP transport, an audit sink, and the workspace's clock. Every host, whether `serve`, the in-app relay or the CLI's remote calls, translates its transport into `AgentSession` requests and back.
 - **Requests the session handles**: `list_secrets`, `use_secrets` (for `run`: references plus program and arguments → values), `http_request`, `create_entry`, `store`, and `reveal_secret`.
 - **Agent settings in the Vault's custom data** (ADR 0005 update). Stored there:
-  - Agent pairings: id, name, readable subgroups, create right, token hash or OAuth client id.
+  - Agent pairings: id, name, readable subgroups, create right, token hash or OAuth client id. *(Since ADR 0016 each pairing's Pairing scope is an item of its own, `keefast_AGENT_SCOPE_<pairing id>`, holding Group UUIDs; a pairing stored with a subgroup list and no such item reaches those Groups while they are in the Agent group.)*
   - The Agent group.
   - Agent access decisions on each Entry, keyed by pairing and program or host.
   - The Default agent policy.
   - Each Entry's allowed hosts and its "Agents may reveal" flag.
-  - Each Entry's Always ask mark (added by ADR 0016 and #213): every use by any pairing asks, before Agent access decisions and the Default agent policy, and is never remembered.
+  - *(Since ADR 0016.)* Each Group's and Entry's Hidden from Agents mark: `keefast_AGENT_HIDDEN_GROUP_<UUID>` and `keefast_AGENT_HIDDEN_ENTRY_<UUID>`, `true`, or empty once cleared. Read failing closed: any value but the empty one hides.
+  - *(Since ADR 0016.)* Each Entry's Always ask mark: `keefast_AGENT_ALWAYS_ASK_<UUID>`, `true`, or `false` once cleared. Read failing closed: any value but `false` and the empty one asks. Every use by any pairing then asks, before any other rule, and the answer is never remembered.
 
   Items are timed so Merge keeps the newest, following the tag-colour precedent. Unknown keys survive other KeePass clients (ADR 0002).
-- **Secret reference format**: an Entry UUID or a path relative to the Agent group, followed by `#<field>` (`password`, `username`, `url`, or a custom field name). A path matching two Entries is an error.
-- **Shell and interpreter list**: a fixed list (`sh`, `bash`, `zsh`, `fish`, `dash`, `pwsh`, `powershell`, `cmd`, `python*`, `node`, `deno`, `bun`, `ruby`, `perl`, `php`, `env`, `xargs`, …), matched on the executable's basename. Decisions for these are never remembered.
+- **Secret reference format**: an Entry UUID or a path from the Vault's root Group (relative to the Agent group before ADR 0016), followed by `#<field>` (`password`, `username`, `url`, or a custom field name). A path matching two Entries in the pairing's scope is an error.
+- **Shell and interpreter list**: a fixed list of programs that allowing amounts to allowing any program, as part of their ordinary job: shells (`sh`, `bash`, `zsh`, `pwsh`, `cmd`, …), interpreters and their package runners (`python*`, `node`, `ruby`, `java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`, `nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners and build tools (`make`, `npm`, `cargo`, `just`, `gradle`, …), and editors and terminal multiplexers (`vim`, `emacs`, `tmux`, …). It is matched on the executable's basename, case-insensitive, and a listed name followed by a version (`ruby3.2`, `node-20`) is the same program. Decisions for these are never remembered. Programs with a narrow job and only an option to run another (`sed`, `rsync`, `curl`, `psql`, …) are not on it (ADR 0012, update 2026-12-17).
 - **`keefast-agent` binary** with subcommands `mcp`, `run`, `store`, `serve`, `unlock`, `lock`, `status`, `pairing`, `log`. It is built on `rmcp` and never links Tauri or WebKit.
 - **`serve`**:
   - **Transport:** Streamable-HTTP MCP, with rustls TLS required for any non-loopback address. It also serves the endpoints `run` and `store` use, and an SSE stream for Approvers.
@@ -184,7 +191,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
 - **Good tests drive external behaviour** through the highest seam available, and assert on what an Agent, the user or the log would see. They don't assert on internal structures. Fakes stand in only at process and network boundaries.
 - **Seam 1, `AgentSession`, the main seam.** It runs against a `Workspace` with `FakeStorage` and `FakeClock`, a scripted `FakeApprover`, a fake HTTP transport and an in-memory audit sink. It covers:
-  - visibility limited to the Agent group and the pairing's subgroups;
+  - visibility limited to the pairing's scope (the Agent group and the pairing's subgroups before ADR 0016);
   - notes never exposed;
   - Secret reference resolution and its errors;
   - decisions per pairing, Entry and program or host, and the Default agent policy;

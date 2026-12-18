@@ -2,8 +2,8 @@
 
 agentes-chat keeps logins and keys for its agents in its own Vault, and can read more from
 password managers it connects to. keefast is one of them: agentes-chat connects to a
-[Headless host](headless-host.md) through a **Gateway pairing**, lists the logins and keys in the
-subgroups that pairing reads, and **resolves** a value, without a prompt, each time one of its
+[Headless host](headless-host.md) through a **Gateway pairing**, lists the logins and keys in
+that pairing's scope, and **resolves** a value, without a prompt, each time one of its
 agents uses one (ADR 0015, [the Gateways spec](specs/gateways.md)). agentes-chat then types the
 value into a browser or puts it in a command's environment, and keeps it from its model: that is
 agentes-chat's promise, not something keefast can check.
@@ -14,18 +14,18 @@ are away.
 
 ## A Vault kept for Agents
 
-Whoever holds a Gateway pairing's token gets every value in its subgroups, without a prompt
-(ADR 0004, update of 2026-11-17). So keep what agentes-chat may use apart from everything else:
+Whoever holds a Gateway pairing's token gets every value in its scope, without a prompt
+(ADR 0004, updates of 2026-11-17 and 2026-12-16). So keep what agentes-chat may use apart from everything else:
 
 1. **A Vault kept for Agents**, not your own Vault. The host will unlock it unattended (below),
    which leaves it unprotected at rest on the server. Copy into it only the logins and keys your
    agents need.
-2. **An Agent group** in that Vault, such as `Agents`: Agents and gateways see nothing outside
-   it. Choose it in the desktop app's Vault settings → Agents, or with `--agent-group` the first
-   time you pair (below).
+2. **An Agent group** in that Vault, such as `Agents`, which holds each pairing's own subgroup.
+   Choose it in the desktop app's Vault settings → Agents, or with `--agent-group` the first time
+   you pair (below).
 3. **A subgroup kept for agentes-chat**, `Agents/agentes-chat`, which pairing it makes. Put the
-   logins and keys agentes-chat may use there. Its other subgroups belong to other pairings and
-   it doesn't see them, unless you let it read one with `--read`.
+   logins and keys agentes-chat may use there. It sees nothing else, unless you give it more
+   Groups with `--read`, or the whole Vault with `--whole-vault`.
 
 To unlock unattended, the Vault's Master key must be a Key file alone, with no master password.
 Make the Vault that way in the desktop app (New Vault, with a Key file and no password), or change
@@ -108,15 +108,17 @@ keefast-agent pairing revoke agentes-chat     # its token stops working at once
 
 `pairing add --gateway <name>` makes the subgroup `Agents/<name>` (or uses one already there) and
 prints the token **once**: the Vault keeps only its hash. While the Vault has no Agent group yet,
-add `--agent-group Agents` to make that Group the Agent group. `--read <subgroup>`, repeated as
-needed, lets it read another subgroup of the Agent group too. Without `--write` the pairing only
-reads. With it, agentes-chat
+add `--agent-group Agents` to make that Group the Agent group. `--read <group path>`, repeated as
+needed, gives it another Group of the Vault too, with its subgroups, by its path from the root
+Group, such as `Agents/shared` or `Logins/Shopping`; `--whole-vault` gives it every Group, never
+the Recycle Bin. Without `--write` the pairing only reads. With it, agentes-chat
 may create logins in its own subgroup and change the username or password of the ones there, each
 change kept in Entry history; it never deletes anything, and never changes an Entry in a
-subgroup it only reads. Revoking leaves the subgroup and its Entries where they are.
+Group it only reads. Revoking leaves the subgroup and its Entries where they are.
 
 Or, in the desktop app, open Vault settings → **Gateways** → **Pair a Gateway…**, name it, tick
-the subgroups it also reads and whether it **Creates and changes logins in its own subgroup**,
+the Groups of its scope, or **Whole Vault**, and whether it **Creates and changes logins in its
+own subgroup**,
 and copy the token it shows once. The pairing is saved in the Vault, and the host picks it up when
 it Merges the Vault file. The Gateways section lists each Gateway pairing with what it reads and
 whether it writes, and revokes it.
@@ -130,8 +132,8 @@ In agentes-chat, connect a keefast vault source. Its form asks for:
   without `/gateway/v1`;
 - **Gateway pairing token**: the token `pairing add --gateway` printed.
 
-agentes-chat checks the token and labels the connection with the Vault's name and the subgroups
-the pairing reads. If it says the address is on a private or internal network, see the previous
+agentes-chat checks the token and labels the connection with the Vault's name and the Groups
+the pairing reads, by their paths (`whoami`'s `subgroups`; `/` is the whole Vault). If it says the address is on a private or internal network, see the previous
 section. If it says keefast didn't accept the token, the pairing was revoked or the token mistyped:
 pair again.
 
@@ -158,7 +160,9 @@ With unattended unlock, restarting the service unlocks it too. The host is locke
 
 ## Which Entries agentes-chat sees
 
-keefast lists the Entries in the pairing's subgroups, and the Groups below them, as agentes-chat's
+keefast lists the Entries in the pairing's scope, the Groups it was given and the Groups below
+them, never the Recycle Bin's and never one **Hidden from Agents** (or in a Group that is), which
+agentes-chat is told of only as `not_found`, as agentes-chat's
 logins and keys, by these rules:
 
 - **A login** is an Entry with a non-empty password and an `https://` URL. Its websites are that
@@ -174,8 +178,8 @@ logins and keys, by these rules:
   a blank title; `http` websites; and every Entry's notes, custom fields, attachments and
   history. A value always comes from the password field, never a custom field.
 
-Each item's ref is its Entry's UUID, so renaming or moving an Entry within the subgroups keeps
-it the same item in agentes-chat. Moving it out of them makes it missing there.
+Each item's ref is its Entry's UUID, so renaming or moving an Entry within the scope keeps
+it the same item in agentes-chat. Moving it out of the scope makes it missing there.
 
 ## What is logged
 
@@ -200,7 +204,7 @@ A gateway may say whom a resolve or change is for: its agent, its person, its ru
 keeps that as **claimed, unverified**: it is what agentes-chat said, which keefast has no way to
 check. A record without it names only the pairing and the Entry; agentes-chat's keefast source
 doesn't send a claim yet. A resolve denied as not found asked for an Entry outside the pairing's
-subgroups, or one that is no longer a login or key. One denied as `marked Always ask, which a
+scope, or one that is no longer a login or key. One denied as `marked Always ask, which a
 gateway can't be asked about yet` asked for an Entry you marked [Always ask](headless-host.md#always-ask):
 agentes-chat still lists it, but keefast refuses its value, answering `not_found`, until a
 gateway's resolve can wait for your answer on an Approver.

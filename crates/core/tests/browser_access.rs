@@ -395,3 +395,39 @@ fn the_default_access_policy_stands_in_for_a_missing_decision_only() {
         Some(AccessDecision::Deny)
     );
 }
+
+#[test]
+fn an_entry_can_be_hidden_from_browsers_and_offered_again() {
+    let mut vault = open(BROWSER_FIXTURE);
+    let example = entry_titled(&vault, "Example").id();
+
+    vault.set_hidden_from_browser(example, true, now()).unwrap();
+    let vault = reopen(&vault);
+    assert!(entry_titled(&vault, "Example").is_hidden_from_browser());
+    assert_eq!(
+        titles_for(&vault, "https://login.example.com/"),
+        ["Remembered", "Shown again"]
+    );
+
+    let mut vault = vault;
+    vault
+        .set_hidden_from_browser(example, false, now())
+        .unwrap();
+    let vault = reopen(&vault);
+    assert!(!entry_titled(&vault, "Example").is_hidden_from_browser());
+    assert_eq!(
+        titles_for(&vault, "https://login.example.com/"),
+        ["Example", "Remembered", "Shown again"]
+    );
+}
+
+#[test]
+fn an_entry_hidden_by_keepassxc_can_be_offered_again() {
+    let mut vault = open(BROWSER_FIXTURE);
+    let hidden = entry_titled(&vault, "Hidden").id();
+    assert!(entry_titled(&vault, "Hidden").is_hidden_from_browser());
+
+    vault.set_hidden_from_browser(hidden, false, now()).unwrap();
+
+    assert!(!entry_titled(&reopen(&vault), "Hidden").is_hidden_from_browser());
+}

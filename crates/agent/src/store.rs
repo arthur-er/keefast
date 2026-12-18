@@ -3,9 +3,10 @@
 //! (ADR 0012 "Agents create secrets").
 //!
 //! It is how an Agent with a shell keeps a secret it mints, such as a new API token, without
-//! seeing it: `mint-token | keefast-agent store claude/new#token`. The value goes from the pipe
-//! to keefast's endpoint at [`STORE_PATH`], beside `/mcp` and behind the same bearer check,
-//! never through MCP or the model, and keefast answers only with the Entry's Secret reference.
+//! seeing it: `mint-token | keefast-agent store Agents/claude/new#token`. The value goes from
+//! the pipe to keefast's endpoint at [`STORE_PATH`], beside `/mcp` and behind the same bearer
+//! check, never through MCP or the model, and keefast answers only with the Entry's Secret
+//! reference.
 //! It reaches keefast as `run` does, through `KEEFAST_AGENT_URL` and `KEEFAST_AGENT_TOKEN`.
 
 use std::io::Read;
@@ -27,12 +28,12 @@ pub fn parse(args: &[String]) -> Result<String, String> {
     match args {
         [reference] if !reference.starts_with('-') => Ok(reference.clone()),
         [] => Err(
-            "store needs the Secret reference to save to, such as claude/new#token, and \
+            "store needs the Secret reference to save to, such as Agents/claude/new#token, and \
                    the value on its input"
                 .to_owned(),
         ),
         _ => Err(
-            "store takes one Secret reference, such as claude/new#token, and reads the \
+            "store takes one Secret reference, such as Agents/claude/new#token, and reads the \
                   value from its input"
                 .to_owned(),
         ),
@@ -66,7 +67,7 @@ pub fn read_value(mut input: impl Read) -> Result<Zeroizing<String>, String> {
     if value.is_empty() {
         return Err(
             "there is nothing to store: pipe the value in, such as mint-token | keefast-agent \
-             store claude/new#token"
+             store Agents/claude/new#token"
                 .to_owned(),
         );
     }

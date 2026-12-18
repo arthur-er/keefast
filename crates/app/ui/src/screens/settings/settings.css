@@ -173,6 +173,7 @@
   .set-row.pair { gap: 12px; min-height: 56px; }
   .pair-meta { display: flex; align-items: center; gap: 6px; }
   .pair-meta .live { display: inline-flex; align-items: center; gap: 5px; color: var(--ok); }
+  .pair-meta.pair-hidden { color: var(--warn); }
   .name-input { width: 240px; }
   .pair-ico { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--border); color: var(--fg-1); flex: none; }
   .pick { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; min-width: 180px; max-width: 260px; background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r-sm); font-weight: 500; color: var(--fg-0); cursor: default; }
@@ -205,4 +206,15 @@
     .vc-index { display: none; }
     .vc-main .toolbar .search { width: 220px; }
   }
+}
+
+/* A crumb that goes where it names (SettingsLayout's CrumbLink). */
+@layer components {
+  .crumb-link { all: unset; cursor: default; color: var(--fg-1); border-radius: var(--r-sm); padding: 1px 3px; margin: 0 -3px; }
+  .crumb-link:hover { color: var(--fg-0); background: var(--bg-hover); }
+  .crumb-link:focus-visible { box-shadow: var(--ring); }
+}
+
+@layer components {
+  .kreset-all { display: flex; justify-content: flex-end; margin-top: 8px; }
 }

@@ -6,7 +6,12 @@ on the network: `keefast-agent` talks to the app over a socket in your runtime d
 (`$XDG_RUNTIME_DIR/keefast/agent.sock`), or a named pipe on Windows, that only your user can
 open.
 
-1. In Vault settings → Agents, choose the Agent group and pair the Agent. Copy its token.
+1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
+   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token. To keep
+   a Group out of every pairing's reach whatever its scope says, right-click it in the sidebar
+   and tick **Hidden from Agents**; for one Entry, use the switch in its Agents section. Both
+   show once the Vault has an Agent group or a pairing, and an Entry's only once it is saved:
+   until it is marked, a new Entry in a pairing's scope is reachable like any other.
 2. Add keefast to the Agent as an MCP server that runs `keefast-agent mcp` with the token:
 
    ```sh
@@ -23,9 +28,20 @@ The tools are those of a Headless host ([Running a Headless host](headless-host.
 or the Vault is locked, every call answers that keefast is locked; the Agent can't unlock it.
 Agent calls don't count as your activity, so the Vault still locks when you are idle.
 
-Prompts appear in the app, as coming from "this computer". In the Entry editor, under **Agents**,
-you can allow or deny a program or host for a pairing ahead of time, so that no prompt comes, or
-turn on **Always ask**, so that every use of that Entry asks you, whatever was allowed, and never
-remembers the answer ([Always ask](headless-host.md#always-ask)). What Agents asked for, and whether
-they got it, is under Vault settings → Agents → Activity…: each Vault's own log, kept in
-keefast's data directory, never with a value.
+Prompts appear in the app, as coming from "this computer". To let an Agent work without them,
+give its pairing a **Standing approval** on a Group of its scope, under Vault settings → Agents →
+**Standing approvals…**: its `run` and `http_request` then use that Group's Entries, and its
+subgroups', without asking, until the end date you chose or until you remove it. A program
+keefast knows as a shell or an interpreter still asks unless you tick "also shells and
+interpreters", and `reveal_secret` always asks. Taking a Group out of the pairing's scope removes
+its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program still wins. How a use is decided, and how
+Standing approvals behave, is in [Running a Headless host](headless-host.md#working-unattended).
+
+In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
+ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry
+asks you, whatever a decision or a Standing approval allows, and never remembers the answer
+([Always ask](headless-host.md#always-ask)).
+
+What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:
+each Vault's own log, kept in keefast's data directory, never with a value. A use a Standing
+approval allowed reads "by Standing approval".

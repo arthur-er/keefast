@@ -1,13 +1,13 @@
 //! `GatewaySession`: one Gateway pairing's requests, handled against a Workspace, as
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
-//! A Gateway sees what an Agent pairing would (the Entries in its own subgroup and the
-//! subgroups it reads, never their notes), through the same [`PairingScope`], and lists
-//! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
-//! revoked one stops at once, and a pairing of the other kind is refused as unknown. A resolve is
-//! decided by the one decision Agent pairings' uses share ([`crate::decision`]), where the
-//! pairing's Groups are its approval, except for an Entry marked Always ask. Every call but `whoami` goes to the audit log, never with
-//! a value.
+//! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
+//! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
+//! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
+//! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
+//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
+//! approval, except for an Entry marked Always ask. Every call but `whoami` goes to the audit
+//! log, never with a value.
 
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ use crate::audit::{
     AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule,
 };
 use crate::decision::{self, Verdict};
-use crate::scope::{PairingScope, ScopeError};
+use crate::scope::{PairingScope, ScopeError, scope_group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
 /// The longest Vault name `whoami` answers with, in characters.
@@ -44,7 +44,7 @@ pub enum GatewayError {
     Locked,
     #[error(
         "keefast has no such item for this pairing: its Entry is gone, or no longer in the \
-         pairing's subgroups"
+         pairing's scope"
     )]
     NotFound,
     /// A body that isn't what the route takes. The message says what it takes, never what was
@@ -95,7 +95,9 @@ pub struct Whoami {
     /// The Vault's name, or its file's when it has none.
     pub vault: String,
     pub pairing: String,
-    /// The subgroups of the Agent group it reads, by name: its own first.
+    /// The Groups of its Pairing scope, by their paths from the root Group, `/` for the root
+    /// Group itself, the whole Vault: its own subgroup first. Called `subgroups` since it named
+    /// the Agent group's subgroups before a scope could be any Groups (ADR 0016).
     pub subgroups: Vec<String>,
     /// Whether it may create and change logins in its own subgroup.
     pub can_write: bool,
@@ -199,13 +201,12 @@ impl GatewaySession {
         self.read(vault, |workspace, id, scope| {
             let open = workspace.readable_vault(id).ok_or(GatewayError::Locked)?;
             let pairing = scope.pairing();
-            let groups = std::iter::once(pairing.group()).chain(pairing.readable().iter().copied());
+            let groups = std::iter::once(pairing.group()).chain(pairing.scope().iter().copied());
             Ok(Whoami {
                 vault: vault_name(&open.vault().name(), open.location()),
                 pairing: pairing.name().to_owned(),
                 subgroups: groups
-                    .filter_map(|group| open.vault().group(group))
-                    .map(|group| group.name().to_owned())
+                    .filter_map(|group| scope_group_path(open.vault(), group))
                     .collect(),
                 can_write: pairing.can_create(),
             })
@@ -237,10 +238,10 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// The one decision allows it: being in the pairing's subgroups is the approval, so nothing
-    /// is asked, and neither Agent access decisions nor the Default agent policy apply. An Entry
-    /// marked Always ask is the exception: its resolve is refused, as not found, until a
-    /// gateway's resolve can wait for an Approver's answer.
+    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so
+    /// nothing is asked, and neither Agent access decisions nor the Default agent policy apply.
+    /// An Entry marked Always ask is the exception: its resolve is refused, as not found, until
+    /// a gateway's resolve can wait for an Approver's answer.
     pub fn resolve(
         &self,
         vault: &impl VaultAccess,
@@ -261,7 +262,8 @@ impl GatewaySession {
                 self.audit(workspace, pairing, &call, None, Some("not found"));
                 return Err(GatewayError::NotFound);
             };
-            let decision = decision::decide(scope, entry.id(), &decision::Use::Resolve);
+            let decision =
+                decision::decide(scope, entry.id(), &decision::Use::Resolve, workspace.now());
             let refusal = match decision.verdict {
                 Verdict::Allow => None,
                 // Reached only for an Entry marked Always ask, the one rule that asks about a

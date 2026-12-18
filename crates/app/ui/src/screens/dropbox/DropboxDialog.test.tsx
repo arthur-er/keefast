@@ -8,6 +8,8 @@ import type { DropboxAccountView } from "@/bindings";
 const backend = vi.hoisted(() => ({
   connecting: null as { connect: (account: DropboxAccountView) => void; fail: (error: Error) => void } | null,
   folders: [] as string[],
+  entries: [] as unknown[],
+  picked: [] as unknown[],
 }));
 
 vi.mock("@/api", () => {
@@ -26,7 +28,7 @@ vi.mock("@/api", () => {
       dropboxStatus: async () => ({ available: true, account: { name: "Arthur", email: "arthur@example.com" }, connecting: false }),
       dropboxListFolder: async (folder: string) => {
         backend.folders.push(folder);
-        return [];
+        return backend.entries;
       },
       dropboxConnect: vi.fn(),
       dropboxConnectAnother: () =>
@@ -44,7 +46,7 @@ const { ApiError } = (await import("@/api")) as unknown as { ApiError: new (mess
 async function showConnected() {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <DropboxDialog onPick={() => {}} onClose={() => {}} />
+      <DropboxDialog onPick={(location) => backend.picked.push(location)} onClose={() => {}} />
     </QueryClientProvider>,
   );
   return screen.findByRole("button", { name: /Connected as arthur@example.com/ });
@@ -58,8 +60,11 @@ async function useAnotherAccount(menu: HTMLElement) {
 }
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView ??= () => {};
   backend.connecting = null;
   backend.folders = [];
+  backend.entries = [];
+  backend.picked = [];
 });
 
 afterEach(cleanup);
@@ -81,5 +86,27 @@ describe("Use another account…", () => {
 
     expect(await screen.findByRole("button", { name: /Connected as arthur@example.com/ })).toBeTruthy();
     expect(screen.queryByText("Connect your Dropbox")).toBeNull();
+  });
+});
+
+describe("files that aren't Vault files", () => {
+  const file = (name: string) => ({ name, path: `/${name}`, isFolder: false, size: 100, modified: null, location: { provider: "dropbox", path: `/${name}` } });
+
+  it("show, but can't be picked or opened", async () => {
+    backend.entries = [file("notes.txt"), file("Work.kdbx")];
+    await showConnected();
+    const notes = await screen.findByRole("option", { name: /notes\.txt/ });
+    const open = screen.getByRole("button", { name: /^Open/ });
+
+    fireEvent.click(notes);
+    fireEvent.doubleClick(notes);
+    expect(notes.getAttribute("aria-selected")).toBe("false");
+    expect(open).toHaveProperty("disabled", true);
+    expect(backend.picked).toEqual([]);
+
+    fireEvent.click(screen.getByRole("option", { name: /Work/ }));
+    expect(open).toHaveProperty("disabled", false);
+    fireEvent.click(open);
+    expect(backend.picked).toEqual([{ provider: "dropbox", path: "/Work.kdbx" }]);
   });
 });

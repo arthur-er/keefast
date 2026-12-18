@@ -73,6 +73,15 @@ export function isTyping(target: EventTarget | null): boolean {
   return target.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") !== null;
 }
 
+/** The combo a `<Kbd>` (or a `shortcut` prop of the kit's buttons, menu items and tooltips) shows
+ * for `comboOrName`: for a shortcut's name in `shortcuts.json` ("copyPassword"), the first key the
+ * user gave it, or `null` when they took them all away; for anything else, the combo as written
+ * ("Escape", "Ctrl Enter"). Names make every badge follow the user's keys. */
+export function shownCombo(comboOrName: string): string | null {
+  if (Object.hasOwn(DEFAULT_SHORTCUTS, comboOrName)) return SHORTCUTS[comboOrName as ShortcutName][0] ?? null;
+  return comboOrName;
+}
+
 /** How a combo is shown in a <Kbd>: ["Ctrl", "K"]. */
 export function comboLabel(text: string): string[] {
   const combo = parseCombo(text);
@@ -82,7 +91,8 @@ export function comboLabel(text: string): string[] {
   if (combo.alt) keys.push(isMac ? "⌥" : "Alt");
   if (combo.shift) keys.push("Shift");
   const names: Record<string, string> = { arrowup: "↑", arrowdown: "↓", arrowleft: "←", arrowright: "→", escape: "Esc", enter: "Enter", delete: "Del", home: "Home", end: "End", ",": "," };
-  keys.push(names[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : combo.key));
+  // Letters and function keys in capitals: "P", "F7".
+  keys.push(names[combo.key] ?? (combo.key.length === 1 || /^f\d+$/.test(combo.key) ? combo.key.toUpperCase() : combo.key));
   return keys;
 }
 

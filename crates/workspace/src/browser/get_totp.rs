@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{BrowserReply, BrowserSession, ProtocolError, candidates, text};
+use super::{BrowserReply, BrowserSession, ProtocolError, text};
 use crate::Workspace;
 
 /// How long an Entry's UUID is in hex, as the extension sends it.
@@ -11,7 +11,8 @@ const UUID_HEX_LEN: usize = 32;
 impl BrowserSession {
     /// Answers with the current TOTP code of the Entry the request names. The request names
     /// no site, so the code is given only for an Entry this extension was last given for a
-    /// site, and only while that site is still offered the Entry. Any other Entry gets an empty
+    /// site, by `get-logins` or a pick in the command palette, and only while that site may
+    /// still have the Entry. Any other Entry gets an empty
     /// code, as KeePassXC answers for an Entry without TOTP.
     pub(super) fn get_totp(
         &mut self,
@@ -24,15 +25,8 @@ impl BrowserSession {
             return Err(ProtocolError::NoValidUuidProvided);
         }
         let code = self
-            .allowed
-            .iter()
-            .filter(|((_, entry), _)| entry.to_hex().eq_ignore_ascii_case(uuid))
-            .find(|(id, query)| {
-                candidates(workspace, query)
-                    .iter()
-                    .any(|candidate| candidate.id() == **id)
-            })
-            .and_then(|(&(vault, entry), _)| workspace.totp_code(vault, entry)?.ok())
+            .allowed_entry(workspace, uuid)
+            .and_then(|(vault, entry)| workspace.totp_code(vault, entry)?.ok())
             .map(|code| code.code().to_owned())
             .unwrap_or_default();
         Ok(BrowserReply::Send(

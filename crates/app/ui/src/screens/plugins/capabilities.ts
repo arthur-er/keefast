@@ -22,6 +22,13 @@ export function listNames(names: readonly string[]): string {
   return `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
 }
 
+/** What removing a Plugin does to its data, which stays in the Vaults: as many fields as it owns. */
+export function keptFieldsText(fields: readonly string[]): string {
+  if (fields.length === 0) return "It owns no fields, so nothing in your Vaults changes.";
+  if (fields.length === 1) return `Its data stays in your Vaults: ${listNames(fields)} shows as an ordinary custom field.`;
+  return `Its data stays in your Vaults: ${listNames(fields)} show as ordinary custom fields.`;
+}
+
 /** What a Plugin may do, as installed or as a package asks. */
 interface Asked {
   capabilities: readonly PluginCapability[];

@@ -2,34 +2,63 @@
 // Entry, one per Agent pairing and program (`keefast-agent run`) or host (`http_request`), and a
 // way to allow or deny one ahead of time, so a Headless host doesn't have to ask an Approver.
 // Answers remembered at an Approver's prompt show here too. Below them, the hosts
-// `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, two
+// `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, the
 // marks: Always ask (ADR 0016), which makes every use by any pairing ask, whatever the decisions
-// above say, and "Agents may reveal", which lets `reveal_secret` hand a value to a model, asking
-// each time. All are kept in the Vault, not in the Entry, so each change applies at once and makes
-// no Entry history.
+// above, a Standing approval or the Default agent policy say; "Agents may reveal", which lets
+// `reveal_secret` hand a value to a model, asking each time; and Hidden from Agents. All are kept
+// in the Vault, not in the Entry, so each change applies at once and makes no Entry history. A
+// decision for a program keefast never remembers, as one that can run any program, was
+// remembered before keefast knew it as one: its allow no longer applies and its deny still holds.
+// The backend says which (`neverRemembered`), and the only change offered is forgetting it.
+// An Entry Hidden from Agents shows only that mark (HiddenFromAgents.tsx): while it is, no pairing
+// reaches it, so nothing else here applies; Always ask shows there too, only while it is on, and
+// says it asks nothing while the Entry is hidden. Always ask is offered wherever Hidden from
+// Agents is, by the same "Agents in use" rule, since it too applies to pairings connected later.
 
 import { useState } from "react";
 import { Bot, Globe, Plus, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/api";
+import { useAgentSettings } from "@/api/queries";
 import type { AgentDecisionView, AgentUseKind, EntryDetail, EntryAgentAccess } from "@/bindings";
 import { Badge, Button, Input, Select, Switch, toast } from "@/kit";
 
+import { agentsInUse } from "@/screens/settings/hidden";
+
+import { HiddenFromAgentsRow, HiddenFromAgentsSection, isHiddenFromAgents, useEntryHiddenFromAgents } from "./HiddenFromAgents";
+
 export const entryAgentAccessKey = (entry: EntryDetail) => ["entryAgentAccess", entry.vault, entry.id] as const;
 
-/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown only for an Entry
- * some Agent pairing can use, or that has decisions left. */
+/** `entry` is `null` for a new Entry, which no Agent can have used yet. Shown for an Entry some
+ * Agent pairing can use, or that has decisions left; otherwise, where Agents are in use in its
+ * Vault, only its Hidden from Agents mark. */
 export function AgentAccess({ entry }: { entry: EntryDetail | null }) {
   const access = useQuery({
     queryKey: entry ? entryAgentAccessKey(entry) : ["entryAgentAccess", "new"],
     queryFn: () => api.getEntryAgentAccess(entry!.vault, entry!.id),
     enabled: entry !== null,
   });
+  const hidden = useEntryHiddenFromAgents(entry);
+  const settings = useAgentSettings(entry?.vault);
   if (!entry || !access.data) return null;
   const { pairings, decisions, allowedHosts, agentsMayReveal, alwaysAsk } = access.data;
-  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal && !alwaysAsk)
-    return null;
+  if (isHiddenFromAgents(hidden.data)) {
+    // Nothing reaches it, so Always ask asks nothing: shown only while on, to say so and clear it.
+    return (
+      <HiddenFromAgentsSection entry={entry}>
+        {alwaysAsk && <AlwaysAskRow entry={entry} on hidden />}
+      </HiddenFromAgentsSection>
+    );
+  }
+  if (pairings.length === 0 && decisions.length === 0 && allowedHosts.length === 0 && !agentsMayReveal && !alwaysAsk) {
+    // No pairing reaches it, but one may later: where Agents are in use, it can be marked now.
+    return settings.data && agentsInUse(settings.data) ? (
+      <HiddenFromAgentsSection entry={entry}>
+        <AlwaysAskRow entry={entry} on={false} hidden={false} />
+      </HiddenFromAgentsSection>
+    ) : null;
+  }
   return <AgentAccessSection entry={entry} access={access.data} />;
 }
 
@@ -53,7 +82,6 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
     run(() => api.forgetAgentDecision(entry.vault, entry.id, decision.pairing, decision.kind, decision.name));
   const setHosts = (hosts: string[]) => run(() => api.setEntryAllowedHosts(entry.vault, entry.id, hosts));
   const setMayReveal = (mayReveal: boolean) => run(() => api.setEntryAgentsMayReveal(entry.vault, entry.id, mayReveal));
-  const setAlwaysAsk = (alwaysAsk: boolean) => run(() => api.setEntryAlwaysAsk(entry.vault, entry.id, alwaysAsk));
 
   return (
     <div className="ee-sec">
@@ -82,16 +110,30 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
             <span className="nm truncate">
               {decision.pairingName} <span className="subtle">{decision.kind === "host" ? "at" : "with"}</span>{" "}
               <code>{decision.name}</code>
+              {decision.neverRemembered && (
+                <span className="why truncate">
+                  {decision.allow
+                    ? `${decision.name} can run any program: this allow no longer applies.`
+                    : `${decision.name} can run any program: this deny still holds.`}
+                </span>
+              )}
             </span>
-            <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            {decision.neverRemembered && decision.allow ? (
+              <Badge tone="warn">Asks every time</Badge>
+            ) : (
+              <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            )}
             <span className="ee-att-acts">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
-              >
-                {decision.allow ? "Deny" : "Allow"}
-              </Button>
+              {/* keefast refuses to remember either answer for a program that can run any program. */}
+              {!decision.neverRemembered && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
+                >
+                  {decision.allow ? "Deny" : "Allow"}
+                </Button>
+              )}
               <Button variant="dangerGhost" size="sm" onClick={() => void forget(decision)}>
                 Forget
               </Button>
@@ -117,16 +159,6 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
       <AllowedHosts hosts={access.allowedHosts} onChange={setHosts} />
       <div className="ee-agent-reveal">
         <div className="min-w-0">
-          <div className="ee-agent-hosts-head">Always ask</div>
-          <div className="ee-agent-note">
-            Every use of this Entry by any Agent asks you, whatever is allowed above, and your answer is never remembered.
-            With no Approver to ask, the use is denied.
-          </div>
-        </div>
-        <Switch label="Always ask" checked={access.alwaysAsk} onCheckedChange={(on) => void setAlwaysAsk(on)} />
-      </div>
-      <div className="ee-agent-reveal">
-        <div className="min-w-0">
           <div className="ee-agent-hosts-head">Agents may reveal</div>
           <div className="ee-agent-note">
             Lets an Agent ask to see a value, for a secret that must be written into a file. Each time, keefast asks you,
@@ -135,10 +167,42 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
         </div>
         <Switch label="Agents may reveal" checked={access.agentsMayReveal} onCheckedChange={(on) => void setMayReveal(on)} />
       </div>
+      <AlwaysAskRow entry={entry} on={access.alwaysAsk} hidden={false} />
+      <HiddenFromAgentsRow entry={entry} />
       <div className="ee-agent-note">
         Agents use this Entry with <code>keefast-agent run</code>, or ask keefast to send it in an HTTP request, only to the
-        hosts above. Shells and interpreters, such as bash or python, are never remembered: they ask every time.
+        hosts above. Shells, interpreters and programs that run others, such as bash, python, cargo or vim, are never remembered:
+        they ask every time.
       </div>
+    </div>
+  );
+}
+
+/** The Always ask mark's row. While the Entry is Hidden from Agents (`hidden`), no pairing reaches
+ * it, so the mark asks nothing: it says so rather than read as if it did. */
+function AlwaysAskRow({ entry, on, hidden }: { entry: EntryDetail; on: boolean; hidden: boolean }) {
+  const client = useQueryClient();
+  const set = async (alwaysAsk: boolean) => {
+    try {
+      await api.setEntryAlwaysAsk(entry.vault, entry.id, alwaysAsk);
+      await client.invalidateQueries({ queryKey: entryAgentAccessKey(entry) });
+    } catch (error) {
+      toast(errorMessage(error), { icon: "error" });
+    }
+  };
+  return (
+    <div className="ee-agent-reveal">
+      <div className="min-w-0">
+        <div className="ee-agent-hosts-head">
+          Always ask {hidden && <Badge tone="warn">Asks nothing while Hidden from Agents</Badge>}
+        </div>
+        <div className="ee-agent-note">
+          {hidden
+            ? "No pairing reaches this Entry while it is Hidden from Agents, so there is nothing to ask about. The mark is kept for when it isn't."
+            : "Every use of this Entry by any Agent asks you, whatever an Agent access decision or a Standing approval allows, and your answer is never remembered. With no Approver to ask, the use is denied."}
+        </div>
+      </div>
+      <Switch label="Always ask" checked={on} onCheckedChange={(next) => void set(next)} />
     </div>
   );
 }

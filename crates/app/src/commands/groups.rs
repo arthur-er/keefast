@@ -1,4 +1,5 @@
-//! A Vault's Groups: the tree, and creating, renaming, moving and deleting them.
+//! A Vault's Groups: the tree, and creating, renaming, moving and deleting them, and emptying the
+//! Recycle Bin.
 
 use keefast_core::{Group, Vault};
 use keefast_workspace as ws;
@@ -146,4 +147,27 @@ pub async fn set_browser_group(core: Core<'_>, vault: VaultId, group: GroupId) -
     let (vault, group) = core
         .read(|workspace| Ok::<_, ApiError>((vault.resolve_open(workspace)?, group.resolve()?)))?;
     core.edit(|workspace| workspace.set_browser_group(vault, group))
+}
+
+/// What emptying the Recycle Bin deleted for good.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptiedRecycleBin {
+    /// Entries, those in Groups inside the Recycle Bin included.
+    pub entries: u32,
+    pub groups: u32,
+}
+
+/// Deletes everything in the Vault's Recycle Bin for good, keeping the Recycle Bin. Each
+/// deletion is recorded, as deleting for good records it, so a Merge with another copy of the
+/// Vault file doesn't bring it back. Ask first: it can't be undone.
+#[tauri::command]
+#[specta::specta]
+pub async fn empty_recycle_bin(core: Core<'_>, vault: VaultId) -> ApiResult<EmptiedRecycleBin> {
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    let emptied = core.edit(|workspace| workspace.empty_recycle_bin(vault))?;
+    Ok(EmptiedRecycleBin {
+        entries: emptied.entries as u32,
+        groups: emptied.groups as u32,
+    })
 }

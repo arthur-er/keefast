@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::edit::{Kind, child_or_insert, push, set_time, text_element};
+use crate::time::after;
 use crate::vault::{decode_uuid, encode_uuid};
 use crate::xml::{Element, Node};
 use crate::{
@@ -23,6 +24,11 @@ const PAIRING_CREATED_PREFIX: &str = "_CREATED_";
 /// keefast records when a Pairing was last used under this prefix plus the Pairing's name, in
 /// ISO 8601 as `_CREATED_` has it. KeePassXC has no such record, so the key is keefast's own.
 const PAIRING_USED_PREFIX: &str = "keefast_PAIRING_USED_";
+/// keefast records the name the user renamed a Pairing to under this prefix plus the name it was
+/// made with. The Companion extension keeps identifying itself by the name it was made with, so a
+/// renamed Pairing keeps working without the extension knowing. An empty value is no rename: a
+/// Merge never removes an item. KeePassXC has no such record, so the key is keefast's own.
+const PAIRING_LABEL_PREFIX: &str = "keefast_PAIRING_LABEL_";
 /// How long a Pairing's last use in the Vault may be out of date, so that a browser asking
 /// often changes the Vault at most this often.
 pub const PAIRING_USE_PRECISION: i64 = 60 * 60;
@@ -164,6 +170,15 @@ pub struct Pairing {
     /// When the browser last asked the Vault for anything, to within
     /// [`PAIRING_USE_PRECISION`], if it has since keefast recorded it.
     pub last_used: Option<Timestamp>,
+    /// The name the user renamed it to, shown in place of `name`, if they did.
+    pub label: Option<String>,
+}
+
+impl Pairing {
+    /// The name the user knows it by: the one they renamed it to, else the one it was made with.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
 }
 
 impl Vault {
@@ -194,11 +209,15 @@ impl Vault {
                     .or_else(|| item_modified(item));
                 let last_used = find(format!("{PAIRING_USED_PREFIX}{name}"))
                     .and_then(|used| Timestamp::from_iso_8601(&item_text(used, "Value")));
+                let label = find(format!("{PAIRING_LABEL_PREFIX}{name}"))
+                    .map(|label| item_text(label, "Value"))
+                    .filter(|label| !label.is_empty());
                 Some(Pairing {
                     key: item_text(item, "Value"),
                     name,
                     created,
                     last_used,
+                    label,
                 })
             })
             .collect()
@@ -239,15 +258,52 @@ impl Vault {
         if name.is_empty() {
             return Err(EditError::PairingNameEmpty);
         }
-        if self.pairings().iter().any(|pairing| pairing.name == name) {
+        if self
+            .pairings()
+            .iter()
+            .any(|pairing| pairing.name == name || pairing.shown_name() == name)
+        {
             return Err(EditError::PairingNameTaken);
         }
-        self.set_vault_custom_data(&format!("{PAIRING_KEY_PREFIX}{name}"), key, now);
+        // Timed after a revocation of the key, even with a clock behind the one that revoked
+        // it, so that the revocation doesn't take the new Pairing away on the next Merge.
+        let revoked = self.custom_data_item(&format!("{REVOKED_PAIRING_PREFIX}{key}"));
+        let at = after(now, revoked.and_then(item_modified));
+        self.set_vault_custom_data(&format!("{PAIRING_KEY_PREFIX}{name}"), key, at);
         self.set_vault_custom_data(
             &format!("{PAIRING_CREATED_PREFIX}{name}"),
             &now.to_iso_8601(),
-            now,
+            at,
         );
+        Ok(())
+    }
+
+    /// Gives the Pairing made as `name` the name `to`, as the user knows it. Its key, when it was
+    /// made and when it was last used stay, and its extension keeps working: it still sends the
+    /// name the Pairing was made with. Names stay unique within the Vault.
+    pub fn rename_pairing(
+        &mut self,
+        name: &str,
+        to: &str,
+        now: Timestamp,
+    ) -> Result<(), EditError> {
+        let to = to.trim();
+        if to.is_empty() {
+            return Err(EditError::PairingNameEmpty);
+        }
+        let pairings = self.pairings();
+        if !pairings.iter().any(|pairing| pairing.name == name) {
+            return Err(EditError::PairingNotFound);
+        }
+        let taken = pairings
+            .iter()
+            .filter(|pairing| pairing.name != name)
+            .any(|pairing| pairing.name == to || pairing.shown_name() == to);
+        if taken {
+            return Err(EditError::PairingNameTaken);
+        }
+        let label = if to == name { "" } else { to };
+        self.set_vault_custom_data(&format!("{PAIRING_LABEL_PREFIX}{name}"), label, now);
         Ok(())
     }
 
@@ -259,11 +315,15 @@ impl Vault {
             .into_iter()
             .find(|pairing| pairing.name == name)
             .ok_or(EditError::PairingNotFound)?;
+        // Timed after the Pairing, even with a clock behind the one that made it, so that a
+        // Merge with a copy that still holds the Pairing drops it rather than keeping it.
+        let made = self.custom_data_item(&format!("{PAIRING_KEY_PREFIX}{name}"));
+        let at = after(now, made.and_then(item_modified));
         self.remove_pairing(name);
         self.set_vault_custom_data(
             &format!("{REVOKED_PAIRING_PREFIX}{}", pairing.key),
             name,
-            now,
+            at,
         );
         Ok(())
     }
@@ -297,6 +357,7 @@ impl Vault {
         remove_custom_data(custom_data, &format!("{PAIRING_KEY_PREFIX}{name}"));
         remove_custom_data(custom_data, &format!("{PAIRING_CREATED_PREFIX}{name}"));
         remove_custom_data(custom_data, &format!("{PAIRING_USED_PREFIX}{name}"));
+        remove_custom_data(custom_data, &format!("{PAIRING_LABEL_PREFIX}{name}"));
     }
 
     /// The Vault's custom data, `Meta/CustomData`, as key and value pairs. Settings other
@@ -304,6 +365,11 @@ impl Vault {
     pub fn custom_data(&self) -> impl Iterator<Item = (String, String)> {
         self.custom_data_items()
             .map(|item| (item_text(item, "Key"), item_text(item, "Value")))
+    }
+
+    fn custom_data_item(&self, key: &str) -> Option<&Element> {
+        self.custom_data_items()
+            .find(|item| item_text(item, "Key") == key)
     }
 
     /// The items of the Vault's custom data.
@@ -319,11 +385,17 @@ impl Vault {
     /// Sets an item of the Vault's custom data, with when it changed as KDBX 4.1 records it,
     /// so a Merge keeps the newest value. A Merge never removes an item, so a setting undone
     /// is kept as an empty value rather than removed.
+    ///
+    /// The item is timed `now`, or a second after the time it had when that is later, so the
+    /// change wins a Merge against the value it replaced even when this machine's clock is
+    /// behind the one that wrote that value. Two changes made without seeing each other still
+    /// go by their clocks.
     pub fn set_vault_custom_data(&mut self, key: &str, value: &str, now: Timestamp) {
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         let custom_data = child_or_insert(meta, "CustomData", &[]);
         let item = set_custom_data(custom_data, key, value);
-        child_or_insert(item, "LastModificationTime", &["Value"]).set_text(now.encode());
+        let changed = after(now, item_modified(item));
+        child_or_insert(item, "LastModificationTime", &["Value"]).set_text(changed.encode());
     }
 }
 
@@ -463,6 +535,29 @@ impl Vault {
         Ok(())
     }
 
+    /// Hides the Entry from browsers, or offers it to them again, as KeePassXC's
+    /// `BrowserHideEntry` does: a hidden Entry is never offered to a site nor picked in the
+    /// in-page palette. A Group hiding its Entries still hides it.
+    pub fn set_hidden_from_browser(
+        &mut self,
+        entry: EntryId,
+        hidden: bool,
+        now: Timestamp,
+    ) -> Result<(), EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        let element = self.at_mut(&path);
+        let custom_data = child_or_insert(
+            element,
+            "CustomData",
+            &["AutoType", "Binary", "String", "Times"],
+        );
+        // Offered again as "false" rather than removed, as a Group shows its Entries again.
+        set_custom_data(custom_data, HIDE_KEY, if hidden { "true" } else { "false" });
+        set_time(element, "LastModificationTime", now);
+        self.refresh();
+        Ok(())
+    }
+
     /// What the Vault answers a site asking for an Entry without an Access decision for it.
     /// A value keefast doesn't know reads as asking.
     pub fn default_access_policy(&self) -> DefaultAccessPolicy {
@@ -531,6 +626,18 @@ impl Vault {
         login: &CapturedLogin,
         now: Timestamp,
     ) -> Result<EntryId, EditError> {
+        self.add_login_titled(group, login, None, now)
+    }
+
+    /// Saves a captured login as [`Self::add_login`] does, titled `title` as the user named it
+    /// before saving, or the site's host when it is blank or none.
+    pub fn add_login_titled(
+        &mut self,
+        group: Option<GroupId>,
+        login: &CapturedLogin,
+        title: Option<&str>,
+        now: Timestamp,
+    ) -> Result<EntryId, EditError> {
         let group = match group {
             Some(group) if self.is_group_in_recycle_bin(group)? => {
                 return Err(EditError::InRecycleBin);
@@ -538,8 +645,12 @@ impl Vault {
             Some(group) => group,
             None => self.ensure_browser_group(now)?,
         };
+        let title = title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map_or_else(|| login.site_name(), str::to_owned);
         let fields = EntryFields {
-            title: login.site_name(),
+            title,
             username: login.username.clone(),
             password: login.password.clone(),
             url: login.url.clone(),
@@ -705,6 +816,14 @@ fn set_custom_data<'a>(custom_data: &'a mut Element, key: &str, value: &str) -> 
 /// Removes the custom data item `key`, if there is one.
 fn remove_custom_data(custom_data: &mut Element, key: &str) {
     custom_data.children.retain(|node| !is_item(node, key));
+}
+
+/// Takes the remembered Access decisions off an Entry element, as a copy of the Entry must not
+/// inherit them (see [`Vault::duplicate_entry`]).
+pub(crate) fn forget_access_decisions(entry: &mut Element) {
+    if let Some(custom_data) = entry.child_mut("CustomData") {
+        remove_custom_data(custom_data, ACCESS_KEY);
+    }
 }
 
 /// Whether `node` is the custom data item `key`.

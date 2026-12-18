@@ -2,7 +2,8 @@
 //! serve starts locked, unlock reads the Master key from its input and opens the Vault, a wrong
 //! Master key says so, and lock locks it again; `pairing` pairs an Agent and prints its token
 //! once, lists the pairings and revokes one; and `run` uses a secret once the desktop app
-//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine); and
+//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine), or
+//! gets it unattended under a Standing approval, which `log` names; and
 //! `pairing approve` lets an MCP client in by the code its OAuth consent page shows (#158);
 //! and `store` saves a piped value no tool call returned, only in the pairing's own subgroup
 //! (#160's "Done when").
@@ -22,7 +23,9 @@ use keefast_agent::approver::ApproverAnswer;
 use keefast_agent::approver_client::{
     AgentHost, ApproverClient, ApproverClientEvent, answer_prompt,
 };
-use keefast_agent::{AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse};
+use keefast_agent::{
+    AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse, StandingApproval, StandingApprovalsExt,
+};
 use keefast_core::EntryFields;
 use secrecy::SecretString;
 use support::{FakeClock, KEEPASSXC_KDBX4, PASSWORD, VaultFile};
@@ -338,7 +341,7 @@ fn pairing_revoke_removes_the_pairing_and_keeps_it_removed_after_a_restart() {
     );
     run(
         &served.socket,
-        &["pairing", "create", "codex", "--reads", "claude"],
+        &["pairing", "create", "codex", "--reads", "Agents/claude"],
         "",
     );
 
@@ -350,7 +353,7 @@ fn pairing_revoke_removes_the_pairing_and_keeps_it_removed_after_a_restart() {
 
     assert!(revoked.status.success(), "{}", text(&revoked));
     assert!(
-        text(&listed).contains("codex, an Agent pairing, which also reads claude"),
+        text(&listed).contains("codex, an Agent pairing, which also reads Agents/claude"),
         "{}",
         text(&listed)
     );
@@ -394,7 +397,7 @@ fn pairing_add_gateway_prints_its_token_once_list_shows_its_kind_and_it_reaches_
             "--gateway",
             "agentes",
             "--read",
-            "claude",
+            "Agents/claude",
             "--write",
         ],
         "",
@@ -405,7 +408,7 @@ fn pairing_add_gateway_prints_its_token_once_list_shows_its_kind_and_it_reaches_
     let token = String::from_utf8_lossy(&added.stdout).trim().to_owned();
     assert!(token.starts_with("kfa_"), "{}", text(&added));
     assert!(
-        text(&listed).contains("agentes, a Gateway pairing, which also reads claude"),
+        text(&listed).contains("agentes, a Gateway pairing, which also reads Agents/claude"),
         "{}",
         text(&listed)
     );
@@ -421,10 +424,122 @@ fn pairing_add_gateway_prints_its_token_once_list_shows_its_kind_and_it_reaches_
     assert_eq!(whoami["pairing"], "agentes");
     assert_eq!(
         whoami["subgroups"],
-        serde_json::json!(["agentes", "claude"])
+        serde_json::json!(["Agents/agentes", "Agents/claude"])
     );
     assert_eq!(whoami["canWrite"], true);
     assert_eq!(get(&url, "/gateway/v1/items", &claude).0, 401);
+}
+
+#[test]
+fn pairing_add_takes_group_paths_from_the_root_or_the_whole_vault_and_refuses_one_that_isnt_there()
+{
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_000));
+    let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+    let dev = workspace.create_group(vault, root, "Dev").unwrap();
+    let github = workspace.create_group(vault, dev, "GitHub").unwrap();
+    for (group, title) in [(github, "deploy key"), (root, "bank login")] {
+        let fields = EntryFields {
+            title: title.to_owned(),
+            username: "someone".to_owned(),
+            url: "https://example.com".to_owned(),
+            password: SecretString::from(format!("{title} value")),
+            ..EntryFields::default()
+        };
+        workspace.create_entry(vault, group, &fields).unwrap();
+    }
+    // A pairing whose scope holds a Group since moved to the Recycle Bin.
+    let agents = workspace.create_group(vault, root, "Agents").unwrap();
+    workspace.set_agent_group(vault, agents).unwrap();
+    let old = workspace.create_group(vault, root, "Old").unwrap();
+    workspace
+        .create_gateway_pairing(vault, "archived", vec![dev, old], false)
+        .unwrap();
+    workspace.delete_group(vault, old).unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+
+    let blank = run(
+        &served.socket,
+        &["pairing", "add", "--gateway", "ci", "--read", " "],
+        "",
+    );
+    let dev_only = run(
+        &served.socket,
+        &["pairing", "add", "--gateway", "dev", "--read", "Dev/GitHub"],
+        "",
+    );
+    let whole = run(
+        &served.socket,
+        &["pairing", "add", "--gateway", "everything", "--whole-vault"],
+        "",
+    );
+    let missing = run(
+        &served.socket,
+        &["pairing", "add", "codex", "--read", "Dev/GitLab"],
+        "",
+    );
+    let listed = run(&served.socket, &["pairing", "list"], "");
+
+    let token = |added: &std::process::Output| {
+        assert!(added.status.success(), "{}", text(added));
+        String::from_utf8_lossy(&added.stdout).trim().to_owned()
+    };
+    let titles = |token: &str| -> Vec<String> {
+        let (status, body) = get(&url, "/gateway/v1/items", token);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let items = body
+            .as_array()
+            .or(body["items"].as_array())
+            .unwrap()
+            .clone();
+        let mut titles: Vec<String> = items
+            .iter()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        titles.sort();
+        titles
+    };
+    let dev_titles = titles(&token(&dev_only));
+    let whole_titles = titles(&token(&whole));
+    assert_eq!(dev_titles, ["deploy key"]);
+    assert!(
+        whole_titles.contains(&"deploy key".to_owned()),
+        "{whole_titles:?}"
+    );
+    assert!(
+        whole_titles.contains(&"bank login".to_owned()),
+        "{whole_titles:?}"
+    );
+    assert!(!missing.status.success(), "{}", text(&missing));
+    assert!(
+        text(&missing).contains("no Group at Dev/GitLab"),
+        "{}",
+        text(&missing)
+    );
+    assert!(
+        text(&listed).contains("dev, a Gateway pairing, which also reads Dev/GitHub"),
+        "{}",
+        text(&listed)
+    );
+    assert!(
+        text(&listed).contains("everything, a Gateway pairing, which also reads the whole Vault"),
+        "{}",
+        text(&listed)
+    );
+    assert!(!text(&listed).contains("codex"), "{}", text(&listed));
+    assert!(!blank.status.success(), "{}", text(&blank));
+    assert!(text(&blank).contains("names no Group"), "{}", text(&blank));
+    assert!(!text(&listed).contains("ci,"), "{}", text(&listed));
+    assert!(
+        text(&listed).contains("archived, a Gateway pairing, which also reads Dev\n"),
+        "{}",
+        text(&listed)
+    );
 }
 
 /// The status and body of `POST <route>` at the host `url` with `token` and the JSON `body`.
@@ -623,12 +738,95 @@ fn allow_in_the_desktop_app(file: &VaultFile, program: &str) {
 
 fn run_with_token(url: &str, token: &str) -> Output {
     Command::new(AGENT)
-        .args(["run", "--env", "GH_TOKEN=GitHub/token#password", "--"])
+        .args([
+            "run",
+            "--env",
+            "GH_TOKEN=Agents/GitHub/token#password",
+            "--",
+        ])
         .args(["printenv", "GH_TOKEN"])
         .env("KEEFAST_AGENT_URL", url)
         .env("KEEFAST_AGENT_TOKEN", token)
         .output()
         .unwrap()
+}
+
+#[test]
+fn run_under_a_standing_approval_gets_its_value_unattended_and_the_log_says_so() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let unattended = run_with_token(&url, &token);
+
+    assert!(unattended.status.success(), "{}", text(&unattended));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  allowed by Standing approval"),
+        "{log}"
+    );
+}
+
+#[test]
+fn run_of_an_entry_marked_always_ask_is_denied_with_no_approver_even_under_a_standing_approval() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    let entry = workspace
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .group(github)
+        .unwrap()
+        .entries()[0]
+        .id();
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.set_always_ask(vault, entry, true).unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let refused = run_with_token(&url, &token);
+
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(!text(&refused).contains("ghp_the-real-token-value"));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  denied by Always ask: no Approver to ask"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -888,7 +1086,7 @@ fn pairing_approve_lets_an_oauth_client_in_by_the_code_its_consent_page_shows() 
     assert_eq!(query_param(&back, "state").as_deref(), Some("s1"));
     assert!(
         text(&listed).contains(
-            "executor, an Agent pairing, which also reads GitHub, and may create Entries"
+            "executor, an Agent pairing, which also reads Agents/GitHub, and may create Entries"
         ),
         "{}",
         text(&listed)
@@ -948,14 +1146,28 @@ fn store_saves_a_piped_value_no_tool_call_returned_and_refuses_other_subgroups()
     run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
     let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
 
-    // As `mint-token | keefast-agent store Agent-x/new#token` would pipe it, line break and all.
-    let stored = store_with_token(&url, &token, "Agent-x/new#token", "kf_minted-value\n");
-    let outside = store_with_token(&url, &token, "GitHub/token#password", "overwritten\n");
+    // As `mint-token | keefast-agent store Agents/Agent-x/new#token` would pipe it, line break and all.
+    let stored = store_with_token(
+        &url,
+        &token,
+        "Agents/Agent-x/new#token",
+        "kf_minted-value\n",
+    );
+    let outside = store_with_token(
+        &url,
+        &token,
+        "Agents/GitHub/token#password",
+        "overwritten\n",
+    );
     let log = run(&served.socket, &["log"], "");
     run(&served.socket, &["lock"], "");
 
     assert!(stored.status.success(), "{}", text(&stored));
-    assert!(text(&stored).contains("Agent-x/new"), "{}", text(&stored));
+    assert!(
+        text(&stored).contains("Agents/Agent-x/new"),
+        "{}",
+        text(&stored)
+    );
     assert!(
         !text(&stored).contains("kf_minted-value"),
         "{}",

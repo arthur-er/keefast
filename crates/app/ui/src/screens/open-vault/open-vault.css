@@ -89,6 +89,11 @@
   .b-shell .nv-num .unit { color: var(--fg-2); font-size: var(--text-sm); }
   .b-shell .pw .input { padding-right: 4px; }
   .b-shell .pw .eye { width: 28px; height: 28px; }
+  /* New Vault's master password: the Generate button beside it, its strength under it. */
+  .b-shell .pw:has(> .btn) { display: flex; align-items: center; gap: 6px; }
+  .b-shell .pw:has(> .btn) > .input { flex: 1; min-width: 0; }
+  .b-shell .nv-strength { margin-top: 6px; }
+  .b-shell .nv-where { margin-bottom: 6px; align-self: flex-start; }
   .b-shell .enc-box { border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; background: var(--bg-1); }
   .b-shell .enc-head { all: unset; display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; height: 44px; padding: 0 14px; }
   .b-shell .enc-head:hover { background: var(--bg-hover); }

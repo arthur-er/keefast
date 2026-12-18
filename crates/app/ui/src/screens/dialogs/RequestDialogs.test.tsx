@@ -10,11 +10,15 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerLock: vi.fn(() => new Promise(() => {})),
+    answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
     denyPairing: vi.fn(() => new Promise(() => {})),
     getEntry: () => new Promise(() => {}),
     getVaultSettings: () => new Promise(() => {}),
     getWorkspace: () => new Promise(() => {}),
+    saveLogin: vi.fn(() => new Promise(() => {})),
+    cancelLogin: vi.fn(() => Promise.resolve(null)),
   },
   errorMessage: String,
 }));
@@ -37,6 +41,7 @@ function snapshot(pending: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     recentVaults: [],
     tags: [],
     pendingLock: null,
+    pendingQuit: null,
     pendingPairing: null,
     pendingAccess: null,
     pendingLogin: null,
@@ -120,6 +125,9 @@ beforeEach(() => {
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
   vi.mocked(api.approvePairing).mockClear();
+  vi.mocked(api.saveLogin).mockClear();
+  vi.mocked(api.denyPairing).mockClear();
+  vi.mocked(api.answerQuit).mockClear();
 });
 
 afterEach(() => {
@@ -163,6 +171,92 @@ describe("Allow", () => {
     expect(button(/^Deny/).disabled).toBe(false);
     fireEvent.click(button(/^Deny/));
     expect(api.answerAccess).toHaveBeenCalledWith(7, false, false);
+  });
+});
+
+describe("Allow or Deny, once answered", () => {
+  it("sends nothing more: a second click or Escape answers nothing", () => {
+    show(access());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Allow/));
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAccess).toHaveBeenCalledTimes(1);
+    expect(api.answerAccess).toHaveBeenCalledWith(7, true, false);
+    expect(button(/^Allow/).disabled).toBe(true);
+    expect(button(/^Deny/).disabled).toBe(true);
+  });
+});
+
+describe("Deny on a Pairing request", () => {
+  it("shows Escape as its key, and answers once", () => {
+    show(pairing);
+
+    expect(button(/^Deny/).querySelector("kbd")).toBeTruthy();
+    fireEvent.click(button(/^Deny/));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.denyPairing).toHaveBeenCalledTimes(1);
+    expect(button(/^Deny/).disabled).toBe(true);
+    expect(button(/^Pair/).disabled).toBe(true);
+  });
+});
+
+describe("quitting with unsaved changes", () => {
+  const quit = (names: string[]) =>
+    snapshot({ pendingQuit: { vaults: names.map((vaultName, vault) => ({ vault, vaultName })) } });
+
+  it("names the Vault and asks to save before quitting, Save and quit first", () => {
+    show(quit(["Personal"]));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(document.activeElement).toBe(button(/^Save and quit/));
+    fireEvent.click(button(/^Save and quit/));
+    expect(api.answerQuit).toHaveBeenCalledWith("save");
+  });
+
+  it("counts the Vaults when several have unsaved changes", () => {
+    show(quit(["Personal", "Work"]));
+
+    expect(screen.getByRole("alertdialog", { name: "2 Vaults have unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(screen.getByText("Personal")).toBeTruthy();
+    expect(screen.getByText("Work")).toBeTruthy();
+  });
+
+  it("stays with Escape, and quits without saving only on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(api.answerQuit).toHaveBeenCalledWith("cancel");
+  });
+
+  it("discards on Discard", () => {
+    show(quit(["Personal"]));
+
+    fireEvent.click(button(/^Discard/));
+    expect(api.answerQuit).toHaveBeenCalledWith("discard");
+  });
+});
+
+describe("locking or closing with unsaved changes", () => {
+  const lock = (closing: boolean) => snapshot({ pendingLock: { vault: 0, vaultName: "Personal", canCancel: true, closing } });
+
+  it("asks to save before locking", () => {
+    show(lock(false));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before locking?" })).toBeTruthy();
+    expect(button(/^Save and lock/)).toBeTruthy();
+  });
+
+  it("asks the same before closing a Vault, in closing's words, and drops nothing unasked", () => {
+    show(lock(true));
+
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before closing?" })).toBeTruthy();
+    fireEvent.click(button(/^Save and close/));
+    expect(api.answerLock).toHaveBeenCalledWith(0, "save");
   });
 });
 
@@ -348,6 +442,29 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", ["shared"], true);
   });
 
+  it("approves with Enter from any field of the form, not only the code's", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+    const name = screen.getByLabelText("Agent pairing name");
+    fireEvent.change(name, { target: { value: "executor" } });
+
+    fireEvent.keyDown(name, { key: "Enter" });
+
+    expect(api.answerAgentConsent).toHaveBeenCalledTimes(1);
+    expect(api.answerAgentConsent).toHaveBeenCalledWith("h1", "c1", true, "ABCDEFGH", "executor", [], false);
+  });
+
+  it("leaves Enter on a checkbox row to toggle it", () => {
+    show(consent());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.change(code(), { target: { value: "abcd-efgh" } });
+
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "shared" }), { key: "Enter" });
+
+    expect(api.answerAgentConsent).not.toHaveBeenCalled();
+  });
+
   it("denies with Escape", () => {
     show(consent());
 
@@ -374,5 +491,63 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     expect(screen.getByRole("alertdialog", { name: "Let “Executor” in again?" })).toBeTruthy();
     expect(screen.queryByLabelText("Agent pairing name")).toBeNull();
     expect(screen.getByText(/paired already as/)).toBeTruthy();
+  });
+});
+
+describe("a captured sign-in", () => {
+  const newEntry = { kind: "newEntry", vault: 0, group: null } as const;
+  const update = { kind: "update", vault: 0, entry: "e1" } as const;
+  const login = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingLogin"]>> = {}) =>
+    snapshot({
+      pendingLogin: {
+        id: 9,
+        site: "shop.test",
+        username: "",
+        pairings: ["Chrome on my laptop"],
+        asked: NOW / 1000,
+        options: [
+          { target: update, label: "Shop", detail: null, icon: null, depth: 1 },
+          { target: newEntry, label: "Personal", detail: "Browser group", icon: null, depth: 1 },
+        ],
+        suggested: newEntry,
+        ...changes,
+      },
+    });
+  const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+
+  it("is saved with the title and username the user gave it", async () => {
+    show(login());
+    expect(field("Title").value).toBe("shop.test");
+    expect(field("Username").value).toBe("");
+
+    fireEvent.change(field("Title"), { target: { value: "My shop" } });
+    fireEvent.change(field("Username"), { target: { value: "carol@shop.test" } });
+    await act(async () => fireEvent.click(button(/^Save/)));
+
+    expect(api.saveLogin).toHaveBeenCalledWith(9, newEntry, {
+      title: "My shop",
+      username: "carol@shop.test",
+    });
+  });
+
+  it("updates an Entry keeping its title, with the username the user gave it", async () => {
+    show(login({ username: "carol", suggested: update }));
+    expect(screen.queryByLabelText("Title")).toBeNull();
+
+    fireEvent.change(field("Username"), { target: { value: "carol@shop.test" } });
+    await act(async () => fireEvent.keyDown(field("Username"), { key: "Enter" }));
+
+    expect(api.saveLogin).toHaveBeenCalledWith(9, update, { title: null, username: "carol@shop.test" });
+  });
+
+  it("leaves the arrows to the caret in a field, not to choosing where it goes", () => {
+    show(login());
+
+    fireEvent.keyDown(field("Username"), { key: "ArrowUp" });
+
+    expect(screen.getByLabelText("Title")).toBeTruthy();
+    const chosen = screen.getAllByRole("radio").filter((radio) => radio.getAttribute("aria-checked") === "true");
+    expect(chosen).toHaveLength(1);
+    expect(chosen[0]!.textContent).toContain("Personal");
   });
 });

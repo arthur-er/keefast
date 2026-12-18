@@ -1,6 +1,8 @@
-//! A Vault's Agent settings (ADR 0012), kept in its Vault file: the Agent group, and the Agent
-//! pairings that reach its subgroups. A pairing's token is shown once, in the reply to the
-//! command that creates it; the Vault keeps only its hash, and no other command returns it.
+//! A Vault's Agent settings (ADR 0012, ADR 0016), kept in its Vault file: the Agent group, which
+//! holds each pairing's own subgroup, and the Agent and Gateway pairings with their Pairing
+//! scopes, any Groups of the Vault up to the whole Vault. A pairing's token is shown once, in the
+//! reply to the command that creates it; the Vault keeps only its hash, and no other command
+//! returns it.
 //!
 //! The Entry editor's Agents section shows and changes the Agent access decisions remembered
 //! for an Entry, by program (`keefast-agent run`) or host (`http_request`), whether allowed
@@ -13,7 +15,7 @@ use keefast_agent::{
     AgentDecision, AgentPairing, AgentSettings, AgentSettingsExt, AgentUse, PairingKind,
     pairings_reading,
 };
-use keefast_core::Vault;
+use keefast_core::{Group, Vault};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -21,12 +23,17 @@ use super::Core;
 use crate::dto::{EntryId, GroupId, VaultId};
 use crate::error::{ApiError, ApiResult};
 
-/// A subgroup of the Agent group: one pairing's own, and any others may read it.
+/// A Group a Pairing scope can hold: any Group of the Vault outside the Recycle Bin.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentSubgroup {
+pub struct ScopeGroup {
     pub id: GroupId,
     pub name: String,
+    /// Its path from the root Group, which it leaves out, as Secret references start: empty
+    /// for the root Group itself, the whole Vault.
+    pub path: String,
+    /// How far below the root Group it is: 0 for the root Group.
+    pub depth: u32,
 }
 
 /// What a pairing is for (ADR 0015): an Agent, reaching the Vault through MCP, or a Gateway,
@@ -55,8 +62,9 @@ pub struct AgentPairingView {
     pub name: String,
     /// Its own subgroup of the Agent group, which it always reads.
     pub group: GroupId,
-    /// The other subgroups of the Agent group it reads.
-    pub reads: Vec<GroupId>,
+    /// The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
+    /// root Group for the whole Vault.
+    pub scope: Vec<GroupId>,
     /// Whether it creates Entries in its own subgroup, and sets their fields: for a Gateway
     /// pairing, whether it creates and changes logins there.
     pub can_create: bool,
@@ -68,7 +76,7 @@ impl AgentPairingView {
             id: pairing.id().as_str().to_owned(),
             name: pairing.name().to_owned(),
             group: pairing.group().into(),
-            reads: pairing.readable().iter().copied().map(Into::into).collect(),
+            scope: pairing.scope().iter().copied().map(Into::into).collect(),
             can_create: pairing.can_create(),
         }
     }
@@ -79,12 +87,16 @@ impl AgentPairingView {
 pub struct AgentSettingsView {
     pub agent_group: Option<GroupId>,
     pub agent_group_name: Option<String>,
-    /// The Agent group's subgroups, in Vault file order.
-    pub subgroups: Vec<AgentSubgroup>,
+    /// The Groups a Pairing scope can hold, in tree order from the root Group: every Group
+    /// outside the Recycle Bin.
+    pub groups: Vec<ScopeGroup>,
     /// The Agent pairings, without revoked ones, in the order they were made.
     pub pairings: Vec<AgentPairingView>,
     /// The Gateway pairings, listed apart: without revoked ones, in the order they were made.
     pub gateways: Vec<AgentPairingView>,
+    /// The Groups marked Hidden from Agents. No pairing reaches them, the Groups below them or
+    /// their Entries, whatever its Pairing scope says.
+    pub hidden_groups: Vec<GroupId>,
 }
 
 /// A pairing just created, with its bearer token: the only time anyone sees it.
@@ -101,21 +113,51 @@ fn view(vault: &Vault) -> AgentSettingsView {
     AgentSettingsView {
         agent_group: agent_group.map(|group| group.id().into()),
         agent_group_name: agent_group.map(|group| group.name().to_owned()),
-        subgroups: agent_group
-            .map(|group| {
-                group
-                    .groups()
-                    .iter()
-                    .map(|child| AgentSubgroup {
-                        id: child.id().into(),
-                        name: child.name().to_owned(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        groups: scope_groups(vault),
         pairings: of_kind(&settings, PairingKind::Agent),
         gateways: of_kind(&settings, PairingKind::Gateway),
+        hidden_groups: hidden_groups(vault, &settings),
     }
+}
+
+/// The Groups marked Hidden from Agents, in tree order from the root Group.
+fn hidden_groups(vault: &Vault, settings: &AgentSettings) -> Vec<GroupId> {
+    fn walk(settings: &AgentSettings, group: &Group, out: &mut Vec<GroupId>) {
+        if settings.group_marked_hidden(group.id()) {
+            out.push(group.id().into());
+        }
+        for child in group.groups() {
+            walk(settings, child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(settings, vault.root(), &mut out);
+    out
+}
+
+/// Every Group outside the Recycle Bin, in tree order from the root Group.
+fn scope_groups(vault: &Vault) -> Vec<ScopeGroup> {
+    fn walk(vault: &Vault, group: &Group, path: &str, depth: u32, out: &mut Vec<ScopeGroup>) {
+        if vault.recycle_bin() == Some(group.id()) {
+            return;
+        }
+        out.push(ScopeGroup {
+            id: group.id().into(),
+            name: group.name().to_owned(),
+            path: path.to_owned(),
+            depth,
+        });
+        for child in group.groups() {
+            let child_path = match path {
+                "" => child.name().to_owned(),
+                _ => format!("{path}/{}", child.name()),
+            };
+            walk(vault, child, &child_path, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(vault, vault.root(), "", 0, &mut out);
+    out
 }
 
 fn of_kind(settings: &AgentSettings, kind: PairingKind) -> Vec<AgentPairingView> {
@@ -153,7 +195,7 @@ pub async fn get_agent_settings(core: Core<'_>, vault: VaultId) -> ApiResult<Age
     })
 }
 
-/// Makes the Group the Vault's Agent group: Agents reach only Entries in its subgroups.
+/// Makes the Group the Vault's Agent group, which holds each pairing's own subgroup.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_agent_group(core: Core<'_>, vault: VaultId, group: GroupId) -> ApiResult<()> {
@@ -164,35 +206,36 @@ pub async fn set_agent_group(core: Core<'_>, vault: VaultId, group: GroupId) -> 
     Ok(())
 }
 
-/// Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, which
-/// also reads the subgroups `reads`, and creates Entries in its subgroup if `can_create`. The
-/// reply has its token, which no command returns again.
+/// Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, whose
+/// Pairing scope also holds the Groups `scope`, anywhere in the Vault (the root Group for the
+/// whole Vault), and which creates Entries in its subgroup if `can_create`. The reply has its
+/// token, which no command returns again.
 #[tauri::command]
 #[specta::specta]
 pub async fn create_agent_pairing(
     core: Core<'_>,
     vault: VaultId,
     name: String,
-    reads: Vec<GroupId>,
+    scope: Vec<GroupId>,
     can_create: bool,
 ) -> ApiResult<CreatedAgentPairing> {
-    create_pairing(core, vault, PairingKind::Agent, name, reads, can_create)
+    create_pairing(core, vault, PairingKind::Agent, name, scope, can_create)
 }
 
 /// Pairs a Gateway called `name` (ADR 0015), such as agentes-chat, with its own subgroup of the
-/// Agent group by that name, which also reads the subgroups `reads`, and creates and changes
-/// logins in its own subgroup if `can_write`. The reply has its token, which no command
-/// returns again. Only this makes a Gateway pairing: OAuth never does.
+/// Agent group by that name, whose Pairing scope also holds the Groups `scope`, and which
+/// creates and changes logins in its own subgroup if `can_write`. The reply has its token,
+/// which no command returns again. Only this makes a Gateway pairing: OAuth never does.
 #[tauri::command]
 #[specta::specta]
 pub async fn create_gateway_pairing(
     core: Core<'_>,
     vault: VaultId,
     name: String,
-    reads: Vec<GroupId>,
+    scope: Vec<GroupId>,
     can_write: bool,
 ) -> ApiResult<CreatedAgentPairing> {
-    create_pairing(core, vault, PairingKind::Gateway, name, reads, can_write)
+    create_pairing(core, vault, PairingKind::Gateway, name, scope, can_write)
 }
 
 /// Pairs a pairing of `kind`, for [`create_agent_pairing`] and [`create_gateway_pairing`].
@@ -201,13 +244,13 @@ fn create_pairing(
     vault: VaultId,
     kind: PairingKind,
     name: String,
-    reads: Vec<GroupId>,
+    scope: Vec<GroupId>,
     can_create: bool,
 ) -> ApiResult<CreatedAgentPairing> {
-    let reads = groups(&reads)?;
+    let scope = groups(&scope)?;
     let vault = core.read(|workspace| vault.resolve_open(workspace))?;
     let created =
-        core.update(|workspace| workspace.create_pairing(vault, kind, &name, reads, can_create))?;
+        core.update(|workspace| workspace.create_pairing(vault, kind, &name, scope, can_create))?;
     core.autosave();
     Ok(CreatedAgentPairing {
         pairing: AgentPairingView::of(&created.pairing),
@@ -215,18 +258,18 @@ fn create_pairing(
     })
 }
 
-/// Sets which other subgroups of the Agent group a pairing reads, and whether it creates
-/// Entries in its own subgroup.
+/// Sets the Groups of a pairing's Pairing scope besides its own subgroup, anywhere in the Vault
+/// (the root Group for the whole Vault), and whether it creates Entries in its own subgroup.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_agent_pairing_access(
     core: Core<'_>,
     vault: VaultId,
     pairing: String,
-    reads: Vec<GroupId>,
+    scope: Vec<GroupId>,
     can_create: bool,
 ) -> ApiResult<()> {
-    let reads = groups(&reads)?;
+    let scope = groups(&scope)?;
     let vault = core.read(|workspace| vault.resolve_open(workspace))?;
     core.update(|workspace| {
         let settings = workspace
@@ -234,7 +277,7 @@ pub async fn set_agent_pairing_access(
             .ok_or_else(ApiError::vault_not_found)?;
         let pairing = self::pairing(&settings, &pairing)?;
         workspace
-            .set_agent_pairing_access(vault, pairing.id(), reads, can_create)
+            .set_agent_pairing_access(vault, pairing.id(), scope, can_create)
             .map_err(ApiError::from)
     })?;
     core.autosave();
@@ -294,14 +337,18 @@ pub struct AgentDecisionView {
     /// The program's executable name, such as `gh`, or the host, such as `api.github.com`.
     pub name: String,
     pub allow: bool,
+    /// Whether the program is a shell or interpreter, which keefast never remembers a decision
+    /// for. Such a decision was remembered before keefast knew the program as one: an allow no
+    /// longer applies, as every use asks, and a deny still holds.
+    pub never_remembered: bool,
 }
 
 /// What the Entry editor's Agents section shows for an Entry.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryAgentAccess {
-    /// The Agent pairings that can use the Entry, from their own subgroup or one they read.
-    /// Empty when the Entry is outside the Agent group.
+    /// The Agent pairings that can use the Entry, from their own subgroup or a Group of their
+    /// Pairing scope. Empty when no pairing's scope reaches it.
     pub pairings: Vec<AgentPairingView>,
     /// Its remembered decisions, by pairing name, then programs before hosts, then name.
     pub decisions: Vec<AgentDecisionView>,
@@ -312,8 +359,8 @@ pub struct EntryAgentAccess {
     /// model, when the user allows it at the prompt, every time.
     pub agents_may_reveal: bool,
     /// Whether it is marked Always ask: every use by any pairing asks the user, whatever its
-    /// Agent access decisions or the Default agent policy say, and the answer is never
-    /// remembered.
+    /// Agent access decisions, a Standing approval or the Default agent policy say, and the
+    /// answer is never remembered.
     pub always_ask: bool,
 }
 
@@ -331,43 +378,53 @@ pub async fn get_entry_agent_access(
             .readable_vault(id)
             .ok_or_else(ApiError::vault_not_found)?
             .vault();
-        let settings = AgentSettings::of(open);
-        let mut decisions: Vec<AgentDecisionView> = settings
-            .decisions_on(entry)
-            .filter_map(|decision| {
-                let (kind, name) = match &decision.agent_use {
-                    AgentUse::Program(program) => (AgentUseKind::Program, program),
-                    AgentUse::Host(host) => (AgentUseKind::Host, host),
-                };
-                // A revoked pairing's decisions no longer matter.
-                let pairing = settings.pairing(&decision.pairing)?;
-                Some(AgentDecisionView {
-                    pairing: pairing.id().as_str().to_owned(),
-                    pairing_name: pairing.name().to_owned(),
-                    kind,
-                    name: name.clone(),
-                    allow: decision.decision == AgentDecision::Allow,
-                })
-            })
-            .collect();
-        decisions.sort_by(|a, b| {
-            (a.pairing_name.as_str(), a.kind, a.name.as_str()).cmp(&(
-                b.pairing_name.as_str(),
-                b.kind,
-                b.name.as_str(),
-            ))
-        });
-        Ok(EntryAgentAccess {
-            pairings: pairings_reading(open, entry)
-                .iter()
-                .map(AgentPairingView::of)
-                .collect(),
-            decisions,
-            allowed_hosts: settings.allowed_hosts(entry).to_vec(),
-            agents_may_reveal: settings.agents_may_reveal(entry),
-            always_ask: settings.always_ask(entry),
-        })
+        Ok(entry_access(open, entry))
     })
+}
+
+/// What the Entry editor's Agents section shows for `entry`.
+fn entry_access(vault: &Vault, entry: keefast_core::EntryId) -> EntryAgentAccess {
+    let settings = AgentSettings::of(vault);
+    let mut decisions: Vec<AgentDecisionView> = settings
+        .decisions_on(entry)
+        .filter_map(|decision| {
+            let (kind, name, never_remembered) = match &decision.agent_use {
+                AgentUse::Program(program) => (
+                    AgentUseKind::Program,
+                    program,
+                    keefast_agent::programs::is_shell_or_interpreter(program),
+                ),
+                AgentUse::Host(host) => (AgentUseKind::Host, host, false),
+            };
+            // A revoked pairing's decisions no longer matter.
+            let pairing = settings.pairing(&decision.pairing)?;
+            Some(AgentDecisionView {
+                pairing: pairing.id().as_str().to_owned(),
+                pairing_name: pairing.name().to_owned(),
+                kind,
+                name: name.clone(),
+                allow: decision.decision == AgentDecision::Allow,
+                never_remembered,
+            })
+        })
+        .collect();
+    decisions.sort_by(|a, b| {
+        (a.pairing_name.as_str(), a.kind, a.name.as_str()).cmp(&(
+            b.pairing_name.as_str(),
+            b.kind,
+            b.name.as_str(),
+        ))
+    });
+    EntryAgentAccess {
+        pairings: pairings_reading(vault, entry)
+            .iter()
+            .map(AgentPairingView::of)
+            .collect(),
+        decisions,
+        allowed_hosts: settings.allowed_hosts(entry).to_vec(),
+        agents_may_reveal: settings.agents_may_reveal(entry),
+        always_ask: settings.always_ask(entry),
+    }
 }
 
 /// Remembers that the Agent pairing `pairing` may (`allow`) or may not use the Entry with a
@@ -530,7 +587,7 @@ mod tests {
     use keefast_agent::AgentSettingsExt;
     use keefast_workspace::{LocalStorage, UnlockSecrets, VaultLocation, Workspace};
 
-    use super::view;
+    use super::{entry_access, view};
 
     /// A Vault whose Agent group `Agents` has the subgroup `shared`, with the Agent pairing
     /// `claude` and the Gateway pairing `agentes`, which reads `shared` and writes.
@@ -577,16 +634,133 @@ mod tests {
             panic!("expected one Gateway pairing, got {:?}", shown.gateways);
         };
         assert_eq!(gateway.name, "agentes");
-        let id_of = |name: &str| {
+        let id_of = |path: &str| {
             shown
-                .subgroups
+                .groups
                 .iter()
-                .find(|group| group.name == name)
+                .find(|group| group.path == path)
                 .map(|group| group.id.clone())
                 .unwrap()
         };
-        assert_eq!(gateway.group, id_of("agentes"));
-        assert_eq!(gateway.reads, [id_of("shared")]);
+        assert_eq!(gateway.group, id_of("Agents/agentes"));
+        assert_eq!(gateway.scope, [id_of("Agents/shared")]);
         assert!(gateway.can_create);
+    }
+
+    #[test]
+    fn the_groups_marked_hidden_from_agents_are_listed_and_a_cleared_one_is_not() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let root = workspace.vault(vault).unwrap().vault().root().id();
+        let private = workspace.create_group(vault, root, "Private").unwrap();
+        let mail = workspace.create_group(vault, private, "Mail").unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, private, true)
+            .unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, mail, true)
+            .unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, mail, false)
+            .unwrap();
+
+        let shown = view(workspace.readable_vault(vault).unwrap().vault());
+
+        let private: crate::dto::GroupId = private.into();
+        assert_eq!(shown.hidden_groups, [private]);
+    }
+
+    #[test]
+    fn a_decision_for_a_program_keefast_never_remembers_is_marked() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let open = workspace.readable_vault(vault).unwrap().vault();
+        let entry = open.root().all_entries().next().unwrap().id();
+        let settings = keefast_agent::AgentSettings::of(open);
+        let claude = settings
+            .pairings()
+            .iter()
+            .find(|pairing| pairing.name() == "claude")
+            .unwrap()
+            .id()
+            .clone();
+        // As a keefast that didn't yet know `cargo` and `just` as shells or interpreters
+        // remembered them; it refuses to remember them now.
+        let remembered = |agent_use: &str, decision: &str| {
+            (
+                format!(
+                    "keefast_AGENT_DECISION_{}_{}_{agent_use}",
+                    entry.to_hex(),
+                    claude.as_str()
+                ),
+                decision.to_owned(),
+            )
+        };
+        workspace
+            .set_vault_custom_data(
+                vault,
+                &[
+                    remembered("program:cargo", "allow"),
+                    remembered("program:just", "deny"),
+                    remembered("program:gh", "allow"),
+                    remembered("host:api.github.com", "allow"),
+                ],
+            )
+            .unwrap();
+
+        let shown = entry_access(workspace.readable_vault(vault).unwrap().vault(), entry);
+
+        let marked: Vec<(&str, bool, bool)> = shown
+            .decisions
+            .iter()
+            .map(|decision| {
+                (
+                    decision.name.as_str(),
+                    decision.allow,
+                    decision.never_remembered,
+                )
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("cargo", true, true),
+                ("gh", true, false),
+                ("just", false, true),
+                ("api.github.com", true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_groups_a_scope_can_hold_are_every_group_but_the_recycle_bin_from_the_root() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let root = workspace.vault(vault).unwrap().vault().root().id();
+        let old = workspace.create_group(vault, root, "Old").unwrap();
+        workspace.delete_group(vault, old).unwrap();
+
+        let shown = view(workspace.readable_vault(vault).unwrap().vault());
+
+        let root_group = &shown.groups[0];
+        assert_eq!((root_group.path.as_str(), root_group.depth), ("", 0));
+        let shared = shown
+            .groups
+            .iter()
+            .find(|group| group.path == "Agents/shared")
+            .unwrap();
+        assert_eq!((shared.name.as_str(), shared.depth), ("shared", 2));
+        let bin: crate::dto::GroupId = workspace
+            .vault(vault)
+            .unwrap()
+            .vault()
+            .recycle_bin()
+            .unwrap()
+            .into();
+        assert!(
+            shown
+                .groups
+                .iter()
+                .all(|group| group.id != bin && group.name != "Old"),
+            "{:?}",
+            shown.groups
+        );
     }
 }

@@ -17,14 +17,13 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use keefast_core::{Group, GroupId, Vault};
+use keefast_core::{GroupId, Vault};
 use keefast_workspace::{EditVaultError, UnlockSecrets, VaultId, Workspace};
 
 use crate::approver::ApproverPairing;
 use crate::audit::AuditRecord;
-use crate::host::{
-    ConsentApprovalError, HeadlessHost, HostStatus, PairingChoice, UnlockError, subgroups_named,
-};
+use crate::host::{ConsentApprovalError, HeadlessHost, HostStatus, PairingChoice, UnlockError};
+use crate::scope::{group_at_path, group_path, scope_group_path};
 use crate::{AgentPairing, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind};
 
 /// The longest request the admin socket reads: a password and a Key file fit many times over.
@@ -70,7 +69,8 @@ pub enum AdminRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingCreate {
     pub name: String,
-    /// The names of the other subgroups of the Agent group it reads.
+    /// The Groups of its Pairing scope besides its own subgroup, by their paths from the root
+    /// Group (ADR 0016): `/` is the root Group, the whole Vault.
     #[serde(default)]
     pub reads: Vec<String>,
     /// Whether it creates Entries in its own subgroup; for a Gateway pairing, creates and
@@ -93,7 +93,8 @@ pub struct PairingSummary {
     /// Older hosts don't say; theirs are all Agent pairings.
     #[serde(default)]
     pub kind: PairingKind,
-    /// The names of the other subgroups of the Agent group it reads.
+    /// The Groups of its Pairing scope besides its own subgroup, by their paths from the root
+    /// Group: `/` for the root Group, the whole Vault.
     pub reads: Vec<String>,
     pub can_create: bool,
 }
@@ -299,9 +300,9 @@ pub fn handle(host: &HeadlessHost, request: AdminRequest) -> AdminReply {
                     let kind = match error {
                         ConsentApprovalError::Consent(_) => AdminErrorKind::Consent,
                         ConsentApprovalError::Locked => AdminErrorKind::Locked,
-                        ConsentApprovalError::Pairing(_) | ConsentApprovalError::NoSubgroup(_) => {
-                            AdminErrorKind::Pairing
-                        }
+                        ConsentApprovalError::Pairing(_)
+                        | ConsentApprovalError::NoSubgroup(_)
+                        | ConsentApprovalError::Scope(_) => AdminErrorKind::Pairing,
                         ConsentApprovalError::Save(_) => AdminErrorKind::Save,
                     };
                     AdminReply::error(kind, error)
@@ -381,29 +382,12 @@ fn summary(vault: &Vault, pairing: &AgentPairing) -> PairingSummary {
         name: pairing.name().to_owned(),
         kind: pairing.kind(),
         reads: pairing
-            .readable()
+            .scope()
             .iter()
-            .filter_map(|group| vault.group(*group))
-            .map(|group| group.name().to_owned())
+            .filter_map(|group| scope_group_path(vault, *group))
             .collect(),
         can_create: pairing.can_create(),
     }
-}
-
-/// `group`'s path from the root Group, which it leaves out.
-fn group_path(vault: &Vault, group: GroupId) -> Option<String> {
-    fn find(at: &Group, group: GroupId, names: &mut Vec<String>) -> bool {
-        at.groups().iter().any(|child| {
-            names.push(child.name().to_owned());
-            if child.id() == group || find(child, group, names) {
-                return true;
-            }
-            names.pop();
-            false
-        })
-    }
-    let mut names = Vec::new();
-    find(vault.root(), group, &mut names).then(|| names.join("/"))
 }
 
 fn create_pairing(
@@ -412,14 +396,14 @@ fn create_pairing(
     create: PairingCreate,
 ) -> Result<AdminReply, AdminReply> {
     let failed = |error: AgentSettingsError| AdminReply::error(AdminErrorKind::Pairing, error);
-    let agent_group = agent_group(workspace, vault, create.agent_group.as_deref())?;
+    agent_group(workspace, vault, create.agent_group.as_deref())?;
     let open = workspace.readable_vault(vault).ok_or_else(locked_error)?;
-    let reads = subgroups_named(open.vault(), agent_group, &create.reads).map_err(|name| {
-        AdminReply::error(
-            AdminErrorKind::Pairing,
-            format!("the Agent group has no subgroup called {name}"),
-        )
-    })?;
+    let reads = create
+        .reads
+        .iter()
+        .map(|path| group_at_path(open.vault(), path))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| AdminReply::error(AdminErrorKind::Pairing, error))?;
     let created = workspace
         .create_pairing(vault, create.kind, &create.name, reads, create.can_create)
         .map_err(failed)?;
@@ -450,7 +434,7 @@ fn agent_group(
              in keefast's Vault settings, under Agents",
         )),
         (None, Some(path)) => {
-            let group = group_at_path(workspace, vault, path).map_err(failed)?;
+            let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
             workspace.set_agent_group(vault, group).map_err(failed)?;
             Ok(group)
         }
@@ -458,7 +442,7 @@ fn agent_group(
 }
 
 /// The Group at `path` from the root Group, made where it is missing.
-fn group_at_path(
+fn made_group_at_path(
     workspace: &mut Workspace,
     vault: VaultId,
     path: &str,

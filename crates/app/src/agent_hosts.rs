@@ -734,7 +734,7 @@ pub(crate) mod tests {
             pairing: "claude".to_owned(),
             entry_uuid: "00".repeat(16),
             entry_title: "GitHub".to_owned(),
-            reference: "claude/GitHub#password".to_owned(),
+            reference: "Agents/claude/GitHub#password".to_owned(),
             program: command.to_owned(),
             command: vec![command.to_owned(), "auth".to_owned()],
             host: None,

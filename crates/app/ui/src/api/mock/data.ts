@@ -2,7 +2,7 @@
 // (feat/linear-style-ui-prototypes, crates/app/prototype-linear-ui/kit/kit.js, `KF.data`), so
 // screens built against the mock can be compared with the prototype's screenshots.
 
-import type { Color, Location, MasterKeyParts, SyncState } from "@/bindings";
+import type { Color, Location, MasterKeyParts, SyncState, VaultTrouble } from "@/bindings";
 
 export interface MockTotp {
   secret: string;
@@ -37,6 +37,9 @@ export interface MockVersion {
   fields: MockField[];
   totp: MockTotp | null;
   attachments: string[];
+  /** Its icon and expiry date; the Entry's own when not given. */
+  icon?: MockEntry["icon"];
+  expires?: number | null;
 }
 
 export interface MockEntry {
@@ -47,6 +50,8 @@ export interface MockEntry {
   username: string;
   password: string;
   url: string;
+  /** Its other URLs, as KeePassXC keeps them in `KP2A_URL…` fields. */
+  additionalUrls?: string[];
   notes: string;
   tags: string[];
   color: Color | null;
@@ -58,8 +63,12 @@ export interface MockEntry {
   created: number;
   modified: number;
   group: string;
+  /** The Group it was moved from last, as KDBX 4.1's `PreviousParentGroup`: where Restore puts
+   * it back from the Recycle Bin. */
+  previousGroup: string | null;
   history: MockVersion[];
   access: { host: string; allowed: boolean }[];
+  hiddenFromBrowser?: boolean;
 }
 
 export interface MockGroup {
@@ -72,6 +81,8 @@ export interface MockGroup {
 
 export interface MockPairing {
   name: string;
+  /** The name the user renamed it to, if they did. */
+  label?: string;
   /** Seconds since 1970. */
   created: number | null;
   lastUsed: number | null;
@@ -91,6 +102,10 @@ export interface MockVault {
   saving: boolean;
   saveFailed: boolean;
   sync: SyncState | null;
+  /** Why the last save or sync failed, as the backend words it. */
+  trouble?: VaultTrouble | null;
+  /** Why the Vault file isn't watched, when it can't be. */
+  unwatched?: string | null;
   masterKey: MasterKeyParts;
   pairings: MockPairing[];
   policy: "ask" | "alwaysAllow" | "alwaysDeny";
@@ -108,6 +123,8 @@ export interface MockVault {
   agentsMayReveal?: string[];
   /** The Entries marked Always ask, by id. */
   agentAlwaysAsk?: string[];
+  /** The Groups and Entries marked Hidden from Agents, by id. */
+  hiddenFromAgents?: string[];
 }
 
 export interface MockAgentDecision {
@@ -123,11 +140,17 @@ export interface MockAgentPairing {
   id: string;
   name: string;
   group: string;
-  reads: string[];
+  /** The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the root
+   * Group for the Whole Vault. */
+  scope: string[];
   /** For a Gateway pairing, whether it creates and changes logins in its own subgroup. */
   canCreate: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
   gateway?: boolean;
+  /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since
+   * 1970 UTC, or null for never) and its "also shells and interpreters" box. */
+  /** `unreadable`: one a later keefast wrote, which this version can't read. */
+  standingApprovals?: { group: string; endsAt: number | null; shells: boolean; unreadable?: boolean }[];
 }
 
 /** A day ("2026-10-07", at noon UTC) or a local time ("2026-10-07T14:32:00"), in seconds. */
@@ -155,6 +178,7 @@ interface Seed {
   username?: string;
   password?: string;
   url?: string;
+  additionalUrls?: string[];
   notes?: string;
   tags?: string[];
   color?: Color;
@@ -169,6 +193,7 @@ interface Seed {
   modified?: string;
   created?: string;
   group?: string;
+  previousGroup?: string;
   access?: { host: string; allowed: boolean }[];
 }
 
@@ -182,6 +207,7 @@ function entry(seed: Seed): MockEntry {
     username: seed.username ?? "",
     password: seed.password ?? "",
     url: seed.url ?? "",
+    additionalUrls: seed.additionalUrls ?? [],
     notes: seed.notes ?? "",
     tags: seed.tags ?? [],
     color: seed.color ?? null,
@@ -193,6 +219,7 @@ function entry(seed: Seed): MockEntry {
     created: day(seed.created ?? "2024-03-02"),
     modified,
     group: seed.group ?? "root",
+    previousGroup: seed.previousGroup ?? null,
     history: [],
     access: seed.access ?? [],
   };
@@ -234,7 +261,7 @@ function entry(seed: Seed): MockEntry {
 /** GitHub's story in the prototype's Entry history: created in 2024, then a new username and
  * password, the CI token, a TOTP. */
 const GITHUB_VERSIONS: Seed["versions"] = [
-  { at: "2024-03-02T10:04:00", title: "Github", username: "arthur.rezende", password: "github2024", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
+  { at: "2024-03-02T10:04:00", title: "Github", icon: { kind: "standard", number: 0 }, expires: Date.parse("2025-03-02T00:00:00") / 1000, username: "arthur.rezende", password: "github2024", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
   { at: "2025-11-02T18:40:00", username: "arthur.rezende", password: "Gh!2025-kq81mZ", url: "https://github.com/login", notes: "", totp: null, tags: [], fields: [], attachments: [] },
   { at: "2026-03-14T08:15:00", password: "Gh!2025-kq81mZ", url: "https://github.com/login", totp: null, tags: [], fields: [] },
   { at: "2026-06-03T21:02:00", password: "Gh!2025-kq81mZ", totp: null, tags: [] },
@@ -283,7 +310,7 @@ export function fakeVaults(): MockVault[] {
       customIcons: [],
       tagColors: { "2fa": "violet", email: "green", shared: "orange" },
       entries: [
-        entry({ id: "e1", title: "GitHub", brand: "github", username: "arthur-er", password: "x7#Lq9!vR2mZ@pW4", url: "https://github.com", tags: ["dev", "2fa"], color: "violet", totp: "JBSWY3DPEHPK3PXP", notes: "Recovery codes in attachment.", attachments: [{ name: "github-recovery-codes.txt", text: RECOVERY_CODES, size: 1229 }], fields: [{ name: "PAT (ci)", value: "ghp_4fT9xQ2mZr8LbN0vKc7WdY1sHe3JpA6uGi5o", protected: true }], versions: GITHUB_VERSIONS, created: "2024-03-02T10:04:00", modified: "2026-10-07T14:32:00", access: [{ host: "github.com", allowed: true }] }),
+        entry({ id: "e1", title: "GitHub", brand: "github", username: "arthur-er", password: "x7#Lq9!vR2mZ@pW4", url: "https://github.com", additionalUrls: ["https://gist.github.com", "api.github.com"], tags: ["dev", "2fa"], color: "violet", totp: "JBSWY3DPEHPK3PXP", notes: "Recovery codes in attachment. Lost them? https://github.com/settings/security", attachments: [{ name: "github-recovery-codes.txt", text: RECOVERY_CODES, size: 1229 }], fields: [{ name: "PAT (ci)", value: "ghp_4fT9xQ2mZr8LbN0vKc7WdY1sHe3JpA6uGi5o", protected: true }], versions: GITHUB_VERSIONS, created: "2024-03-02T10:04:00", modified: "2026-10-07T14:32:00", access: [{ host: "github.com", allowed: true }] }),
         entry({ id: "e2", title: "Proton Mail", brand: "proton", username: "arthur-er@protonmail.com", password: "correct-horse-battery-staple-91", url: "https://account.proton.me", group: "email", tags: ["email", "2fa"], color: "blue", totp: "KRSXG5CTMVRXEZLU", history: 3, modified: "2026-09-30" }),
         entry({ id: "e3", title: "Google", brand: "google", username: "arthur.rezende@gmail.com", password: "Gq!29vmL0pzX#", url: "https://accounts.google.com", group: "email", tags: ["email"], history: 12, modified: "2026-08-14" }),
         entry({ id: "e4", title: "Fastmail", brand: "fastmail", username: "a@rezende.dev", password: "uH3$kq8Zx1!b", url: "https://app.fastmail.com", group: "email", tags: ["email"], modified: "2026-05-02" }),
@@ -298,7 +325,7 @@ export function fakeVaults(): MockVault[] {
         entry({ id: "e13", title: "Figma", brand: "figma", username: "arthur@rezende.dev", password: "F1gm@Frames!", url: "https://figma.com", group: "browser", tags: ["design"], modified: "2026-10-02" }),
         // Cards, as the Card Plugin keeps them: plain custom fields (ADR 0009).
         entry({ id: "e15", title: "Nubank Ultravioleta", brand: "bank", url: "https://nubank.com.br", group: "finance", tags: ["bank", "card"], color: "violet", notes: "Lost card: 0800 591 2117", fields: [{ name: "Card number", value: "5162 9200 1234 5676", protected: true }, { name: "Cardholder", value: "ARTHUR REZENDE", protected: false }, { name: "Expiry", value: "08/31", protected: false }, { name: "CVV", value: "481", protected: true }, { name: "PIN", value: "8271", protected: true }], modified: "2026-10-09" }),
-        entry({ id: "e14", title: "Old Yahoo", username: "arthur_r_1999", password: "password123", url: "https://yahoo.com", group: "bin", modified: "2023-01-01" }),
+        entry({ id: "e14", title: "Old Yahoo", username: "arthur_r_1999", password: "password123", url: "https://yahoo.com", group: "bin", previousGroup: "email", modified: "2023-01-01" }),
       ],
     },
     {
@@ -315,15 +342,33 @@ export function fakeVaults(): MockVault[] {
         { id: "agent-claude", name: "claude", parent: "agents", icon: 0 },
         { id: "agent-agentes", name: "agentes-chat", parent: "agents", icon: 0 },
         { id: "agent-shared", name: "shared", parent: "agents", icon: 0 },
+        { id: "agent-codex", name: "codex", parent: "agents", icon: 0 },
         { id: "bin", name: "Recycle Bin", parent: "root", icon: 43 },
       ],
       agentGroup: "agents",
       agentPairings: [
-        { id: "ap-claude", name: "claude", group: "agent-claude", reads: ["agent-shared"], canCreate: false },
-        { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", reads: ["agent-shared"], canCreate: true, gateway: true },
+        {
+          id: "ap-claude",
+          name: "claude",
+          group: "agent-claude",
+          // Given Servers too, before Servers were hidden.
+          scope: ["agent-shared", "infra", "servers"],
+          canCreate: false,
+          standingApprovals: [
+            { group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false },
+            // Ended, so the Servers' Entries ask whatever Infrastructure's allows.
+            { group: "servers", endsAt: Math.floor(Date.parse("2026-12-01T00:00:00") / 1000), shells: true },
+            { group: "agent-shared", endsAt: null, shells: false, unreadable: true },
+          ],
+        },
+        { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
+        { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
       agentDecisions: [{ entry: "w10", pairing: "ap-claude", kind: "program", name: "gh", allow: true }],
       agentAllowedHosts: { w10: ["api.github.com"] },
+      // The production servers stay out of every pairing's reach, the Whole Vault's included,
+      // though claude was given them before they were hidden; and so does codex's own subgroup.
+      hiddenFromAgents: ["servers", "agent-codex"],
       recycleBin: "bin",
       recycleBinEnabled: true,
       browserGroup: null,

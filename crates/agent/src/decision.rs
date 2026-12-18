@@ -11,19 +11,28 @@
 //!    applies to a shell or an interpreter, and to a gateway's resolve, as to any other use.
 //! 2. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
+//!    One may still have been remembered by a keefast that didn't yet know its program as a
+//!    shell or interpreter: its deny still holds, and its allow is ignored.
 //! 3. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 4. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//! 4. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
+//!    pairing, in force by the Workspace's clock ([`crate::standing`]).
+//! 5. The Default agent policy, which can't allow a shell or an interpreter: those ask.
 //!
-//! ADR 0016 puts Standing approvals, which a gateway's Groups become, before the Default agent
-//! policy: one more rule in [`decide`]'s chain.
+//! This is ADR 0016's order whole: Always ask, a remembered Agent access decision, a Standing
+//! approval, the Default agent policy, with a gateway's Groups standing in for the Standing
+//! approvals ADR 0016 gives them. Since Always ask answers first, a remembered deny, a Standing
+//! approval with or without its shells box, and a Default agent policy of deny all leave a
+//! marked Entry asked about, and the audit log names Always ask as the rule.
+//!
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
 
-use keefast_core::EntryId;
+use keefast_core::{EntryId, Timestamp};
 
 use crate::audit::DecidingRule;
 use crate::programs::is_shell_or_interpreter;
 use crate::scope::PairingScope;
+use crate::standing;
 use crate::{AgentDecision, AgentUse, DefaultAgentPolicy};
 
 /// A use of an Entry, as the decision sees it.
@@ -35,7 +44,7 @@ pub(crate) enum Use<'a> {
 }
 
 impl Use<'_> {
-    fn is_shell_or_interpreter(&self) -> bool {
+    pub(crate) fn is_shell_or_interpreter(&self) -> bool {
         matches!(self, Self::Agent(AgentUse::Program(program)) if is_shell_or_interpreter(program))
     }
 }
@@ -61,11 +70,17 @@ pub(crate) struct Decision {
 }
 
 /// Decides `used` of the Entry `entry` by the pairing whose scope is `scope`, as the Vault is
-/// now.
-pub(crate) fn decide(scope: &PairingScope<'_>, entry: EntryId, used: &Use<'_>) -> Decision {
+/// at `now`, the Workspace's time.
+pub(crate) fn decide(
+    scope: &PairingScope<'_>,
+    entry: EntryId,
+    used: &Use<'_>,
+    now: Timestamp,
+) -> Decision {
     always_ask(scope, entry)
         .or_else(|| remembered_decision(scope, entry, used))
         .or_else(|| gateway_groups(used))
+        .or_else(|| standing::decide(scope, entry, used, now))
         .unwrap_or_else(|| default_agent_policy(scope, used))
 }
 
@@ -89,13 +104,13 @@ fn remembered_decision(
     let Use::Agent(agent_use) = used else {
         return None;
     };
-    if used.is_shell_or_interpreter() {
-        return None;
-    }
     let verdict = match scope
         .settings()
         .decision(entry, scope.pairing().id(), agent_use)?
     {
+        // Remembered before keefast knew the program as a shell or interpreter: an allow would
+        // let it run anything unasked, so it is ignored, while a deny is as safe as it was.
+        AgentDecision::Allow if used.is_shell_or_interpreter() => return None,
         AgentDecision::Allow => Verdict::Allow,
         AgentDecision::Deny => Verdict::Deny,
     };

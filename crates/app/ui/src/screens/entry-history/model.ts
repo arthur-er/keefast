@@ -6,7 +6,7 @@
 // `protectedChangedFrom…`), so comparing never reveals anything; the values are revealed only
 // when the user asks to see them.
 
-import type { Color, CustomFieldView, EntryDetail, EntryVersion, TotpState } from "@/bindings";
+import type { Color, CopyTarget, CustomFieldView, EntryDetail, EntryVersion, IconView, TotpState, VersionField, VersionRef } from "@/bindings";
 
 /** A version: `"current"` for the Entry as it is now, else its index in the history. */
 export type VersionKey = "current" | number;
@@ -22,6 +22,9 @@ export interface Version {
   totp: TotpState;
   tags: string[];
   color: Color | null;
+  icon: IconView;
+  /** When it expires (or expired), in seconds since 1970; null if it never does. */
+  expires: number | null;
   customFields: CustomFieldView[];
   attachments: string[];
   /** The backend's comparisons of its secrets, for a version in the history. */
@@ -40,6 +43,8 @@ export function currentVersion(entry: EntryDetail): Version {
     totp: entry.totp === null ? "none" : entry.totp.status === "ready" ? "set" : "unreadable",
     tags: entry.tags,
     color: entry.color,
+    icon: entry.icon,
+    expires: entry.expires,
     customFields: entry.customFields,
     attachments: entry.attachments.map((attachment) => attachment.name),
     saved: null,
@@ -66,7 +71,7 @@ export type Value =
   | { kind: "text"; text: string; mono?: boolean }
   | { kind: "secret"; ref: SecretRef };
 
-export type FieldKey = "title" | "username" | "password" | "url" | "notes" | "totp" | "tags" | "color" | "attachments" | `field:${string}`;
+export type FieldKey = "title" | "username" | "password" | "url" | "notes" | "totp" | "tags" | "color" | "icon" | "expires" | "attachments" | `field:${string}`;
 
 export interface Row {
   key: FieldKey;
@@ -75,6 +80,11 @@ export interface Row {
   value: Value;
   /** When it differs from the version compared with: its value there, then this one's. */
   change: { from: Value; to: Value } | null;
+}
+
+/** An icon in words: "Standard icon 12", "Custom icon". Two custom icons differ by their id. */
+function iconText(icon: IconView): string {
+  return icon.kind === "standard" ? `Standard icon ${icon.number}` : `Custom icon ${icon.id.slice(0, 8)}`;
 }
 
 const TOTP_TEXT: Record<TotpState, string> = { none: "Not set up", set: "Set up", unreadable: "Set up, but can't be read" };
@@ -146,6 +156,13 @@ export function compare(version: Version, base: Version | null): Row[] {
     add("color", "Colour", color(version), base && color(base), !!base && base.color !== version.color);
   }
 
+  const icon = (v: Version): Value => ({ kind: "text", text: iconText(v.icon) });
+  add("icon", "Icon", icon(version), base && icon(base), !!base && iconText(base.icon) !== iconText(version.icon));
+  if (version.expires !== null || (base && base.expires !== null)) {
+    const expires = (v: Version): Value => (v.expires === null ? { kind: "text", text: "Never" } : { kind: "text", text: longTime(v.expires) });
+    add("expires", "Expires", expires(version), base && expires(base), !!base && base.expires !== version.expires);
+  }
+
   const secrets = base ? protectedChanges(base, version) : new Set<string>();
   const names = [...version.customFields.map((field) => field.name)];
   for (const field of base?.customFields ?? []) if (!names.includes(field.name)) names.push(field.name);
@@ -186,6 +203,9 @@ export function summarize(newer: Version, older: Version | null): string[] {
         words.push(added.length > 0 ? `Tagged ${added.join(", ")}` : newer.tags.length < older.tags.length ? "Tags removed" : "Tags changed");
         break;
       }
+      case "expires":
+        words.push(newer.expires === null ? "Expiry removed" : older.expires === null ? "Expiry set" : "Expiry changed");
+        break;
       case "attachments":
         words.push(newer.attachments.length > older.attachments.length ? "Attachment added" : newer.attachments.length < older.attachments.length ? "Attachment removed" : "Attachments changed");
         break;
@@ -249,4 +269,41 @@ export function bucket(version: Version, now = Date.now() / 1000): string {
 export function baseOf(versions: readonly Version[], selected: number, against: "previous" | "current"): Version | null {
   if (against === "current") return selected === 0 ? null : (versions[0] ?? null);
   return versions[selected + 1] ?? null;
+}
+
+/** The history indexes of the versions older than the one at `selected`: what "Delete older
+ * versions" deletes. */
+export function olderVersions(versions: readonly Version[], selected: number): VersionRef[] {
+  return versions.slice(selected + 1).flatMap((version) => (version.saved ? [versionRef(version.saved.index, version)] : []));
+}
+
+/** A saved version as the user was shown it, for the backend to delete that one and no other. */
+export function versionRef(index: number, version: Version): VersionRef {
+  return { index, modified: version.modified };
+}
+
+/** Where to copy a row's value from, in the version shown: a field of the current Entry (copied
+ * as the Entry detail copies it), text already on screen (the current Entry's notes), or a field of
+ * an earlier version. Null for a value it doesn't have, or one with nothing to copy (TOTP, tags…). */
+export type CopySource = { current: CopyTarget } | { shown: string } | { version: number; saved: VersionField };
+
+export function copySource(version: Version, row: Row): CopySource | null {
+  if (row.value.kind === "empty") return null;
+  let field: VersionField;
+  if (row.key === "username" || row.key === "password" || row.key === "url" || row.key === "notes") field = { kind: row.key };
+  else if (row.key.startsWith("field:")) {
+    const index = version.customFields.findIndex((custom) => custom.name === row.label);
+    if (index < 0) return null;
+    field = { kind: "customField", index };
+  } else return null;
+  if (version.key !== "current") return { version: version.key, saved: field };
+  switch (field.kind) {
+    case "notes":
+      return { shown: version.notes };
+    // By name, so a Merge that reorders the fields can't copy another one.
+    case "customField":
+      return { current: { kind: "customField", name: row.label } };
+    default:
+      return { current: { kind: field.kind } };
+  }
 }

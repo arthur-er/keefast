@@ -66,22 +66,30 @@ Three ways to publish the host:
 ## Pairing Agents
 
 An Agent needs an **Agent pairing** to reach the host: a name, its own subgroup of the Vault's
-Agent group, the other subgroups it may read, and a bearer token. Make one on the host, with the
-Vault unlocked:
+Agent group, its **Pairing scope** (the Groups of the Vault it may read besides that subgroup,
+anywhere up to the whole Vault), and a bearer token. Make one on the host, with the Vault
+unlocked:
 
 ```sh
 keefast-agent pairing add claude --agent-group Agents   # the first time: makes Agents the Agent group
-keefast-agent pairing add codex --read shared           # also reads the subgroup "shared"
+keefast-agent pairing add codex --read Dev/GitHub       # also reads the Group Dev/GitHub and its subgroups
+keefast-agent pairing add helper --whole-vault          # reads every Group (same as --read /)
 keefast-agent pairing add ci --write                    # may create Entries in Agents/ci
 keefast-agent pairing list
 keefast-agent pairing revoke codex                      # its token stops working at once
 ```
 
 `add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
-**once**: the Vault keeps only its hash. `--agent-group <path>` is needed only while the Vault
-has no Agent group; it makes the Group at that path if it is missing. The desktop app does the
-same under Vault settings → Agents. Revoking leaves the subgroup and its Entries where they are.
-`pairing create`, `--reads` and `--can-create`, the names these had before, still work.
+**once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
+root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
+share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
+mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
+neither is a Group or an Entry marked **Hidden from Agents** in the desktop app, nor anything
+in such a Group: `--read` refuses a hidden Group, and `pairing list` doesn't name one.
+`--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
+that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
+pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
+are. `pairing create`, `--reads` and `--can-create`, the names these had before, still work.
 
 Give the token to the Agent. For Claude Code:
 
@@ -90,9 +98,9 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
     --header "Authorization: Bearer kfa_…"
 ```
 
-The Agent then sees, through `list_secrets`, the Entries in its subgroup and the subgroups it
-reads: titles, usernames, URLs, tags, field names and Secret references, and the last four
-characters of a long password. Never values, never notes, and nothing outside the Agent group.
+The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
+tags, field names and Secret references. Never values or any part of one, never notes, and
+nothing outside its scope.
 
 ### Pairing by OAuth
 
@@ -104,16 +112,20 @@ your browser. The page asks for no sign-in and no Master key: it shows an eight-
 Approve that code either
 
 - in keefast on a desktop paired as an [Approver](#approvers): a dialog names the client and
-  where it returns to; type the code from the page, name the pairing, and tick the subgroups it
-  also reads; or
+  where it returns to; type the code from the page, name the pairing, and tick the subgroups of
+  the Agent group it also reads; or
 - on the host:
 
   ```sh
   keefast-agent pairing approve ABCD-EFGH --name executor --read shared
   ```
 
-  Without `--name`, the pairing is named as the client calls itself. `--read` and `--write` work
-  as for `pairing add`.
+  Without `--name`, the pairing is named as the client calls itself. Here `--read` names a
+  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. A
+  subgroup Hidden from Agents is refused here as `--read` refuses it there, and the Approver's
+  dialog doesn't offer it. To
+  give an OAuth-paired Agent Groups elsewhere, or the whole Vault, change its scope afterwards in
+  Vault settings → Agents.
 
 Either way the Agent pairing is made in the Vault, with its subgroup, as `pairing add` makes
 one, and the page sends your browser back to the client, which gets its tokens. Nobody approves
@@ -132,7 +144,7 @@ your proxy set them (Caddy does by default; with nginx, `proxy_set_header`), or 
 A Gateway pairing is for another program's vault, such as agentes-chat's, which resolves values
 for its own agents rather than using them through keefast: `keefast-agent pairing add --gateway
 <name>`. Its token works only at `/gateway/v1/`, never at `/mcp`, and it gets the values in its
-subgroups without a prompt, except an Entry marked [Always ask](#always-ask), whose resolve is
+scope without a prompt, except an Entry marked [Always ask](#always-ask), whose resolve is
 refused for now. [Connecting agentes-chat](agentes-chat.md) covers it.
 
 ## Self-signed certificates
@@ -156,47 +168,108 @@ Agent's own machine, Linux or Windows:
 ```sh
 export KEEFAST_AGENT_URL=https://agents.example.com/mcp   # the host, or its /mcp endpoint
 export KEEFAST_AGENT_TOKEN=kfa_…                           # the Agent pairing's token
-keefast-agent run --env GH_TOKEN=GitHub/token#password -- gh auth status
+keefast-agent run --env GH_TOKEN=Dev/GitHub/token#password -- gh auth status
 ```
 
-Each `--env NAME=<Secret reference>` names a value: an Entry's UUID or its path below the Agent
-group, then `#` and a field (`password`, `username`, `url`, or a custom field's name). A path
-that matches two Entries, a field the Entry hasn't got, or an Entry the pairing can't read is an
-error that names the reference. `run` asks the host for the values (at `/agent/use-secrets`,
+Each `--env NAME=<Secret reference>` names a value: an Entry's UUID or its path from the Vault's
+root Group (`list_secrets` shows it), then `#` and a field (`password`, `username`, `url`, or a custom field's name). A path
+that matches two Entries in the pairing's scope, a field the Entry hasn't got, or an Entry the
+pairing can't read is an error that names the reference. `run` asks the host for the values (at `/agent/use-secrets`,
 with the same token), starts the program with them in its environment, and passes its exit code
 through; it exits with 125 when keefast refuses or can't be reached. The values are replaced by
 `[redacted by keefast]` in the program's output, even when written in pieces. That is best
 effort: a program that encodes a value, or writes it to a file, gets past it.
 
-The host checks every use against the Entry's **Always ask** mark (see
-[Always ask](#always-ask)), then the **Agent access decisions** for that pairing, Entry and
-program (by its executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`), then the
-Vault's **Default agent policy**. Approving `gh` doesn't approve `curl`. Shells and interpreters
-(`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can run anything, so no
-decision for them is ever remembered, and they always ask.
+The host decides every use of each Entry by these rules, in order; the first that answers
+decides:
 
-When the Entry is marked Always ask, when neither of the others answers, or when the program is a
-shell or interpreter, the host asks its **Approvers** (below). With none connected, the use is
-denied at once, and `run` says why. A program can also be allowed ahead of time in the desktop
-app: open the Entry, and under **Agents** add the program for the pairing (**+ Program**, or
-**+ Host** for an `http_request`). The decision is saved in the Vault, and the host picks it up
-when it Merges the Vault file.
+1. **Always ask**, a mark on the Entry: every use asks, whatever comes after (see
+   [Always ask](#always-ask)).
+2. The **Agent access decision** remembered for that pairing, Entry and program (by its
+   executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`). Approving `gh` doesn't
+   approve `curl`, and a remembered deny wins over a Standing approval.
+3. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
+   carries one (see [Working unattended](#working-unattended)).
+4. The Vault's **Default agent policy**.
+
+Shells and interpreters can run anything, so no decision for them is ever remembered, and they ask
+unless a Standing approval with "also shells and interpreters" ticked covers them. That covers
+every program that allowing amounts to allowing any program, as part of its ordinary job: shells
+(`sh`, `bash`, `pwsh`, `cmd`, …), interpreters and their package runners (`python…`, `node`,
+`java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`,
+`nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners
+and build tools, which run what a project's files say (`make`, `npm`, `cargo`, `just`, `gradle`,
+…), and editors and terminal multiplexers (`vim`, `tmux`, …). A version of one, such as
+`ruby3.2` or `node-20`, is the same program. Programs with a narrow job that merely have an
+option to run another, such as `sed`, `rsync`, `curl`, `psql` or `openssl`, can be remembered;
+the prompt shows their whole command line. An allow remembered for a program before keefast
+knew it as one of these is ignored, and the use goes on to a Standing approval and the Default
+agent policy; a deny still denies.
+
+When nothing allows or denies the use, the host asks its **Approvers** (below). With none
+connected, the use is denied at once, and `run` says why: for a shell or an interpreter, that only
+a Standing approval with its shells box ticked lets it run unasked. When a use names Entries that
+are allowed without asking and one that is asked about, the others are decided again once the user
+answers, and nothing is handed out unless each is still allowed: an approval that ended, or was
+removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A
+program can also be allowed ahead of time in the desktop app: open the Entry, and under **Agents**
+add the program for the pairing (**+ Program**, or **+ Host** for an `http_request`). The decision
+is saved in the Vault, and the host picks it up when it Merges the Vault file.
 
 ### Always ask
 
 A few secrets should be asked about every time, whatever was allowed before. In the desktop app,
 open the Entry and turn on **Agents → Always ask**. Every use of it by any pairing then asks an
 Approver: `run` and `http_request` each time, whatever Agent access decision is remembered for
-the program or host and whatever the Default agent policy says, even always deny. The prompt
-offers to allow once or deny, never to remember, and the decisions already remembered are kept
-for when you turn the mark off. With no Approver online, the use is denied at once. A `run` that
-names several Entries asks about each one marked Always ask; the others are decided as usual.
-`reveal_secret` keeps its own rule (above), which the mark doesn't loosen.
+the program or host, allow or deny, whatever a Standing approval on its Group allows, with or
+without "also shells and interpreters", and whatever the Default agent policy says, even always
+deny. The prompt offers to allow once or deny, never to remember, and the decisions already
+remembered are kept for when you turn the mark off. With no Approver online, the use is denied at
+once. A `run` that names several Entries asks about each one marked Always ask; the others are
+decided as usual. The log records each such use as decided by Always ask. `reveal_secret` keeps
+its own rule ([below](#revealing-a-secret)), which the mark doesn't loosen, and an Entry that is
+also Hidden from Agents is unknown to every pairing, so nothing is asked about it.
 
 A [Gateway pairing](#gateway-pairings) can't be asked yet, so its resolve of an Entry marked
 Always ask is refused, as `not_found`, and logged as denied by Always ask; the gateway still lists
 the Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
 settings.
+
+## Working unattended
+
+An Agent that must work while nobody is at an Approver, such as a nightly job on another machine,
+needs a **Standing approval**. In keefast on a desktop, open Vault settings → Agents, and under
+the pairing choose **Standing approvals… → Add a Standing approval…**:
+
+- **Group**: one the pairing reaches, from its own subgroup to the Whole Vault. The approval
+  covers the Group's subgroups too.
+- **Ends after a day I choose**: the last day it allows. It stops at the end of that day in the
+  desktop's time zone, kept in the Vault as that instant, so a host in another time zone, or one
+  that never restarts, stops at the same moment. Without one, it lasts until you remove it.
+- **also shells and interpreters**: unticked by default, so a program keefast knows as a shell or
+  an interpreter (`bash`, `python`…) still asks. A program it doesn't recognise as one is covered
+  like any other.
+
+Then `run` and `http_request` use that Group's Entries without a prompt, even with no Approver
+online. A `run` naming secrets from several Groups goes ahead unasked only if each is allowed. A
+Standing approval never covers `reveal_secret`, which always asks, and never widens what the
+pairing reaches: it allows only Entries its scope already reaches. Narrowing the pairing's Pairing
+scope removes its approvals on the Groups it no longer reaches, so widening it again doesn't bring
+them back. An approval whose Group is moved out of reach, or to the Recycle Bin, is kept but allows
+nothing until the Group is back.
+
+Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
+`Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
+Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
+An approval written by a later keefast that this one can't read in full allows nothing and,
+like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
+Removing an approval holds from the next request, once the host has Merged the Vault file. A
+removal is timed after the approval it removes, so it wins the Merge even when made on a machine
+whose clock is behind the one that gave the approval (ADR 0005, update 2026-12-17); only two
+changes made on copies that never saw each other's go by their clocks. An end date is checked
+against each host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
+until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
+so a Merge keeps those given on different desktops.
 
 ## Using a secret in an HTTP request
 
@@ -207,7 +280,7 @@ body and basic auth, with `{{secret:<Secret reference>}}` where a value goes:
 {
   "method": "GET",
   "url": "https://api.github.com/user",
-  "headers": { "Authorization": "Bearer {{secret:GitHub/token#password}}" }
+  "headers": { "Authorization": "Bearer {{secret:Dev/GitHub/token#password}}" }
 }
 ```
 
@@ -244,11 +317,11 @@ and non-secret custom fields, and can have keefast generate its password, which 
 returned. With a shell, `keefast-agent store` saves a value it reads from its input:
 
 ```sh
-mint-token | keefast-agent store ci/deploy-token#token
+mint-token | keefast-agent store Agents/ci/deploy-token#token
 ```
 
 It sets that field (`password`, `username`, `url`, or a custom field, stored protected) on the
-Entry `ci/deploy-token`, creating the Entry if it isn't there, and prints its Secret references,
+Entry `Agents/ci/deploy-token`, in the pairing's own subgroup, creating the Entry if it isn't there, and prints its Secret references,
 never the value. The one line break ending the input is dropped. It reaches the host as `run`
 does, through `KEEFAST_AGENT_URL` and `KEEFAST_AGENT_TOKEN`, at `/agent/store`.
 
@@ -297,7 +370,8 @@ keeps showing prompts, which it can no longer answer, until it reconnects (withi
 Every list, use, `http_request`, `create_entry`, `store` and `reveal_secret` is recorded, with
 the time, the pairing, the Entry, the program (or an HTTP request's method and host, or the
 field stored or revealed), whether it was allowed and what decided it (a prompt's answer, the
-answer at an Always ask prompt, a remembered decision, the Default agent policy), never a value, in `audit.log` in the state
+answer at an Always ask prompt, a remembered decision, a Standing approval, the Default agent
+policy), never a value, in `audit.log` in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
 writes are recorded too, with whom the gateway said they were for, marked unverified. The log is
 append-only and readable only by the host's user. Read it over the admin socket:
@@ -306,6 +380,8 @@ append-only and readable only by the host's user. Read it over the admin socket:
 keefast-agent log              # the last 50 records
 keefast-agent log --lines 500
 ```
+
+A use no one was asked about reads `allowed by Standing approval`.
 
 or in keefast on an [Approver](#approvers), under **Settings → Agent hosts → Activity**, which
 filters it by pairing, Entry and outcome.

@@ -300,7 +300,7 @@ mod tests {
     }
 
     /// The desktop app with a Vault unlocked whose Agent group `Agents` holds the pairing
-    /// `claude`, and its Entry `claude/GitHub`; and that pairing's token.
+    /// `claude`, and its Entry `Agents/claude/GitHub`; and that pairing's token.
     struct App {
         core: Arc<AppCore>,
         clock: Arc<FakeClock>,
@@ -374,7 +374,7 @@ mod tests {
             .into_iter()
             .map(|secret| secret.reference.path)
             .collect();
-        assert_eq!(paths, ["claude/GitHub"]);
+        assert_eq!(paths, ["Agents/claude/GitHub"]);
         assert_eq!(
             handle(&app.core, "kfa_nobodys", AgentRequest::ListSecrets),
             Err(AgentError::NotPaired)
@@ -427,7 +427,7 @@ mod tests {
                 &core,
                 &token,
                 AgentRequest::UseSecrets(UseSecrets {
-                    references: vec!["claude/GitHub#password".to_owned()],
+                    references: vec!["Agents/claude/GitHub#password".to_owned()],
                     command: vec!["gh".to_owned(), "auth".to_owned(), "status".to_owned()],
                 }),
             )

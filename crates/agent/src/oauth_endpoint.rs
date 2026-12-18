@@ -424,9 +424,9 @@ async fn answer_consent(
             (StatusCode::UNPROCESSABLE_ENTITY, "wrong_code")
         }
         ConsentApprovalError::Locked => (StatusCode::SERVICE_UNAVAILABLE, "locked"),
-        ConsentApprovalError::Pairing(_) | ConsentApprovalError::NoSubgroup(_) => {
-            (StatusCode::UNPROCESSABLE_ENTITY, "pairing")
-        }
+        ConsentApprovalError::Pairing(_)
+        | ConsentApprovalError::NoSubgroup(_)
+        | ConsentApprovalError::Scope(_) => (StatusCode::UNPROCESSABLE_ENTITY, "pairing"),
         ConsentApprovalError::Save(_) => (StatusCode::INTERNAL_SERVER_ERROR, "save"),
     };
     crate::serve::refusal(status, kind, error.to_string())

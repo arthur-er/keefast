@@ -19,3 +19,25 @@ One thing a save does not keep verbatim: characters XML 1.0 doesn't allow (an es
 ## Update 2026-10-08: unreferenced attachments go with the next edit
 
 A plain open and save keeps the binary pool exactly as read. An edit that can drop attachment references (changing an Entry's attachments, trimming history, deleting for good) also drops pool contents nothing refers to any more, and references to contents the pool doesn't have, renumbering the rest. KeePass and KeePassXC do the same on every save. Without it, removed attachments would stay in the file for good, and a dangling reference would point at the next attachment added to the pool.
+
+## Update 2026-12-16: moves record where an Entry came from; emptying the Recycle Bin records deletions
+
+Moving an Entry now writes its `PreviousParentGroup` (KDBX 4.1), the UUID of the Group it left, placed after `Tags` as KeePass places it. KeePass writes it on every move, and KeePassXC and KeePass read it in any KDBX 4 file, so writing it keeps keefast's saves interchangeable and gives Restore somewhere to go: an Entry restored from the Recycle Bin goes back to that Group if it still exists outside the Recycle Bin, otherwise to the Vault's top Group. An Entry inside a deleted Group always goes to the top Group, since its own Group is in the Recycle Bin too. A Vault file written before this has no `PreviousParentGroup`, so its Entries restore to the top Group.
+
+Emptying the Recycle Bin deletes every Entry and Group in it for good and records each in `DeletedObjects`, as deleting one does, so a Merge with an older copy of the Vault file does not bring them back. The Recycle Bin Group itself stays. Attachments that only those Entries referred to go with the same edit (see the update of 2026-10-08).
+
+A duplicated Entry is a new Entry: a new UUID, fresh times, no history and no `PreviousParentGroup`. Everything else is kept, unknown XML included.
+
+Which Groups are collapsed in the sidebar is a machine-local preference, kept by Group UUID in the app config (ADR 0005), not in the Group's `IsExpanded`. Collapsing a Group in the sidebar is not an edit of the Vault, so it neither marks the Vault changed nor adds to what a Merge has to reconcile.
+
+## Update 2026-12-16: Deleting versions from an Entry's history
+
+The user can delete versions from an Entry's history, one or every version older than one. The Entry itself, and its modification time, stay as they are, and attachments only those versions had leave the Vault file with them. Since the Entry's time doesn't change, a Merge with a copy of the Vault file that still has those versions can bring them back, as KeePassXC's Merge would.
+
+## Update 2026-12-17: a Merge keeps one Recycle Bin
+
+Two copies of a Vault without a Recycle Bin that each delete something before they Merge each make their own. A Merge used to keep the target's and bring the source's in as an ordinary Group named "Recycle Bin", deleted Entries and all. When both versions have a Recycle Bin, a Merge now keeps one: the one whose copy set its Recycle Bin last, as `Meta/RecycleBinChanged` records (KDBX times the Recycle Bin's UUID and whether it is on together), or on a tie the one with the lower UUID. The other's Entries and Groups move into it with their UUIDs, histories and times unchanged, since the two were one Recycle Bin all along and a move timed now would undo a restore made since on a copy that hasn't Merged. The other Recycle Bin Group is deleted and recorded in `DeletedObjects`, timed by the later `RecycleBinChanged` of the two or the Group's own modification time, so both ways round record the same and a copy that still has it lets it go once it is empty there. A Recycle Bin a user moved into the other is first moved to where the other was.
+
+Copies Merging in any order settle on the same Recycle Bin, with the same contents, `RecycleBinChanged` and `DeletedObjects`. Three rules make that hold. The choice is made before deletions are applied, and the Recycle Bin chosen is not deleted by a record another copy made when it lost there. An Entry or Group moved at the same time in both versions, to different Groups, goes where it is in a Recycle Bin, which is how a copy that hasn't Merged since, or two copies an older keefast left each holding the other's Recycle Bin as an ordinary Group, catch up. And the later `RecycleBinChanged` is taken with the Recycle Bin setting, as before. One case doesn't settle, as before this change: two Groups each moved into the other on two copies, the Recycle Bin among them, stay nested each copy's way.
+
+Nothing new is written: other KeePass applications read the result as any Vault file with one Recycle Bin. Only a Group a version names as its Recycle Bin is taken for one, so a Vault file another application already Merged into two "Recycle Bin" Groups keeps both, unless it is Merged with a copy that still names the second. KeePass 2 lets the user choose any Group as the Recycle Bin, and nothing in the file tells a chosen Group from one made for deleting into, so a Group one copy chose and another kept using is folded into the Recycle Bin kept, with what it holds.

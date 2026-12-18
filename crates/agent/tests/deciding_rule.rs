@@ -108,7 +108,7 @@ impl Fixture {
 
     fn run(&self, program: &str) -> Result<(), keefast_agent::AgentError> {
         self.handle(AgentRequest::UseSecrets(UseSecrets {
-            references: vec!["claude/GitHub#password".to_owned()],
+            references: vec!["Agents/claude/GitHub#password".to_owned()],
             command: vec![program.to_owned()],
         }))
     }
@@ -119,7 +119,7 @@ impl Fixture {
             url: format!("https://{host}/user"),
             headers: BTreeMap::from([(
                 "Authorization".to_owned(),
-                "Bearer {{secret:claude/GitHub#password}}".to_owned(),
+                "Bearer {{secret:Agents/claude/GitHub#password}}".to_owned(),
             )]),
             ..HttpRequest::default()
         }))
@@ -265,6 +265,63 @@ fn a_shell_the_policy_would_allow_is_asked_about_and_logged_as_decided_by_the_pr
     assert!(!fixture.approver.prompts()[0].can_remember);
 }
 
+/// Remembers `decision` for `program` on `GitHub` as a keefast that didn't yet know the program
+/// as a shell or interpreter wrote it into the Vault's custom data: this one refuses to.
+fn remembered_before_it_was_listed(fixture: &Fixture, program: &str, decision: &str) {
+    let key = format!(
+        "keefast_AGENT_DECISION_{}_{}_program:{program}",
+        fixture.github.to_hex(),
+        fixture.claude.as_str()
+    );
+    fixture
+        .shared
+        .workspace()
+        .set_vault_custom_data(fixture.vault, &[(key, decision.to_owned())])
+        .unwrap();
+}
+
+#[test]
+fn a_deny_remembered_before_its_program_was_known_as_a_shell_denies_and_is_logged_as_decided_by_it()
+{
+    let fixture = Fixture::new();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    remembered_before_it_was_listed(&fixture, "cargo", "deny");
+
+    fixture.run("cargo").unwrap_err();
+
+    assert_eq!(
+        fixture.decided(),
+        [(
+            AuditAction::Use,
+            AuditOutcome::Denied,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
+    assert!(fixture.approver.prompts().is_empty());
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_known_as_a_shell_asks_and_is_logged_as_decided_by_the_prompt()
+ {
+    let fixture = Fixture::new();
+    remembered_before_it_was_listed(&fixture, "cargo", "allow");
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    fixture.run("cargo").unwrap();
+
+    assert_eq!(
+        fixture.decided(),
+        [(
+            AuditAction::Use,
+            AuditOutcome::Allowed,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+}
+
 #[test]
 fn a_reveal_is_logged_as_decided_by_the_prompt_or_by_a_policy_that_denies() {
     let fixture = Fixture::new();
@@ -275,11 +332,15 @@ fn a_reveal_is_logged_as_decided_by_the_prompt_or_by_a_policy_that_denies() {
         .unwrap();
     fixture.approver.answer(Approval::Allow { remember: false });
     fixture
-        .handle(AgentRequest::Reveal("claude/GitHub#password".to_owned()))
+        .handle(AgentRequest::Reveal(
+            "Agents/claude/GitHub#password".to_owned(),
+        ))
         .unwrap();
     fixture.set_policy(DefaultAgentPolicy::Deny);
     fixture
-        .handle(AgentRequest::Reveal("claude/GitHub#password".to_owned()))
+        .handle(AgentRequest::Reveal(
+            "Agents/claude/GitHub#password".to_owned(),
+        ))
         .unwrap_err();
 
     assert_eq!(
@@ -369,7 +430,7 @@ fn the_log_file_names_the_deciding_rule_and_never_a_value() {
         session.handle(
             &*fixture.shared,
             AgentRequest::UseSecrets(UseSecrets {
-                references: vec!["claude/GitHub#password".to_owned()],
+                references: vec!["Agents/claude/GitHub#password".to_owned()],
                 command: vec!["gh".to_owned()],
             }),
         )

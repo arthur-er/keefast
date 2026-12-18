@@ -19,7 +19,7 @@ import { isTyping } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 import { disconnectConfirmation, dropboxVaults } from "./account";
-import { crumbs, isVaultFile, modifiedLabel, parentFolder, sizeLabel } from "./browse";
+import { canOpen, crumbs, isVaultFile, modifiedLabel, parentFolder, sizeLabel } from "./browse";
 import { DropboxMark } from "./DropboxMark";
 import "./dropbox.css";
 
@@ -161,7 +161,10 @@ export function DropboxDialog({ onPick, onClose }: { onPick: (location: Location
 
   const entries = listing.entries;
   const selectedEntry = entries.find((entry) => entry.path === selected) ?? null;
-  const pick = (entry: DropboxEntry) => (entry.isFolder ? void open(entry.path) : onPick(entry.location));
+  const pick = (entry: DropboxEntry) => {
+    if (entry.isFolder) void open(entry.path);
+    else if (isVaultFile(entry)) onPick(entry.location);
+  };
   const up = () => {
     const parent = parentFolder(listing.folder);
     if (parent !== null) void open(parent);
@@ -182,7 +185,6 @@ export function DropboxDialog({ onPick, onClose }: { onPick: (location: Location
       return;
     }
     if (phase.kind !== "connected" || event.ctrlKey || event.altKey || event.metaKey) return;
-    const index = entries.findIndex((entry) => entry.path === selected);
     switch (event.key) {
       case "Backspace":
         event.preventDefault();
@@ -191,9 +193,12 @@ export function DropboxDialog({ onPick, onClose }: { onPick: (location: Location
       case "ArrowDown":
       case "ArrowUp": {
         event.preventDefault();
-        if (!entries.length) return;
-        const next = event.key === "ArrowDown" ? Math.min(entries.length - 1, index + 1) : Math.max(0, index < 0 ? 0 : index - 1);
-        setSelected(entries[next]!.path);
+        // The arrows skip files that aren't Vault files.
+        const openable = entries.filter(canOpen);
+        if (!openable.length) return;
+        const at = openable.findIndex((entry) => entry.path === selected);
+        const next = event.key === "ArrowDown" ? Math.min(openable.length - 1, at + 1) : Math.max(0, at < 0 ? 0 : at - 1);
+        setSelected(openable[next]!.path);
         break;
       }
       case "Enter":
@@ -303,7 +308,7 @@ export function DropboxDialog({ onPick, onClose }: { onPick: (location: Location
                   <DialogPrimitive.Close className="btn ghost">Cancel</DialogPrimitive.Close>
                   <Button
                     variant="primary"
-                    disabled={!selectedEntry || selectedEntry.isFolder}
+                    disabled={!selectedEntry || !isVaultFile(selectedEntry)}
                     onClick={() => selectedEntry && pick(selectedEntry)}
                   >
                     Open <Kbd combo="Enter" />
@@ -551,8 +556,10 @@ function Files({
               data-row="1"
               data-path={entry.path}
               className={cn("dbx-row", selected === entry.path && "is-selected", !entry.isFolder && !vault && "other")}
-              onClick={() => (entry.isFolder ? onPick(entry) : onSelect(entry.path))}
-              onDoubleClick={() => !entry.isFolder && onPick(entry)}
+              aria-disabled={!canOpen(entry) || undefined}
+              title={canOpen(entry) ? undefined : "Not a Vault file: keefast opens .kdbx files"}
+              onClick={() => (entry.isFolder ? onPick(entry) : vault && onSelect(entry.path))}
+              onDoubleClick={() => vault && onPick(entry)}
             >
               <span className="n">
                 <span className={cn("ficon", vault && "vault")}>{entry.isFolder ? <Folder /> : vault ? <FileLock2 /> : <File />}</span>

@@ -85,7 +85,6 @@ fn listing() -> SecretListing {
             uuid: "00112233445566778899aabbccddeeff".to_owned(),
             path: "claude/GitHub".to_owned(),
         },
-        hint: None,
     }
 }
 

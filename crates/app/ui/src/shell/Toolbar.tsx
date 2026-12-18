@@ -1,22 +1,25 @@
-// The toolbar over the Entry list and detail: where the user is, the save status (a popover
-// with each open Vault), and the command palette's button. Under it, the last Merge notice.
+// The toolbar over the Entry list and detail: where the user is, the countdown to the clipboard
+// clearing, the save status (a popover with each open Vault, to save or lock it), and the command palette's button. Under it, the last Merge notice.
 
 import { Fragment, useEffect, useState } from "react";
-import { Command, GitMerge, Hash, LayoutGrid, RefreshCw, Save, TriangleAlert, X } from "lucide-react";
+import { Command, FileSearch, GitMerge, Hash, LayoutGrid, Lock, RefreshCw, Save, TriangleAlert, WandSparkles, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { Scope } from "@/bindings";
 import { useGroups, useWorkspace } from "@/api/queries";
-import { Button, colorVar, Popover, PopoverContent, PopoverTrigger, toast } from "@/kit";
+import { Button, colorVar, IconButton, Popover, PopoverContent, PopoverTrigger, toast } from "@/kit";
 import { cn } from "@/lib/utils";
+import { checkVaultFile, syncNow } from "@/screens/dropbox/sync";
 import { SyncDetail } from "@/screens/dropbox/SyncDetail";
 
+import { ClipboardIndicator } from "./ClipboardIndicator";
+import { useAppCommand } from "./commands";
 import { scopeVault } from "./hooks";
 import { COLOR_NAMES, dotClass, groupPath } from "./Sidebar";
 import { smartListName } from "./smartLists";
 import { useShell } from "./state";
-import { showView, useView } from "./view";
-import { toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
+import { showView, useShowScope, useView } from "./view";
+import { syncDetails, toolbarStatus, vaultIcon, vaultStatus } from "./vaultStatus";
 
 export function Toolbar() {
   const { actions } = useShell();
@@ -24,9 +27,13 @@ export function Toolbar() {
     <div className="toolbar">
       <Crumbs />
       <span className="spacer" />
+      <ClipboardIndicator />
       <StatusButton />
       <span className="vdivider mx-1 h-4 self-center" />
-      <Button variant="ghost" size="sm" onClick={actions.togglePalette} aria-label="Commands" shortcut="Ctrl K">
+      <Button variant="ghost" size="sm" onClick={() => actions.openOverlay({ kind: "generator" })} aria-label="Password Generator" title="Password Generator">
+        <WandSparkles />
+      </Button>
+      <Button variant="ghost" size="sm" onClick={actions.togglePalette} aria-label="Commands" shortcut="palette">
         <Command />
       </Button>
     </div>
@@ -35,6 +42,8 @@ export function Toolbar() {
 
 function Crumbs() {
   const view = useView();
+  const { actions } = useShell();
+  const showScope = useShowScope();
   const snapshot = useWorkspace().data;
   const scope = view?.scope;
   const vaultId = scope ? (scopeVault(scope) ?? undefined) : undefined;
@@ -71,22 +80,41 @@ function Crumbs() {
   const vault = snapshot?.vaults.find((v) => v.id === scope.vault);
   if (!vault) return null;
   const Icon = vaultIcon(vault);
-  const parts = [vault.name];
+  // Each crumb but the last goes there: the Vault's Entries, then each Group down the path.
+  const parts: { label: string; scope: Scope }[] = [{ label: vault.name, scope: { kind: "vault", vault: vault.id } }];
   if (scope.kind === "group" && groups) {
     const path = groupPath(groups, scope.group).slice(1);
-    parts.push(...path.map((group) => (group.isRecycleBin ? "Recycle Bin" : group.name)));
+    parts.push(
+      ...path.map((group) => ({
+        label: group.isRecycleBin ? "Recycle Bin" : group.name,
+        scope: { kind: "group", vault: vault.id, group: group.id } as Scope,
+      })),
+    );
   }
-  if (scope.kind === "smartList") parts.push(smartListName(scope.list));
+  if (scope.kind === "smartList") parts.push({ label: smartListName(scope.list), scope });
+  const go = (to: Scope) =>
+    actions.leave(() => {
+      actions.showBrowser();
+      showScope(to);
+    });
   return (
-    <div className="crumbs min-w-0">
+    <nav className="crumbs min-w-0" aria-label="Breadcrumbs">
       <Icon />
       {parts.map((part, index) => (
         <Fragment key={index}>
           {index > 0 && <span className="sep">/</span>}
-          {index === parts.length - 1 ? <b className="truncate">{part}</b> : <span className="truncate">{part}</span>}
+          {index === parts.length - 1 ? (
+            <b className="truncate" aria-current="location">
+              {part.label}
+            </b>
+          ) : (
+            <button type="button" className="crumb truncate" onClick={() => go(part.scope)}>
+              {part.label}
+            </button>
+          )}
         </Fragment>
       ))}
-    </div>
+    </nav>
   );
 }
 
@@ -100,6 +128,17 @@ function StatusButton() {
   const status = toolbarStatus(vaults, shown);
   const open = vaults.filter((vault) => vault.state !== "locked");
   const anyDropbox = open.some((vault) => vault.location.provider === "dropbox");
+  const synced = syncDetails(vaults, shown);
+  const syncing = open.some((vault) => vault.syncStatus === "syncing");
+  const checkable = shown?.state === "unlocked" ? shown : null;
+  useAppCommand({
+    id: "checkVaultFile",
+    title: "Check Vault file for changes",
+    section: "Vault",
+    icon: FileSearch,
+    enabled: checkable !== null,
+    run: () => checkable && void checkVaultFile(checkable.id, checkable.name),
+  });
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -113,7 +152,9 @@ function StatusButton() {
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="vb-status-pop">
-        {shown?.state === "unlocked" && shown.syncStatus && <SyncDetail vault={shown} />}
+        {synced.map((vault) => (
+          <SyncDetail key={vault.id} vault={vault} />
+        ))}
         {open.map((vault) => {
           const Icon = vaultIcon(vault);
           const own = vaultStatus(vault);
@@ -125,23 +166,46 @@ function StatusButton() {
               <div className="vstack min-w-0 flex-1 gap-0">
                 <span className="name truncate">{vault.name}</span>
                 <span className="file truncate">{vault.location.description}</span>
+                {/* A Dropbox Vault's says why in its Sync status. */}
+                {vault.trouble && !vault.syncStatus && <span className="why text-danger">{vault.trouble.reason}</span>}
+                {vault.unwatched && <span className="why">{vault.unwatched}</span>}
               </div>
+              {vault.state === "unlocked" && !vault.syncStatus && (
+                <IconButton size="sm" label={`Check ${vault.name}'s Vault file for changes`} onClick={() => void checkVaultFile(vault.id, vault.name)}>
+                  <FileSearch />
+                </IconButton>
+              )}
               <span className={cn("hstack gap-1.5 text-sm", own.tone === "failed" ? "text-danger" : "text-fg-1")}>
                 <span className={cn("status-dot", dotClass(own.tone))} />
                 {own.short}
               </span>
+              {vault.state === "unlocked" && (
+                <span className="hstack gap-0.5">
+                  <IconButton
+                    size="sm"
+                    label={`Save ${vault.name}`}
+                    disabled={!vault.unsavedChanges && !vault.saveFailed}
+                    onClick={() => void api.saveVault(vault.id).catch(showError)}
+                  >
+                    <Save />
+                  </IconButton>
+                  <IconButton size="sm" label={`Lock ${vault.name}`} onClick={() => void api.lockVault(vault.id).catch(showError)}>
+                    <Lock />
+                  </IconButton>
+                </span>
+              )}
             </div>
           );
         })}
         <div className="menu-sep" />
         <div className="hstack gap-1 p-1">
           {anyDropbox && (
-            <Button variant="ghost" size="sm" onClick={() => void api.syncNow().catch(showError)}>
-              <RefreshCw /> Sync now
+            <Button variant="ghost" size="sm" disabled={syncing} onClick={() => void syncNow()}>
+              <RefreshCw className={cn(syncing && "dbx-spin")} /> {syncing ? "Syncing…" : "Sync now"}
             </Button>
           )}
           <span className="spacer" />
-          <Button variant="secondary" size="sm" shortcut="Ctrl S" onClick={() => void api.saveAll().catch(showError)}>
+          <Button variant="secondary" size="sm" shortcut="save" onClick={() => void api.saveAll().catch(showError)}>
             <Save /> Save all
           </Button>
         </div>
@@ -178,10 +242,12 @@ export function MergeNotice() {
       <Button
         variant="ghost"
         size="sm"
-        onClick={() => {
-          actions.showBrowser();
-          showView({ scope: { kind: "vault", vault: merge.vault }, entry: null });
-        }}
+        onClick={() =>
+          actions.leave(() => {
+            actions.showBrowser();
+            showView({ scope: { kind: "vault", vault: merge.vault }, entry: null });
+          })
+        }
       >
         Show {merge.vaultName}
       </Button>

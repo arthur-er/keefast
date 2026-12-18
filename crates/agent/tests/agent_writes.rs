@@ -171,7 +171,7 @@ fn create_entry_makes_an_entry_in_the_pairings_own_subgroup_with_what_the_agent_
         )
         .unwrap();
 
-    assert_eq!(written.reference.path, "claude/Fly.io");
+    assert_eq!(written.reference.path, "Agents/claude/Fly.io");
     assert!(written.created);
     assert_eq!(fixture.entries_in(fixture.own_group()), ["Fly.io"]);
     let entry = fixture.entry(&written.reference.uuid);
@@ -221,6 +221,7 @@ fn a_passphrase_can_be_generated_too() {
                 password: Some(PasswordRecipe::Passphrase(PassphraseRecipe {
                     words: 5,
                     separator: ".".to_owned(),
+                    ..PassphraseRecipe::default()
                 })),
                 ..new_entry("Wi-Fi")
             },
@@ -262,7 +263,7 @@ fn a_pairing_without_the_create_right_creates_and_stores_nothing() {
         Err(AgentError::NoCreateRight)
     );
     assert_eq!(
-        fixture.store(&fixture.codex, "codex/token#password", "minted"),
+        fixture.store(&fixture.codex, "Agents/codex/token#password", "minted"),
         Err(AgentError::NoCreateRight)
     );
     let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
@@ -279,9 +280,36 @@ fn create_entry_wont_make_a_second_entry_with_the_same_path() {
 
     assert_eq!(
         again,
-        Err(AgentError::EntryExists("claude/token".to_owned()))
+        Err(AgentError::EntryExists("Agents/claude/token".to_owned()))
     );
     assert_eq!(fixture.entries_in(fixture.own_group()), ["token"]);
+}
+
+#[test]
+fn create_entry_once_the_own_subgroup_left_the_agent_group_is_refused_naming_its_path() {
+    let fixture = Fixture::new();
+    let own = fixture.own_group();
+    {
+        let mut workspace = fixture.workspace();
+        let root = workspace
+            .readable_vault(fixture.vault)
+            .unwrap()
+            .vault()
+            .root()
+            .id();
+        let archive = workspace
+            .create_group(fixture.vault, root, "Archive")
+            .unwrap();
+        workspace.move_group(fixture.vault, own, archive).unwrap();
+    }
+
+    let refused = fixture.create(&fixture.claude, new_entry("token"));
+
+    assert_eq!(
+        refused,
+        Err(AgentError::NotOwnEntry("Archive/claude/token".to_owned()))
+    );
+    assert!(fixture.entries_in(own).is_empty());
 }
 
 #[test]
@@ -303,11 +331,15 @@ fn store_creates_the_entry_its_reference_names_in_the_pairings_own_subgroup() {
     let fixture = Fixture::new();
 
     let written = fixture
-        .store(&fixture.claude, "claude/new#token", "minted-token-value")
+        .store(
+            &fixture.claude,
+            "Agents/claude/new#token",
+            "minted-token-value",
+        )
         .unwrap();
 
     assert!(written.created);
-    assert_eq!(written.reference.path, "claude/new");
+    assert_eq!(written.reference.path, "Agents/claude/new");
     let entry = fixture.entry(&written.reference.uuid);
     assert_eq!(entry.title(), "new");
     assert_eq!(
@@ -328,7 +360,11 @@ fn store_sets_a_standard_field_on_an_existing_entry_and_keeps_the_old_version_in
     let id = fixture.add(fixture.own_group(), "GitHub", "old-password");
 
     let written = fixture
-        .store(&fixture.claude, "claude/GitHub#password", "new-password")
+        .store(
+            &fixture.claude,
+            "Agents/claude/GitHub#password",
+            "new-password",
+        )
         .unwrap();
 
     assert!(!written.created);
@@ -347,7 +383,7 @@ fn store_sets_a_standard_field_on_an_existing_entry_and_keeps_the_old_version_in
 fn store_replaces_a_custom_field_by_name_and_by_uuid() {
     let fixture = Fixture::new();
     let written = fixture
-        .store(&fixture.claude, "claude/npm#token", "first")
+        .store(&fixture.claude, "Agents/claude/npm#token", "first")
         .unwrap();
 
     fixture
@@ -371,14 +407,14 @@ fn writing_an_entry_outside_the_pairings_own_subgroup_is_refused_even_one_it_rea
 
     let refused = fixture.store(
         &fixture.claude,
-        "shared/shared token#password",
+        "Agents/shared/shared token#password",
         "overwritten",
     );
 
     assert_eq!(
         refused,
         Err(AgentError::NotOwnEntry(
-            "shared/shared token#password".to_owned()
+            "Agents/shared/shared token#password".to_owned()
         ))
     );
     let entry = fixture.entry(&shared.to_hex());
@@ -417,11 +453,17 @@ fn store_by_path_wont_write_an_entry_in_a_read_subgroup_named_like_the_pairings_
     let sibling = fixture.read_a_sibling_named_like_its_own();
     let read_only = fixture.add(sibling, "token", "sibling-value");
 
-    let refused = fixture.store(&fixture.claude, "claude/token#password", "overwritten");
+    let refused = fixture.store(
+        &fixture.claude,
+        "Agents/claude/token#password",
+        "overwritten",
+    );
 
     assert_eq!(
         refused,
-        Err(AgentError::NotOwnEntry("claude/token#password".to_owned()))
+        Err(AgentError::NotOwnEntry(
+            "Agents/claude/token#password".to_owned()
+        ))
     );
     assert_untouched_and_denied(&fixture, read_only, "sibling-value");
 }
@@ -431,10 +473,10 @@ fn store_wont_create_an_entry_outside_the_pairings_own_subgroup() {
     let fixture = Fixture::new();
 
     for reference in [
-        "shared/new#token",
-        "codex/new#token",
+        "Agents/shared/new#token",
+        "Agents/codex/new#token",
         "new#token",
-        "claude/a/b#token",
+        "Agents/claude/a/b#token",
     ] {
         let refused = fixture.store(&fixture.claude, reference, "value");
         assert_eq!(
@@ -466,9 +508,9 @@ fn store_refuses_notes_the_title_a_missing_field_and_an_empty_value() {
     fixture.add(fixture.own_group(), "GitHub", "kept");
 
     for reference in [
-        "claude/GitHub#notes",
-        "claude/GitHub#title",
-        "claude/GitHub#Notes",
+        "Agents/claude/GitHub#notes",
+        "Agents/claude/GitHub#title",
+        "Agents/claude/GitHub#Notes",
     ] {
         let refused = fixture.store(&fixture.claude, reference, "value");
         assert!(
@@ -477,14 +519,14 @@ fn store_refuses_notes_the_title_a_missing_field_and_an_empty_value() {
         );
     }
     assert_eq!(
-        fixture.store(&fixture.claude, "claude/GitHub", "value"),
-        Err(AgentError::NoField("claude/GitHub".to_owned()))
+        fixture.store(&fixture.claude, "Agents/claude/GitHub", "value"),
+        Err(AgentError::NoField("Agents/claude/GitHub".to_owned()))
     );
-    let empty = fixture.store(&fixture.claude, "claude/GitHub#password", "");
+    let empty = fixture.store(&fixture.claude, "Agents/claude/GitHub#password", "");
     assert!(matches!(empty, Err(AgentError::BadEntry(_))), "{empty:?}");
     let entry = fixture.entry(
         &fixture
-            .store(&fixture.claude, "claude/GitHub#username", "octocat")
+            .store(&fixture.claude, "Agents/claude/GitHub#username", "octocat")
             .unwrap()
             .reference
             .uuid,
@@ -505,17 +547,21 @@ fn writes_are_audited_with_the_entry_and_field_but_never_the_value() {
         .create(&fixture.claude, new_entry("Fly.io"))
         .unwrap();
     fixture
-        .store(&fixture.claude, "claude/new#token", "minted-token-value")
+        .store(
+            &fixture.claude,
+            "Agents/claude/new#token",
+            "minted-token-value",
+        )
         .unwrap();
     fixture
         .store(
             &fixture.claude,
-            "shared/shared token#password",
+            "Agents/shared/shared token#password",
             "overwrite-value",
         )
         .unwrap_err();
     fixture
-        .store(&fixture.codex, "codex/x#token", "codex-value")
+        .store(&fixture.codex, "Agents/codex/x#token", "codex-value")
         .unwrap_err();
 
     let records = fixture.audit.records();
@@ -589,7 +635,7 @@ fn a_locked_vault_answers_locked_to_writes() {
         Err(AgentError::Locked)
     );
     assert_eq!(
-        fixture.store(&fixture.claude, "claude/token#password", "value"),
+        fixture.store(&fixture.claude, "Agents/claude/token#password", "value"),
         Err(AgentError::Locked)
     );
 }
@@ -618,7 +664,11 @@ fn an_agent_never_deletes_and_a_stored_entry_keeps_its_other_fields() {
         .unwrap();
 
     fixture
-        .store(&fixture.claude, "claude/Stripe#secret key", "sk_live_x")
+        .store(
+            &fixture.claude,
+            "Agents/claude/Stripe#secret key",
+            "sk_live_x",
+        )
         .unwrap();
 
     let entry = fixture.entry(&id.to_hex());
@@ -641,5 +691,7 @@ impl Clipboard for NoClipboard {
         None
     }
 
-    fn write_text(&mut self, _text: &str) {}
+    fn write_text(&mut self, _text: &str, _sensitive: bool) {}
+
+    fn clear(&mut self) {}
 }

@@ -1,4 +1,6 @@
-// What sits under the title in Entry editor A: the colour and expiry chips, and the tags.
+// What sits under the title in Entry editor A: the colour and expiry chips, and the tags, the
+// Vault's own offered as soon as the tag field has the focus. The Entry detail's `+` offers them
+// too (`TagSuggestions`).
 
 import { useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, Check, CircleDashed, ClockAlert, Plus, X } from "lucide-react";
@@ -11,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { COLOR_NAMES } from "@/shell/Sidebar";
 
-import { addTags, dateIn, ERROR_TEXT } from "./draft";
+import { addTags, dateIn, ERROR_TEXT, tagOptions } from "./draft";
 
 const COLORS: Color[] = ["red", "orange", "yellow", "green", "blue", "violet"];
 
@@ -142,14 +144,9 @@ export function TagInput({
 }) {
   const [text, setText] = useState("");
   const [active, setActive] = useState(0);
+  const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const query = text.trim().toLowerCase();
-  const offered = useMemo(() => {
-    if (!query) return [];
-    const matching = known.filter((tag) => !tags.includes(tag) && tag.toLowerCase().includes(query)).slice(0, 6);
-    const exact = known.some((tag) => tag.toLowerCase() === query) || tags.some((tag) => tag.toLowerCase() === query);
-    return [...matching.map((tag) => ({ tag, create: false })), ...(exact ? [] : [{ tag: text.trim(), create: true }])];
-  }, [query, known, tags, text]);
+  const offered = useMemo(() => (focused ? tagOptions(text, known, tags) : []), [focused, known, tags, text]);
   const add = (value: string) => {
     onChange(addTags(tags, value));
     setText("");
@@ -195,19 +192,54 @@ export function TagInput({
                 setText("");
               }
             }}
-            onBlur={() => text.trim() && add(text)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              setFocused(false);
+              if (text.trim()) add(text);
+            }}
           />
         </div>
       </PopoverAnchor>
-      <PopoverContent
-        className="menu w-[220px] p-1"
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
-        onInteractOutside={(event) => {
-          if (event.target instanceof Node && input.current?.closest(".ee-tok")?.contains(event.target)) event.preventDefault();
-        }}
-      >
-        {offered.map((option, index) => (
+      <TagSuggestions
+        offered={offered}
+        active={active}
+        colorOf={colorOf}
+        anchor={() => input.current?.closest(".ee-tok") ?? null}
+        onActive={setActive}
+        onPick={add}
+      />
+    </Popover>
+  );
+}
+
+/** The tags offered for a tag field, in a popover under it: picked with a click, or Enter on the
+ * one made `active` with the arrow keys. */
+export function TagSuggestions({
+  offered,
+  active,
+  colorOf,
+  anchor,
+  onActive,
+  onPick,
+}: {
+  offered: { tag: string; create: boolean }[];
+  active: number;
+  colorOf: (tag: string) => Color;
+  /** The field, which clicking in doesn't close the popover. */
+  anchor: () => Element | null;
+  onActive: (index: number) => void;
+  onPick: (tag: string) => void;
+}) {
+  return (
+    <PopoverContent
+      className="menu w-[220px] p-1"
+      onOpenAutoFocus={(event) => event.preventDefault()}
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      onInteractOutside={(event) => {
+        if (event.target instanceof Node && anchor()?.contains(event.target)) event.preventDefault();
+      }}
+    >
+      {offered.map((option, index) => (
           <div
             key={option.tag}
             role="option"
@@ -215,9 +247,9 @@ export function TagInput({
             className={cn("menu-item", index === active && "is-active")}
             onMouseDown={(event) => {
               event.preventDefault();
-              add(option.tag);
+              onPick(option.tag);
             }}
-            onMouseEnter={() => setActive(index)}
+            onMouseEnter={() => onActive(index)}
           >
             {option.create ? (
               <>
@@ -232,7 +264,6 @@ export function TagInput({
             )}
           </div>
         ))}
-      </PopoverContent>
-    </Popover>
+    </PopoverContent>
   );
 }

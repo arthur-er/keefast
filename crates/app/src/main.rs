@@ -9,17 +9,22 @@ mod autostart;
 mod background;
 mod browser;
 mod clipboard;
+mod clipboard_timer;
 mod commands;
 mod core;
+mod dropped;
+mod drops;
 mod dto;
 mod error;
 mod events;
 mod icon_protocol;
 mod in_app_agents;
 mod merge_notice;
+mod quitting;
 mod shortcuts;
 mod tray;
 mod updates;
+mod window_state;
 
 use keefast_workspace::{BrowserHosts, NativeMessagingHosts};
 

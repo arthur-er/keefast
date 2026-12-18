@@ -7,8 +7,12 @@
 //
 // Plugins' facets with an editor section (a Card) are edited in sections of their own: their
 // Owned fields are left out of `fields`, and saved after them as the custom fields they are.
+//
+// The Entry's other URLs are edited under its URL, as KeePassXC keeps them: custom fields named
+// `KP2A_URL`, `KP2A_URL_1`… (ADR 0002). They are left out of `fields`, keep their names when
+// saved, and new ones take the first name free.
 
-import type { Color, CustomFieldInput, EntryDetail, EntryInput, IconChoice } from "@/bindings";
+import type { Color, CustomFieldInput, CustomFieldView, EntryDetail, EntryInput, GroupId, IconChoice } from "@/bindings";
 import { type FacetDraft, facetDrafts, rowSaves } from "@/screens/plugins/editing";
 
 /** The standard fields every Entry has, which no custom field may be named. */
@@ -27,6 +31,20 @@ export interface FieldRow {
   savedValue: string | null;
 }
 
+/** One of the Entry's other URLs. */
+export interface UrlRow {
+  key: number;
+  value: string;
+  /** The field it is saved in, for one the Entry had; `null` for a new one. */
+  original: string | null;
+}
+
+/** Whether a custom field holds one of the Entry's other URLs, as KeePassXC names them. A
+ * protected one stays a custom field, masked as the user chose. */
+export function isUrlField(field: Pick<CustomFieldView, "name" | "protected">): boolean {
+  return /^KP2A_URL/.test(field.name) && !field.protected;
+}
+
 export interface Draft {
   title: string;
   username: string;
@@ -35,7 +53,11 @@ export interface Draft {
   /** The saved password, once revealed. */
   savedPassword: string | null;
   url: string;
+  /** The Entry's other URLs, after `url`. */
+  urls: UrlRow[];
   notes: string;
+  /** The Group the Entry is in, or goes into: moving it is part of saving. */
+  group: GroupId;
   fields: FieldRow[];
   /** Plugins' facets edited in sections of their own, such as a Card. */
   facets: FacetDraft[];
@@ -62,9 +84,13 @@ export function draftOf(entry: EntryDetail): Draft {
     password: entry.hasPassword ? null : "",
     savedPassword: entry.hasPassword ? null : "",
     url: entry.url,
+    urls: entry.customFields
+      .filter((field, index) => isUrlField(field) && !facets.owned.has(index))
+      .map((field) => ({ key: rowKey(), value: field.value ?? "", original: field.name })),
     notes: entry.notes,
+    group: entry.group,
     fields: entry.customFields
-      .filter((field, index) => !(hideTotp && field.totpStorage) && !facets.owned.has(index))
+      .filter((field, index) => !(hideTotp && field.totpStorage) && !facets.owned.has(index) && !isUrlField(field))
       .map((field) => ({
         key: rowKey(),
         name: field.name,
@@ -82,15 +108,18 @@ export function draftOf(entry: EntryDetail): Draft {
   };
 }
 
-/** A new Entry's draft. Made while a tag or a colour is shown, it has it, so it shows there. */
-export function newDraft(defaults: { tags?: string[]; color?: Color | null } = {}): Draft {
+/** A new Entry's draft, going into `group`. Made while a tag or a colour is shown, it has it,
+ * so it shows there. */
+export function newDraft(group: GroupId, defaults: { tags?: string[]; color?: Color | null } = {}): Draft {
   return {
     title: "",
     username: "",
     password: "",
     savedPassword: "",
     url: "",
+    urls: [],
     notes: "",
+    group,
     fields: [],
     facets: [],
     tags: defaults.tags ?? [],
@@ -137,6 +166,19 @@ export function addTags(tags: readonly string[], text: string): string[] {
   return next;
 }
 
+/** The tags to offer for what is typed in a tag field: the Vault's tags the Entry doesn't have
+ * that hold it, and creating it unless it exists already. With nothing typed, the Vault's tags
+ * the Entry doesn't have, to pick from. Only the last of several typed with commas counts. */
+export function tagOptions(text: string, known: readonly string[], tags: readonly string[]): { tag: string; create: boolean }[] {
+  const typed = text.split(/[,;]/).pop()!.trim();
+  const query = typed.toLowerCase();
+  const left = known.filter((tag) => !tags.includes(tag));
+  if (!query) return left.slice(0, 8).map((tag) => ({ tag, create: false }));
+  const matching = left.filter((tag) => tag.toLowerCase().includes(query)).slice(0, 6);
+  const exact = known.some((tag) => tag.toLowerCase() === query) || tags.some((tag) => tag.toLowerCase() === query);
+  return [...matching.map((tag) => ({ tag, create: false })), ...(exact ? [] : [{ tag: typed, create: true }])];
+}
+
 /** What the draft would change, comparable with `===` after `JSON.stringify`. */
 function comparable(draft: Draft) {
   return {
@@ -144,7 +186,9 @@ function comparable(draft: Draft) {
     username: draft.username,
     password: draft.password === null || draft.password === draft.savedPassword ? null : draft.password,
     url: draft.url,
+    urls: draft.urls.map((row) => ({ value: row.value, original: row.original })),
     notes: draft.notes,
+    group: draft.group,
     fields: draft.fields.map((row) => ({
       name: row.name,
       value: row.value === null || row.value === row.savedValue ? null : row.value,
@@ -193,7 +237,12 @@ export function problems(draft: Draft, hidden: readonly string[] = []): Problems
   const found: Problems = { errors: [], fields: new Set(), expiry: false };
   const add = (error: DraftError) => found.errors.includes(error) || found.errors.push(error);
   // Owned fields have their names whether they save or not.
-  const seen = new Set([...hidden, ...draft.facets.flatMap((facet) => facet.rows.map((row) => row.name))]);
+  const seen = new Set([
+    ...hidden,
+    ...draft.facets.flatMap((facet) => facet.rows.map((row) => row.name)),
+    // The other URLs keep their fields' names.
+    ...draft.urls.flatMap((row) => (row.original !== null && row.value.trim() ? [row.original] : [])),
+  ]);
   for (const row of draft.fields) {
     const name = row.name.trim();
     if (!name) {
@@ -241,6 +290,7 @@ export function toInput(draft: Draft, entry: EntryDetail | null): EntryInput {
     return { name: row.name.trim(), value: keep ? null : (row.value ?? ""), protected: row.protected, original: keep ? index : null };
   };
   const fields: CustomFieldInput[] = draft.fields.map(input);
+  fields.push(...urlFields(draft, entry));
   // A facet's Owned fields, after the others; a removed facet's are left out, so they go.
   for (const facet of draft.facets) {
     for (const row of facet.rows) if (rowSaves(facet, row)) fields.push(input(row));
@@ -260,4 +310,32 @@ export function toInput(draft: Draft, entry: EntryDetail | null): EntryInput {
     icon: draft.icon,
     expires: draft.expires ? draft.expiry : null,
   };
+}
+
+/** The custom fields the draft's other URLs save as: a URL the user didn't change keeps its field
+ * as it is, an edited one its name, and a new one the first `KP2A_URL…` name free. Blank ones
+ * are left out, so they go. */
+export function urlFields(draft: Draft, entry: EntryDetail | null): CustomFieldInput[] {
+  const rows = draft.urls.filter((row) => row.value.trim());
+  const taken = new Set([
+    ...rows.flatMap((row) => (row.original === null ? [] : [row.original])),
+    ...draft.fields.map((row) => row.name.trim()),
+    ...(entry?.customFields.filter((field) => !isUrlField(field)).map((field) => field.name) ?? []),
+  ]);
+  const freeName = () => {
+    if (!taken.has("KP2A_URL")) return "KP2A_URL";
+    let n = 1;
+    while (taken.has(`KP2A_URL_${n}`)) n++;
+    return `KP2A_URL_${n}`;
+  };
+  return rows.map((row) => {
+    const index = savedIndex(entry, row.original);
+    const saved = index === null ? null : entry!.customFields[index];
+    if (saved && saved.value === row.value) {
+      return { name: saved.name, value: null, protected: false, original: index };
+    }
+    const name = row.original ?? freeName();
+    taken.add(name);
+    return { name, value: row.value.trim(), protected: false, original: null };
+  });
 }

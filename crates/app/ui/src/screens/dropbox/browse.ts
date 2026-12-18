@@ -20,6 +20,12 @@ export function isVaultFile(entry: Pick<DropboxEntry, "name" | "isFolder">): boo
   return !entry.isFolder && /\.kdbx$/i.test(entry.name);
 }
 
+/** Whether the row can be opened: a folder, or a Vault file. Other files show, dimmed, but can't
+ * be picked: keefast would only fail to open them. */
+export function canOpen(entry: Pick<DropboxEntry, "name" | "isFolder">): boolean {
+  return entry.isFolder || isVaultFile(entry);
+}
+
 /** "Today, 09:12", "Yesterday, 21:40", else the date as the app writes dates. */
 export function modifiedLabel(seconds: number, now = Date.now() / 1000): string {
   const date = new Date(seconds * 1000);

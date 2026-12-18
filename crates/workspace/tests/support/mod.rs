@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keefast_workspace::{
     AppConfig, Browser, BrowserHosts, CachedFile, Clipboard, Clock, ConfigError, ConfigStore,
-    Revision, SecretStore, SecretStoreError, StorageError, StorageProvider, StoredFile, VaultCache,
-    VaultLocation, Watch,
+    DropboxError, Revision, SecretStore, SecretStoreError, StorageError, StorageProvider,
+    StoredFile, VaultCache, VaultLocation, Watch, WatchError,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -42,6 +42,10 @@ pub struct FakeStorage {
     offline: Mutex<bool>,
     reads: Mutex<usize>,
     conflicts: Mutex<usize>,
+    /// Whether Dropbox no longer lets keefast in.
+    revoked: Mutex<bool>,
+    /// Why Vault files can't be watched, when they can't.
+    refused_watches: Mutex<Option<WatchError>>,
 }
 
 impl FakeStorage {
@@ -121,6 +125,16 @@ impl FakeStorage {
     }
 
     /// Makes the provider unreachable, as without a network, until turned off again.
+    /// Makes watching Vault files fail with `error`, as on a network mount the OS can't watch.
+    pub fn refuse_watches(&self, error: WatchError) {
+        *self.refused_watches.lock().unwrap() = Some(error);
+    }
+
+    /// Makes every call fail as Dropbox does once it no longer lets keefast in.
+    pub fn revoke_access(&self, revoked: bool) {
+        *self.revoked.lock().unwrap() = revoked;
+    }
+
     pub fn go_offline(&self, offline: bool) {
         *self.offline.lock().unwrap() = offline;
     }
@@ -148,6 +162,9 @@ impl FakeStorage {
     }
 
     fn check_online(&self) -> Result<(), StorageError> {
+        if *self.revoked.lock().unwrap() {
+            return Err(StorageError::Dropbox(DropboxError::AccessRevoked));
+        }
         match *self.offline.lock().unwrap() {
             true => Err(StorageError::Offline("no network".into())),
             false => Ok(()),
@@ -226,16 +243,23 @@ impl StorageProvider for FakeStorage {
         Ok(Revision::new(revision.to_string()))
     }
 
-    fn watch(&self, location: &VaultLocation, on_change: OnChange) -> Option<Watch> {
+    fn watch(
+        &self,
+        location: &VaultLocation,
+        on_change: OnChange,
+    ) -> Result<Option<Watch>, WatchError> {
+        if let Some(error) = *self.refused_watches.lock().unwrap() {
+            return Err(error);
+        }
         let id = Arc::as_ptr(&on_change) as *const () as usize;
         self.watchers
             .lock()
             .unwrap()
             .push((location.clone(), on_change));
-        Some(Watch::new(Unwatch {
+        Ok(Some(Watch::new(Unwatch {
             watchers: Arc::clone(&self.watchers),
             id,
-        }))
+        })))
     }
 }
 
@@ -346,6 +370,11 @@ impl FakeClock {
     pub fn advance(&self, by: Duration) {
         *self.0.lock().unwrap() += by;
     }
+
+    /// Moves the clock back, as a machine's clock that ran ahead is when it is corrected.
+    pub fn set_back(&self, by: Duration) {
+        *self.0.lock().unwrap() -= by;
+    }
 }
 
 impl Clock for FakeClock {
@@ -354,28 +383,58 @@ impl Clock for FakeClock {
     }
 }
 
-/// A clipboard that holds text in memory, like the system clipboard would.
+/// A clipboard that holds text in memory, like the system clipboard would, recording whether
+/// each write was marked sensitive and how many times the clipboard was cleared.
 #[derive(Default)]
-pub struct FakeClipboard(Option<String>);
+pub struct FakeClipboard {
+    text: Option<String>,
+    sensitive: Option<bool>,
+    writes: Vec<bool>,
+    clears: usize,
+}
 
 impl FakeClipboard {
     pub fn text(&self) -> Option<&str> {
-        self.0.as_deref()
+        self.text.as_deref()
+    }
+
+    /// Whether the current contents were written as sensitive by keefast.
+    pub fn sensitive(&self) -> Option<bool> {
+        self.sensitive
+    }
+
+    /// The `sensitive` flag of every `write_text` call keefast made.
+    pub fn writes(&self) -> &[bool] {
+        &self.writes
+    }
+
+    /// How many times `clear()` was called on this clipboard.
+    pub fn clears(&self) -> usize {
+        self.clears
     }
 
     /// Something else puts `text` on the clipboard, as when the user copies elsewhere.
     pub fn copy_elsewhere(&mut self, text: &str) {
-        self.0 = Some(text.to_owned());
+        self.text = Some(text.to_owned());
+        self.sensitive = None;
     }
 }
 
 impl Clipboard for FakeClipboard {
     fn read_text(&self) -> Option<String> {
-        self.0.clone()
+        self.text.clone()
     }
 
-    fn write_text(&mut self, text: &str) {
-        self.0 = Some(text.to_owned());
+    fn write_text(&mut self, text: &str, sensitive: bool) {
+        self.text = Some(text.to_owned());
+        self.sensitive = Some(sensitive);
+        self.writes.push(sensitive);
+    }
+
+    fn clear(&mut self) {
+        self.text = None;
+        self.sensitive = None;
+        self.clears += 1;
     }
 }
 

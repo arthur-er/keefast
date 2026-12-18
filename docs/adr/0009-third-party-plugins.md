@@ -28,3 +28,7 @@ A Plugin is a signed package: a manifest (id, version, publisher key, API versio
 - **ADR 0004's threat model gains an attacker: a malicious Plugin the user installed.** Its ways out are limited to what the UI shows, what the host copies, and browser fill, which follows the same Access decisions and Default access policy as logins. Same-user malware stays out of scope; it could replace Plugin files anyway.
 - **ADR 0008's rule that secrets cross only when shown gets one exception, for derived labels.** A Plugin with the capability to read its protected Owned fields may have `derive` turn them into a short label the UI shows without a reveal. For example, the Card Plugin keeps `Card number` protected, like `CVV` and `PIN`, and still shows "Visa •••• 1111" in the list and detail. A label is text on screen, never the value itself. A Plugin that put the whole number in it would only show it, not leak it, since it has no network.
 - **The mock UI runs the same `.wasm` through `jco`**, so `pnpm dev:mock` shows Plugins without the Rust side.
+
+## Update 2026-12-16: Dropping a Plugin package
+
+A `.kfplugin` dropped on keefast's window goes through the same install confirmation as Install from a file: its publisher, signature and Plugin capabilities are shown, and nothing is installed until the user confirms. Dropping never installs. The command that reads a dropped package accepts only a `.kfplugin` path. With no Vault unlocked, keefast says to unlock one first, as installing from Settings needs.

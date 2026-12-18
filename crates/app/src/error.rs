@@ -7,6 +7,7 @@ use keefast_core::{
 use keefast_workspace::{
     ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError, EditVaultError,
     EntryEditError, ImportIconError, NewKeyError, OpenVaultError, SaveVaultError, StorageError,
+    TotpQrError,
 };
 use serde::Serialize;
 use specta::Type;
@@ -114,12 +115,18 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
+            AgentSettingsError::NotInPairingScope => Self::invalid(
+                "A Standing approval goes on a Group this Agent reaches: give it the Group first.",
+            ),
+            AgentSettingsError::EndOutOfRange => {
+                Self::invalid("Choose a last day between 1970 and 2106.")
+            }
             AgentSettingsError::NotAHost(host) => Self::invalid(format!(
                 "{host} isn't a host: write a host name such as api.github.com, *. and a domain \
                  for its subdomains, or an IP address, without a port."
             )),
             AgentSettingsError::NeverRemembered(program) => Self::invalid(format!(
-                "{program} is a shell or interpreter, which can run anything, so keefast asks \
+                "{program} can run any program, as a shell or interpreter does, so keefast asks \
                  every time it is used and never remembers an answer."
             )),
         }
@@ -169,6 +176,12 @@ impl From<EditVaultError> for ApiError {
             EditVaultError::NotPaired => "The browser is not paired with this Vault.",
             EditVaultError::Edit(EditError::InRecycleBin) => {
                 "Entries from the browser can't be saved in the Recycle Bin."
+            }
+            EditVaultError::Edit(EditError::EntryInRecycleBin) => {
+                "Restore the Entry from the Recycle Bin first."
+            }
+            EditVaultError::Edit(EditError::NotInRecycleBin) => {
+                "The Entry is no longer in the Recycle Bin."
             }
             EditVaultError::Edit(EditError::FieldNameEmpty) => "Give every custom field a name.",
             EditVaultError::Edit(EditError::FieldNameTaken) => {
@@ -462,6 +475,12 @@ pub fn describe_totp(error: TotpError) -> &'static str {
         TotpError::InvalidDigits => "A code has 1 to 10 digits.",
         TotpError::InvalidPeriod => "The period is 1 to 86400 seconds.",
         TotpError::NotTotp => "This isn't an otpauth://totp/ URI.",
+    }
+}
+
+impl From<TotpQrError> for ApiError {
+    fn from(error: TotpQrError) -> Self {
+        Self::invalid(error.to_string())
     }
 }
 

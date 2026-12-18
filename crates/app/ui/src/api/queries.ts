@@ -114,7 +114,7 @@ export function usePaletteSearch(search: string, names: string[]) {
     queryKey: keys.palette(search, names),
     queryFn: async () => {
       const found = await api.searchPalette(search, names);
-      return { names: new Map(names.map((name, index) => [name, found.names[index] ?? null])), entries: found.entries };
+      return { names: new Map(names.map((name, index) => [name, found.names[index] ?? null])), entries: found.entries, more: found.more };
     },
     enabled: search.trim() !== "",
     placeholderData: (previous) => previous,

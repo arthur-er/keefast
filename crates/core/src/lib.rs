@@ -16,6 +16,7 @@ mod kdbx;
 mod key;
 mod merge;
 mod open;
+mod recycle_bin;
 mod save;
 mod search;
 mod site;
@@ -42,8 +43,9 @@ pub use generator::{
 pub use key::{CompositeKey, KeyFileError, KeyParts, new_key_file};
 pub use merge::MergeSummary;
 pub use open::OpenError;
+pub use recycle_bin::EmptiedRecycleBin;
 pub use save::SaveError;
-pub use search::{EntrySearch, EntrySort, NameMatch};
+pub use search::{EntryOrder, EntrySearch, EntrySort, Hits, NameMatch, Searched, Source};
 pub use site::Site;
 pub use strength::{PasswordStrength, StrengthScore};
 pub use time::Timestamp;

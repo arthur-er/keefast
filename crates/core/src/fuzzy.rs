@@ -1,9 +1,10 @@
 //! Fuzzy matching, the one matcher both the Entry search and the command palette use: how a word
 //! the user typed matches a text — as typed, as the starts of the text's words ("cpass" for
 //! "Copy Password"), or with a small typo ("gihtub" for "GitHub") — and which of the text's
-//! characters it matched, to highlight them.
+//! characters it matched, to highlight them. Case and the accents of Latin letters are ignored:
+//! "creer" finds "Créer", and "Ålesund" finds "alesund".
 
-/// A word of a query, lowercased.
+/// A word of a query, lowercased and without accents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Word {
     chars: Vec<char>,
@@ -42,14 +43,18 @@ pub(crate) fn words(query: &str) -> Vec<Word> {
 }
 
 impl Word {
-    fn new(word: &str) -> Self {
-        let chars: Vec<char> = word.chars().map(lowercase).collect();
+    pub(crate) fn new(word: &str) -> Self {
+        let chars: Vec<char> = word.chars().map(fold).collect();
         let typos = match chars.len() {
             0..4 => 0,
             4..8 => 1,
             _ => 2,
         };
         Self { chars, typos }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.chars.is_empty()
     }
 
     /// How the word matches `text`, ignoring case, or `None` if it doesn't. A match as typed
@@ -62,6 +67,13 @@ impl Word {
         self.as_typed(&text)
             .or_else(|| self.at_word_starts(&text))
             .or_else(|| self.with_a_typo(&text))
+    }
+
+    /// Whether the word is in `text` as typed, ignoring case and accents: no word starts and no
+    /// typos. What leaving an Entry out by a word needs, where a guess would hide too much.
+    pub(crate) fn is_in(&self, text: &str) -> bool {
+        let text = Text::new(text);
+        !self.chars.is_empty() && self.as_typed(&text).is_some()
     }
 
     /// The best place the word is in the text as typed.
@@ -222,7 +234,7 @@ impl Text {
                 TextChar {
                     offset,
                     ch,
-                    lower: lowercase(ch),
+                    lower: fold(ch),
                     word_start,
                 }
             })
@@ -244,6 +256,38 @@ fn lowercase(ch: char) -> char {
         _ => ch,
     }
 }
+
+/// A character as matching compares it: lowercased, and a Latin letter with an accent, cedilla
+/// or stroke as its plain letter ("É" as "e", "ø" as "o"). One character stays one, so the
+/// positions of what matched are still the text's own.
+pub(crate) fn fold(ch: char) -> char {
+    let lower = lowercase(ch);
+    let plain = (lower as u32)
+        .checked_sub(FOLDED_FROM)
+        .and_then(|at| FOLDED.get(at as usize))
+        .copied()
+        .unwrap_or(b'-');
+    if plain == b'-' {
+        lower
+    } else {
+        char::from(plain)
+    }
+}
+
+/// The first character `FOLDED` has the plain letter of: À.
+const FOLDED_FROM: u32 = 0xC0;
+
+/// The plain lowercase letter of each character from U+00C0 to U+024F (Latin-1 Supplement and
+/// Latin Extended-A and -B), from Unicode's canonical decompositions and the letters with a
+/// stroke that have none (ø, ł, đ, ħ…); `-` where there isn't one (×, æ, ß, ĳ…).
+const FOLDED: &[u8] = b"\
+aaaaaa-ceeeeiiii-nooooo-ouuuuy--aaaaaa-ceeeeiiii-nooooo-ouuuuy-y\
+aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii--jjkk-llllll-\
+-llnnnnnn---oooooo--rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzz-\
+b-------------------------l-----oo-------------uu---------------\
+-------------aaiioouuuuuuuuuu-aaaa----ggkkoooo--j---gg--nnaa----\
+aaaaeeeeiiiioooorrrruuuusstt--hh------aaeeooooooooyy------------\
+----------------";
 
 /// The optimal string alignment distance: the Levenshtein distance, with swapping two adjacent
 /// characters counting as one edit.
@@ -370,6 +414,29 @@ mod tests {
     fn positions_are_byte_offsets() {
         assert_eq!(positions("er", "Créer un coffre"), [4, 5]);
         assert_eq!(positions("uc", "Créer un coffre"), [7, 10]);
+    }
+
+    #[test]
+    fn accents_are_ignored_both_ways() {
+        assert_eq!(found("creer", "Créer un coffre"), Some(Found::Start));
+        assert_eq!(found("CRÉER", "creer"), Some(Found::Whole));
+        assert_eq!(found("alesund", "Ålesund"), Some(Found::Whole));
+        assert_eq!(found("lodz", "Łódź"), Some(Found::Whole));
+        assert_eq!(found("sao", "São Paulo"), Some(Found::Start));
+        // Byte offsets are still the text's own, two bytes for "é".
+        assert_eq!(positions("cree", "Créer"), [0, 1, 2, 4]);
+        // Letters without a plain one stay as they are.
+        assert_eq!(fold('æ'), 'æ');
+        assert_eq!(fold('ß'), 'ß');
+        assert_eq!(FOLDED.len(), 0x250 - 0xC0);
+    }
+
+    #[test]
+    fn is_in_only_matches_as_typed() {
+        assert!(Word::new("hub").is_in("GitHub"));
+        assert!(Word::new("resume").is_in("Résumé"));
+        assert!(!Word::new("gh").is_in("GitHub"));
+        assert!(!Word::new("gihtub").is_in("GitHub"));
     }
 
     #[test]
