@@ -808,6 +808,12 @@ export type AgentDecisionView = {
 	/**  The program's executable name, such as `gh`, or the host, such as `api.github.com`. */
 	name: string,
 	allow: boolean,
+	/**
+	 *  Whether the program is a shell or interpreter, which keefast never remembers a decision
+	 *  for. Such a decision was remembered before keefast knew the program as one: an allow no
+	 *  longer applies, as every use asks, and a deny still holds.
+	 */
+	neverRemembered: boolean,
 };
 
 /**  How an Agent host's prompt stream stands. */

@@ -97,8 +97,8 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
 ```
 
 The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
-tags, field names and Secret references, and the last four characters of a long password. Never
-values, never notes, and nothing outside its scope.
+tags, field names and Secret references. Never values or any part of one, never notes, and
+nothing outside its scope.
 
 ### Pairing by OAuth
 
@@ -186,18 +186,29 @@ decides:
 3. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
    itself; set it in keefast on a desktop, under Vault settings → Agents.
 
-Shells and interpreters (`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can
-run anything, so no decision for them is ever remembered, and they ask unless a Standing approval
-with "also shells and interpreters" ticked covers them.
+Shells and interpreters can run anything, so no decision for them is ever remembered, and they ask
+unless a Standing approval with "also shells and interpreters" ticked covers them. That covers
+every program that allowing amounts to allowing any program, as part of its ordinary job: shells
+(`sh`, `bash`, `pwsh`, `cmd`, …), interpreters and their package runners (`python…`, `node`,
+`java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`,
+`nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners
+and build tools, which run what a project's files say (`make`, `npm`, `cargo`, `just`, `gradle`,
+…), and editors and terminal multiplexers (`vim`, `tmux`, …). A version of one, such as
+`ruby3.2` or `node-20`, is the same program. Programs with a narrow job that merely have an
+option to run another, such as `sed`, `rsync`, `curl`, `psql` or `openssl`, can be remembered;
+the prompt shows their whole command line. An allow remembered for a program before keefast
+knew it as one of these is ignored, and the use goes on to a Standing approval and the Default
+agent policy; a deny still denies.
 
 When nothing allows or denies the use, the host asks its **Approvers** (below). With none
 connected, the use is denied at once, and `run` says why: for a shell or an interpreter, that only
 a Standing approval with its shells box ticked lets it run unasked. When a use names Entries that
 are allowed without asking and one that is asked about, the others are decided again once the user
 answers, and nothing is handed out unless each is still allowed: an approval that ended, or was
-removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A program can also be allowed ahead of
-time in the desktop app: open the Entry, and under **Agents** add the program for the pairing.
-The decision is saved in the Vault, and the host picks it up when it Merges the Vault file.
+removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A
+program can also be allowed ahead of time in the desktop app: open the Entry, and under **Agents**
+add the program for the pairing. The decision is saved in the Vault, and the host picks it up
+when it Merges the Vault file.
 
 ## Working unattended
 
@@ -227,11 +238,11 @@ Only the nearest Group carrying a Standing approval for the pairing counts. An a
 Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
 An approval written by a later keefast that this one can't read in full allows nothing and,
 like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
-Removing an approval holds from the next request, once the host has Merged the Vault file, as
-long as the machines' clocks agree: a Merge keeps the newer change by each machine's clock, so a
-removal made on a machine whose clock is behind can lose to the older approval
-([#245](https://github.com/arthur-er/keefast/issues/245)). An end date is checked against each
-host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
+Removing an approval holds from the next request, once the host has Merged the Vault file. A
+removal is timed after the approval it removes, so it wins the Merge even when made on a machine
+whose clock is behind the one that gave the approval (ADR 0005, update 2026-12-17); only two
+changes made on copies that never saw each other's go by their clocks. An end date is checked
+against each host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
 until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
 so a Merge keeps those given on different desktops.
 

@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use crate::appearance::{STANDARD_ICON_COUNT, join_tags, parse_tags};
 use crate::attachment;
 use crate::kdbx::random;
+use crate::time::after;
 use crate::totp::{self, TOTP_FIELDS};
 use crate::vault::{decode_uuid, encode_uuid};
 use crate::xml::{Element, Node, Secret};
@@ -216,8 +217,10 @@ impl Vault {
         self.meta_text("DatabaseName").unwrap_or_default()
     }
 
-    /// Renames the Vault, with when, so a Merge keeps the newest name.
+    /// Renames the Vault, with when, so a Merge keeps the newest name. It is timed after the
+    /// name it replaces, as [`Self::set_vault_custom_data`] times an item.
     pub fn rename(&mut self, name: &str, now: Timestamp) {
+        let now = self.after_meta_time("DatabaseNameChanged", now);
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         set_value(
             child_or_insert(meta, "DatabaseName", &["Generator"]),
@@ -239,8 +242,10 @@ impl Vault {
     }
 
     /// Turns the Recycle Bin on or off, with when, so a Merge keeps the newest choice. Turning
-    /// it off keeps the Recycle Bin and what is in it.
+    /// it off keeps the Recycle Bin and what is in it. It is timed after the choice it
+    /// replaces, as [`Self::set_vault_custom_data`] times an item.
     pub fn set_recycle_bin_enabled(&mut self, enabled: bool, now: Timestamp) {
+        let now = self.after_meta_time("RecycleBinChanged", now);
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         set_value(
             child_or_insert(
@@ -752,6 +757,16 @@ impl Vault {
         Some(self.meta()?.child(name)?.text())
     }
 
+    /// When to time a change to the `Meta` setting whose time is kept in `name`: after the
+    /// change it replaces (see [`crate::time::after`]).
+    fn after_meta_time(&self, name: &str, now: Timestamp) -> Timestamp {
+        after(
+            now,
+            self.meta_text(name)
+                .and_then(|time| Timestamp::decode(&time)),
+        )
+    }
+
     fn protects(&self, setting: &str) -> bool {
         let protection = self
             .meta()
@@ -814,6 +829,7 @@ impl Vault {
             }
         }
         push(self.root_group_mut(), bin);
+        let changed = self.after_meta_time("RecycleBinChanged", now);
         let meta = child_or_insert(&mut self.file.document, "Meta", &[]);
         set_value(
             child_or_insert(meta, "RecycleBinUUID", &["RecycleBinEnabled"]),
@@ -822,7 +838,7 @@ impl Vault {
         );
         set_value(
             child_or_insert(meta, "RecycleBinChanged", &["RecycleBinUUID"]),
-            &now.encode(),
+            &changed.encode(),
             false,
         );
         self.refresh();

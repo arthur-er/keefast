@@ -54,11 +54,6 @@ use crate::{
     DefaultAgentPolicy, PairingKind,
 };
 
-/// A password at least this long gets a hint of its last four characters; a shorter one would
-/// give too much of itself away.
-const HINT_FROM_LENGTH: usize = 12;
-const HINT_LENGTH: usize = 4;
-
 /// What an Agent asks of keefast. It travels as JSON between `keefast-agent` and the desktop
 /// app (see [`crate::local`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,8 +303,8 @@ impl From<ReferenceError> for AgentError {
 }
 
 /// A secret as an Agent sees it in a list: what helps it pick the right one, and how to name
-/// it, but never a value and never the Entry's notes. All of it is text the Agent didn't
-/// write, which hosts mark as untrusted.
+/// it, but never a value or any part of one, and never the Entry's notes. All of it is text the
+/// Agent didn't write, which hosts mark as untrusted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretListing {
     pub title: String,
@@ -320,9 +315,6 @@ pub struct SecretListing {
     /// and `url` when they aren't empty, then its custom fields.
     pub fields: Vec<String>,
     pub reference: SecretReference,
-    /// The password's last four characters, when it is long enough that they give little away.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
 }
 
 /// The two ways an Agent can name an Entry in a Secret reference, before `#<field>`.
@@ -1390,7 +1382,6 @@ fn listing(entry: &Entry, path: &str) -> SecretListing {
     .map(|(name, _)| name.to_owned())
     .collect();
     fields.extend(entry.custom_fields().iter().map(|field| field.name.clone()));
-    let length = password.chars().count();
     SecretListing {
         title: entry.title().to_owned(),
         username: entry.username().to_owned(),
@@ -1401,7 +1392,5 @@ fn listing(entry: &Entry, path: &str) -> SecretListing {
             uuid: entry.id().to_hex(),
             path: path.to_owned(),
         },
-        hint: (length >= HINT_FROM_LENGTH)
-            .then(|| password.chars().skip(length - HINT_LENGTH).collect()),
     }
 }

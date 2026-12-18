@@ -162,7 +162,7 @@ pub enum AgentSettingsError {
     #[error("a Standing approval ends between 1970 and the end of 9999")]
     EndOutOfRange,
     #[error(
-        "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
+        "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
     )]
     NeverRemembered(String),
@@ -693,8 +693,9 @@ pub trait AgentSettingsExt {
 
     /// Turns a Default agent policy of always allow, as an older keefast stored it, into
     /// Standing approvals with no end date and the shells box unticked: one for each Agent
-    /// pairing on each Group it reaches, its own subgroup and the Groups of its Pairing scope,
-    /// where it has no item for that Group yet. The policy becomes ask. Run it whenever a Vault
+    /// pairing on each of the outermost Groups it reaches among its own subgroup and the Groups
+    /// of its Pairing scope, where it has no item for that Group yet, dated from when always
+    /// allow was stored. The policy becomes ask. Run it whenever a Vault
     /// becomes usable by Agents, on opening it and after each Merge. Whether it changed the
     /// Vault, which then has unsaved changes; once done, it changes nothing.
     fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError>;

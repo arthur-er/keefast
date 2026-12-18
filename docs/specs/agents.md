@@ -73,7 +73,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
 ### Seeing secrets
 
-33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags, field names and a hint, so that I can pick the right one.
+33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags and field names, so that I can pick the right one.
 34. As an Agent, I want each secret listed with a Secret reference by UUID and by path, so that I can name it reliably and readably.
 35. As a user, I want Agents never to see an Entry's notes, so that text planted in notes can't steer them and secrets kept in notes stay put.
 36. As a user, I want text from Entries marked as untrusted when an Agent sees it, so that a malicious title is less likely to be taken as an instruction.
@@ -163,7 +163,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
   Items are timed so Merge keeps the newest, following the tag-colour precedent. Unknown keys survive other KeePass clients (ADR 0002).
 - **Secret reference format**: an Entry UUID or a path from the Vault's root Group (relative to the Agent group before ADR 0016), followed by `#<field>` (`password`, `username`, `url`, or a custom field name). A path matching two Entries in the pairing's scope is an error.
-- **Shell and interpreter list**: a fixed list (`sh`, `bash`, `zsh`, `fish`, `dash`, `pwsh`, `powershell`, `cmd`, `python*`, `node`, `deno`, `bun`, `ruby`, `perl`, `php`, `env`, `xargs`, …), matched on the executable's basename. Decisions for these are never remembered.
+- **Shell and interpreter list**: a fixed list of programs that allowing amounts to allowing any program, as part of their ordinary job: shells (`sh`, `bash`, `zsh`, `pwsh`, `cmd`, …), interpreters and their package runners (`python*`, `node`, `ruby`, `java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`, `nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners and build tools (`make`, `npm`, `cargo`, `just`, `gradle`, …), and editors and terminal multiplexers (`vim`, `emacs`, `tmux`, …). It is matched on the executable's basename, case-insensitive, and a listed name followed by a version (`ruby3.2`, `node-20`) is the same program. Decisions for these are never remembered. Programs with a narrow job and only an option to run another (`sed`, `rsync`, `curl`, `psql`, …) are not on it (ADR 0012, update 2026-12-17).
 - **`keefast-agent` binary** with subcommands `mcp`, `run`, `store`, `serve`, `unlock`, `lock`, `status`, `pairing`, `log`. It is built on `rmcp` and never links Tauri or WebKit.
 - **`serve`**:
   - **Transport:** Streamable-HTTP MCP, with rustls TLS required for any non-loopback address. It also serves the endpoints `run` and `store` use, and an SSE stream for Approvers.

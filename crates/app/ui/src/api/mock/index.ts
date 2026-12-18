@@ -83,6 +83,7 @@ import { createMockPluginStore, PLUGIN_SCENES, PluginRefusal, type PluginScene }
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, holderOf, SHORTCUTS, type ShortcutName } from "@/lib/shortcuts";
 
 import { parseQuery, type Searchable, searchEntry } from "./search";
+import { isShellOrInterpreter, programName } from "./programs";
 import { facetsOf, facetTemplates, formatOwned, listLabel, shortcutsOf, validateOwned } from "./plugins";
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: ApiError };
@@ -433,6 +434,7 @@ export type MockScene =
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
+  | "agentDecisions-old"
   | "updates-asked"
   | "update-available"
   | "update-manual"
@@ -2139,7 +2141,9 @@ export function createMockBackend(): Backend & {
         .filter((d) => d.entry === e.id)
         .flatMap((d) => {
           const pairing = v.agentPairings?.find((p) => p.id === d.pairing);
-          return pairing ? [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow }] : [];
+          if (!pairing) return [];
+          const neverRemembered = d.kind === "program" && isShellOrInterpreter(d.name);
+          return [{ pairing: pairing.id, pairingName: pairing.name, kind: d.kind, name: d.name, allow: d.allow, neverRemembered }];
         })
         .sort(
           (a, b) =>
@@ -2156,10 +2160,10 @@ export function createMockBackend(): Backend & {
       if (!v.agentPairings?.some((p) => p.id === pairingId)) throw new MockError("invalid", "This Agent pairing was revoked.");
       let name: string;
       if (kind === "program") {
-        name = given.trim().split(/[\\/]/).pop()!.replace(/\.exe$/i, "");
+        name = programName(given.trim());
         if (!name) throw new MockError("invalid", "Name the program, such as gh.");
-        if (/^(sh|bash|zsh|fish|dash|pwsh|powershell|cmd|node|deno|bun|ruby|perl|php|env|xargs|python.*)$/i.test(name)) {
-          throw new MockError("invalid", `${name} is a shell or interpreter, which can run anything, so keefast asks every time it is used and never remembers an answer.`);
+        if (isShellOrInterpreter(name)) {
+          throw new MockError("invalid", `${name} can run any program, as a shell or interpreter does, so keefast asks every time it is used and never remembers an answer.`);
         }
       } else {
         const host = mockHost(given);
@@ -2551,7 +2555,7 @@ export function createMockBackend(): Backend & {
       reference,
       program,
       command,
-      canRemember: !["bash", "sh", "zsh", "python3", "node", "reveal_secret"].includes(program),
+      canRemember: !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
       expires: Date.now() / 1000 + 60,
@@ -2612,6 +2616,19 @@ export function createMockBackend(): Backend & {
       case "agentConsent-again":
         agentConsent("executor");
         break;
+      case "agentDecisions-old": {
+        // Decisions remembered for Cloudflare by a keefast that didn't yet know `cargo` and `just`
+        // as programs that run any program: the allow no longer applies, the deny still holds.
+        const work = vault(1);
+        work.agentPairings?.find((p) => p.id === "ap-claude")?.scope.push("infra");
+        work.agentDecisions = [
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "cargo", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "just", allow: false },
+          { entry: "w2", pairing: "ap-claude", kind: "program", name: "wrangler", allow: true },
+          { entry: "w2", pairing: "ap-claude", kind: "host", name: "api.cloudflare.com", allow: true },
+        ];
+        break;
+      }
       case "agentPrompt-http":
         agentPrompt(
           ["POST", "https://api.github.com/repos/acme/web/issues/212/comments"],
