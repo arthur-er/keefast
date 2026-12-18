@@ -171,6 +171,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::agents::create_agent_pairing,
             commands::agents::create_gateway_pairing,
             commands::agents::set_agent_pairing_access,
+            commands::agents::set_pairing_writes_in_scope,
             commands::agents::revoke_agent_pairing,
             commands::agents::get_entry_agent_access,
             commands::agents::remember_agent_decision,
