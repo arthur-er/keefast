@@ -35,7 +35,7 @@ pub use browser::{
     AccessDecision, BrowserEntry, CapturedLogin, DEFAULT_BROWSER_GROUP, DefaultAccessPolicy,
     Pairing, RememberedAccess, SiteEntry,
 };
-pub use edit::{EditError, EntryFields};
+pub use edit::{EditError, EntryFields, HistoryLoss};
 pub use encryption::{Argon2, Cipher, Encryption, EncryptionError, Kdf};
 pub use generator::{
     CharacterRecipe, GeneratorError, LOOKALIKES, PassphraseRecipe, PasswordRecipe, SYMBOLS,

@@ -321,19 +321,20 @@ impl Vault {
         Ok(EntryId(id))
     }
 
-    /// Whether setting `entry`'s fields to `fields` would push an earlier version out of its
-    /// history: whether keeping the version it replaces, as [`Self::update_entry`] does, would
-    /// take the history past the Vault's `HistoryMaxItems` or `HistoryMaxSize`, so the trim drops
-    /// the oldest. Setting the fields it already has keeps nothing, and drops nothing.
-    pub fn update_drops_history(
+    /// What setting `entry`'s fields to `fields` would cost its history: keeping the version it
+    /// replaces, as [`Self::update_entry`] does, then trimming the history to the Vault's
+    /// `HistoryMaxItems` and `HistoryMaxSize`, may drop earlier versions, oldest first, and even
+    /// the version just kept, when that alone is past the limits. Setting the fields it already
+    /// has keeps nothing, and drops nothing.
+    pub fn update_history_loss(
         &self,
         entry: EntryId,
         fields: &EntryFields,
-    ) -> Result<bool, EditError> {
+    ) -> Result<HistoryLoss, EditError> {
         let path = self.path_to(Kind::Entry, entry.0)?;
         let current = self.entry(entry).expect("the path leads to it");
         if fields.match_entry(current) && current.attachments() == fields.attachments.as_slice() {
-            return Ok(false);
+            return Ok(HistoryLoss::default());
         }
         let limits = self.history_limits();
         let element = self.at(&path);
@@ -348,8 +349,13 @@ impl Vault {
                     .collect()
             })
             .unwrap_or_default();
+        let earlier = sizes.len();
         sizes.push(limits.size(&previous));
-        Ok(limits.excess(&sizes) > 0)
+        let excess = limits.excess(&sizes);
+        Ok(HistoryLoss {
+            dropped: excess.min(earlier),
+            replaced_lost: excess > earlier,
+        })
     }
 
     /// Sets an Entry's fields. The version it replaces goes to the Entry's history, which is
@@ -889,6 +895,30 @@ impl Vault {
             push(&mut object, text_element("DeletionTime", now.encode()));
             push(objects, object);
         }
+    }
+}
+
+/// What a change to an Entry would cost its history, as [`Vault::update_history_loss`] says:
+/// nothing, by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HistoryLoss {
+    /// How many of the versions already in its history, oldest first, would be dropped.
+    pub dropped: usize,
+    /// Whether the version the change replaces would be dropped too, the moment it is kept:
+    /// then nothing in the history undoes the change.
+    pub replaced_lost: bool,
+}
+
+impl HistoryLoss {
+    /// Whether the change drops any version at all.
+    pub fn drops(&self) -> bool {
+        self.dropped > 0 || self.replaced_lost
+    }
+
+    /// Whether this drops more than `shown` said: more earlier versions, or the replaced one
+    /// where `shown` kept it.
+    pub fn exceeds(&self, shown: &Self) -> bool {
+        self.dropped > shown.dropped || (self.replaced_lost && !shown.replaced_lost)
     }
 }
 

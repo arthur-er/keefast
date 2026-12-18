@@ -91,6 +91,9 @@ pub struct PassphraseRecipe {
 
 impl PassphraseRecipe {
     pub const MAX_WORDS: u32 = 40;
+    /// The longest separator, in characters, so that no passphrase is longer than a few
+    /// kilobytes whatever separator it is asked for.
+    pub const MAX_SEPARATOR: usize = 16;
 }
 
 impl Default for PassphraseRecipe {
@@ -113,6 +116,8 @@ pub enum GeneratorError {
     LengthOutOfRange { min: u32, max: u32 },
     #[error("the number of words must be between {min} and {max}")]
     WordCountOutOfRange { min: u32, max: u32 },
+    #[error("the separator must be at most {max} characters")]
+    SeparatorTooLong { max: usize },
 }
 
 impl PasswordRecipe {
@@ -138,8 +143,8 @@ impl PasswordRecipe {
             }
             // A digit adds which digit and which word it follows; capitals add nothing, as every
             // word has one.
-            Self::Passphrase(recipe) => (1..=PassphraseRecipe::MAX_WORDS)
-                .contains(&recipe.words)
+            Self::Passphrase(recipe) => ((1..=PassphraseRecipe::MAX_WORDS).contains(&recipe.words)
+                && recipe.separator.chars().count() <= PassphraseRecipe::MAX_SEPARATOR)
                 .then(|| {
                     let digit = match recipe.digit {
                         true => 10f64.log2() + f64::from(recipe.words).log2(),
@@ -207,6 +212,11 @@ impl PassphraseRecipe {
             return Err(GeneratorError::WordCountOutOfRange {
                 min: 1,
                 max: Self::MAX_WORDS,
+            });
+        }
+        if self.separator.chars().count() > Self::MAX_SEPARATOR {
+            return Err(GeneratorError::SeparatorTooLong {
+                max: Self::MAX_SEPARATOR,
             });
         }
         let words: Vec<&str> = WORD_LIST.lines().collect();

@@ -3,8 +3,10 @@
 
 use keefast_core::{
     CompositeKey, CustomField, EditError, EntryColor, EntryFields, EntryIcon, EntryId, Group,
-    GroupId, Timestamp, Totp, Vault,
+    GroupId, HistoryLoss, Timestamp, Totp, Vault,
 };
+use keepass::config::DatabaseVersion;
+use keepass::{Database, DatabaseKey};
 use secrecy::{ExposeSecret, SecretString};
 
 const KEEPASSXC_KDBX4: &[u8] = include_bytes!("../../../fixtures/keepassxc-kdbx4.kdbx");
@@ -283,25 +285,61 @@ fn deleting_a_version_the_history_doesnt_have_deletes_nothing() {
     assert_eq!(passwords(&vault, entry), ["one"]);
 }
 
+/// What a change costs the history: `dropped` earlier versions, and the replaced one too if
+/// `replaced_lost`.
+fn loss(dropped: usize, replaced_lost: bool) -> HistoryLoss {
+    HistoryLoss {
+        dropped,
+        replaced_lost,
+    }
+}
+
+/// `vault` as another client saves it with `HistoryMaxItems` set to `max`.
+fn with_history_max_items(vault: &Vault, max: isize) -> Vault {
+    let mut database = Database::parse(
+        &vault.save().unwrap(),
+        DatabaseKey::new().with_password(PASSWORD),
+    )
+    .unwrap();
+    database.meta.history_max_items = Some(max);
+    // The `keepass` crate writes KDBX 4.1 only.
+    database.config.version = DatabaseVersion::KDB4(1);
+    let mut bytes = Vec::new();
+    database
+        .save(&mut bytes, DatabaseKey::new().with_password(PASSWORD))
+        .unwrap();
+    open(&bytes)
+}
+
 #[test]
-fn a_change_says_whether_it_would_push_a_version_out_of_the_history_by_count() {
+fn a_change_says_how_many_versions_it_would_push_out_of_the_history_by_count() {
     let mut vault = open(KEEPASSXC_KDBX4);
     // Nine versions in history: one more fits, as the Vault keeps ten.
     let id = edited_entry(&mut vault, 9);
 
-    assert!(!vault.update_drops_history(id, &fields("pw-10")).unwrap());
+    assert_eq!(
+        vault.update_history_loss(id, &fields("pw-10")),
+        Ok(loss(0, false))
+    );
     vault.update_entry(id, &fields("pw-10"), at(10)).unwrap();
     assert_eq!(passwords(&vault, id).len(), 10);
-    assert!(vault.update_drops_history(id, &fields("pw-11")).unwrap());
+    assert_eq!(
+        vault.update_history_loss(id, &fields("pw-11")),
+        Ok(loss(1, false))
+    );
     // Setting what it has already keeps no version, so drops none.
-    assert!(!vault.update_drops_history(id, &fields("pw-10")).unwrap());
+    assert_eq!(
+        vault.update_history_loss(id, &fields("pw-10")),
+        Ok(loss(0, false))
+    );
     // What it says is what the trim does.
     vault.update_entry(id, &fields("pw-11"), at(11)).unwrap();
     assert!(!passwords(&vault, id).contains(&"pw-0".to_owned()));
+    assert!(passwords(&vault, id).contains(&"pw-10".to_owned()));
 }
 
 #[test]
-fn a_change_says_whether_it_would_push_a_version_out_of_the_history_by_size() {
+fn a_change_says_how_many_versions_it_would_push_out_of_the_history_by_size() {
     let mut vault = open(KEEPASSXC_KDBX4);
     // About 1 MB a version: KeePass's default HistoryMaxSize of 6 MiB holds six of them.
     let notes = "n".repeat(1_000_000);
@@ -319,11 +357,76 @@ fn a_change_says_whether_it_would_push_a_version_out_of_the_history_by_size() {
     }
     assert_eq!(passwords(&vault, id).len(), 5);
 
-    assert!(!vault.update_drops_history(id, &large("pw-6")).unwrap());
+    assert_eq!(
+        vault.update_history_loss(id, &large("pw-6")),
+        Ok(loss(0, false))
+    );
     vault.update_entry(id, &large("pw-6"), at(6)).unwrap();
-    assert!(vault.update_drops_history(id, &large("pw-7")).unwrap());
+    assert_eq!(
+        vault.update_history_loss(id, &large("pw-7")),
+        Ok(loss(1, false))
+    );
     vault.update_entry(id, &large("pw-7"), at(7)).unwrap();
     assert!(!passwords(&vault, id).contains(&"pw-0".to_owned()));
+}
+
+#[test]
+fn a_change_to_an_entry_bigger_than_the_history_holds_says_the_version_it_replaces_is_lost() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let id = edited_entry(&mut vault, 3);
+    // The user's notes grow past KeePass's default HistoryMaxSize of 6 MiB: nothing that big
+    // stays in the history, so the three small versions go with the one it replaces.
+    let huge = |password: &str| EntryFields {
+        notes: "n".repeat(7 * 1024 * 1024),
+        ..fields(password)
+    };
+    vault.update_entry(id, &huge("pw-4"), at(4)).unwrap();
+    assert_eq!(passwords(&vault, id).len(), 4);
+
+    assert_eq!(
+        vault.update_history_loss(id, &huge("pw-5")),
+        Ok(loss(4, true))
+    );
+    vault.update_entry(id, &huge("pw-5"), at(5)).unwrap();
+    assert!(passwords(&vault, id).is_empty());
+    assert_eq!(password(&vault, id), "pw-5");
+    // From then on each change loses the version it replaces, and nothing else.
+    assert_eq!(
+        vault.update_history_loss(id, &huge("pw-6")),
+        Ok(loss(0, true))
+    );
+}
+
+#[test]
+fn with_no_history_kept_a_change_says_the_version_it_replaces_is_lost() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let id = edited_entry(&mut vault, 0);
+    let mut vault = with_history_max_items(&vault, 0);
+
+    assert_eq!(
+        vault.update_history_loss(id, &fields("pw-1")),
+        Ok(loss(0, true))
+    );
+    vault.update_entry(id, &fields("pw-1"), at(1)).unwrap();
+    assert!(passwords(&vault, id).is_empty());
+}
+
+#[test]
+fn a_change_to_an_entry_already_over_the_count_says_every_version_it_drops() {
+    let mut vault = with_history_max_items(&open(KEEPASSXC_KDBX4), 20);
+    let id = edited_entry(&mut vault, 15);
+    assert_eq!(passwords(&vault, id).len(), 15);
+    // Another client lowers the limit to ten: the history is trimmed only at the next change,
+    // which then drops six versions, not one.
+    let mut vault = with_history_max_items(&vault, 10);
+
+    assert_eq!(
+        vault.update_history_loss(id, &fields("pw-16")),
+        Ok(loss(6, false))
+    );
+    vault.update_entry(id, &fields("pw-16"), at(16)).unwrap();
+    let expected: Vec<String> = (6..=15).map(|version| format!("pw-{version}")).collect();
+    assert_eq!(passwords(&vault, id), expected);
 }
 
 #[test]
@@ -331,7 +434,7 @@ fn an_unknown_entry_has_no_history_to_drop() {
     let vault = open(KEEPASSXC_KDBX4);
 
     assert_eq!(
-        vault.update_drops_history(EntryId::from_hex(&"0".repeat(32)).unwrap(), &fields("x")),
+        vault.update_history_loss(EntryId::from_hex(&"0".repeat(32)).unwrap(), &fields("x")),
         Err(EditError::EntryNotFound)
     );
 }

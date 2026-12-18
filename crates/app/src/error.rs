@@ -467,6 +467,9 @@ impl From<GeneratorError> for ApiError {
             GeneratorError::WordCountOutOfRange { min, max } => {
                 format!("The number of words must be between {min} and {max}.")
             }
+            GeneratorError::SeparatorTooLong { max } => {
+                format!("The separator must be at most {max} characters.")
+            }
         })
     }
 }
