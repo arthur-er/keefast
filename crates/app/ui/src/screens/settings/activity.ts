@@ -62,6 +62,8 @@ export function describeActivity(record: AgentActivityRecord): string {
  * record's reason says: null for those, and for what no rule decides, such as a list. */
 export function ruleText(record: AgentActivityRecord): string | null {
   switch (record.decidedBy) {
+    case "alwaysAsk":
+      return "by Always ask";
     case "standingApproval":
       return "by Standing approval";
     case "agentAccessDecision":

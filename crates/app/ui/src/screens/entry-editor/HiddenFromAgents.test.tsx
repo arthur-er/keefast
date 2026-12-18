@@ -9,6 +9,7 @@ const vault = vi.hoisted(() => ({
   pairings: [] as { id: string; name: string; group: string; scope: string[]; canCreate: boolean }[],
   marked: false,
   byGroup: false,
+  alwaysAsk: false,
   // The Vault's Agent settings: whether Agents are in use in it at all.
   agentGroup: null as string | null,
   agentPairings: [] as { id: string; name: string; group: string; scope: string[]; canCreate: boolean }[],
@@ -24,6 +25,7 @@ vi.mock("@/api", () => ({
       decisions: [],
       allowedHosts: [],
       agentsMayReveal: false,
+      alwaysAsk: vault.alwaysAsk,
     })),
     getAgentSettings: vi.fn(async () => ({
       agentGroup: vault.agentGroup,
@@ -36,6 +38,10 @@ vi.mock("@/api", () => ({
     getEntryHiddenFromAgents: vi.fn(async () => ({ marked: vault.marked, byGroup: vault.byGroup })),
     setEntryHiddenFromAgents: vi.fn(async (_vault: number, _entry: string, hidden: boolean) => {
       vault.marked = hidden;
+      return null;
+    }),
+    setEntryAlwaysAsk: vi.fn(async (_vault: number, _entry: string, alwaysAsk: boolean) => {
+      vault.alwaysAsk = alwaysAsk;
       return null;
     }),
   },
@@ -60,6 +66,7 @@ beforeEach(() => {
   vault.pairings = [{ id: "p1", name: "claude", group: "claude", scope: ["root"], canCreate: false }];
   vault.marked = false;
   vault.byGroup = false;
+  vault.alwaysAsk = false;
   vault.agentGroup = "agents";
   vault.agentPairings = vault.pairings;
   vault.gateways = [];
@@ -68,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.mocked(api.setEntryHiddenFromAgents).mockClear();
+  vi.mocked(api.setEntryAlwaysAsk).mockClear();
 });
 
 describe("Hidden from Agents in the Entry editor's Agents section", () => {
@@ -136,5 +144,51 @@ describe("Hidden from Agents in the Entry editor's Agents section", () => {
     expect(client.getQueryData(["agentSettings", 1])).toBeDefined();
     expect(screen.queryByText("Agents")).toBeNull();
     expect(screen.queryByRole("switch", { name: "Hidden from Agents" })).toBeNull();
+  });
+
+  it("keeps an Always ask mark on a hidden Entry, says it asks nothing while hidden, and clears it", async () => {
+    vault.marked = true;
+    vault.alwaysAsk = true;
+    show();
+
+    const mark = await screen.findByRole("switch", { name: "Always ask" });
+    expect(mark.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Asks nothing while Hidden from Agents")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Hidden from Agents" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(mark);
+
+    await waitFor(() => expect(api.setEntryAlwaysAsk).toHaveBeenCalledWith(1, "e1", false));
+    await waitFor(() => expect(screen.queryByRole("switch", { name: "Always ask" })).toBeNull());
+  });
+
+  it("doesn't offer Always ask on a hidden Entry that isn't marked so", async () => {
+    vault.marked = true;
+    show();
+
+    await screen.findByRole("switch", { name: "Hidden from Agents" });
+
+    expect(screen.queryByRole("switch", { name: "Always ask" })).toBeNull();
+  });
+
+  it("offers Always ask wherever it offers Hidden from Agents on an Entry no pairing reaches", async () => {
+    vault.pairings = [];
+    show();
+
+    const mark = await screen.findByRole("switch", { name: "Always ask" });
+    expect(mark.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("switch", { name: "Hidden from Agents" })).toBeTruthy();
+    fireEvent.click(mark);
+
+    await waitFor(() => expect(api.setEntryAlwaysAsk).toHaveBeenCalledWith(1, "e1", true));
+  });
+
+  it("offers neither in a Vault where Agents aren't in use", async () => {
+    vault.pairings = [];
+    vault.agentGroup = null;
+    vault.agentPairings = [];
+    const client = show();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+
+    expect(screen.queryByRole("switch", { name: "Always ask" })).toBeNull();
   });
 });

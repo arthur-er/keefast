@@ -83,6 +83,7 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       canRemember: true,
       httpHost: null,
       reveal: false,
+      alwaysAsk: false,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -341,6 +342,19 @@ describe("an Agent host's prompt", () => {
 
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText(/can run anything, so keefast asks every time/)).toBeTruthy();
+  });
+
+  it("offers only allow once or deny for an Entry marked Always ask, and says why", () => {
+    show(agent({ canRemember: false, alwaysAsk: true }));
+
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByText(/can run anything/)).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
   });
 
   it("shows an HTTP request's method and URL, and remembers the answer for its host", () => {

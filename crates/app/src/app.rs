@@ -177,6 +177,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::agents::forget_agent_decision,
             commands::agents::set_entry_allowed_hosts,
             commands::agents::set_entry_agents_may_reveal,
+            commands::agents::set_entry_always_ask,
             commands::standing_approvals::get_standing_approvals,
             commands::standing_approvals::set_standing_approval,
             commands::standing_approvals::remove_standing_approval,

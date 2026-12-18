@@ -603,6 +603,11 @@ export const commands = {
 	setEntryAllowedHosts: (vault: VaultId, entry: EntryId, hosts: string[]) => typedError<string[], ApiError>(__TAURI_INVOKE("set_entry_allowed_hosts", { vault, entry, hosts })),
 	/**  Marks the Entry "Agents may reveal", or takes the mark off. Each reveal still asks. */
 	setEntryAgentsMayReveal: (vault: VaultId, entry: EntryId, mayReveal: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_agents_may_reveal", { vault, entry, mayReveal })),
+	/**
+	 *  Marks the Entry Always ask, or takes the mark off. While it is on, every use by any pairing
+	 *  asks, and its Agent access decisions are kept but don't answer.
+	 */
+	setEntryAlwaysAsk: (vault: VaultId, entry: EntryId, alwaysAsk: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_always_ask", { vault, entry, alwaysAsk })),
 	getStandingApprovals: (vault: VaultId, pairing: string) => typedError<StandingApprovalView[], ApiError>(__TAURI_INVOKE("get_standing_approvals", { vault, pairing })),
 	/**
 	 *  Gives the Agent pairing a Standing approval on `group`, or changes the one it has there:
@@ -792,6 +797,11 @@ export type AgentActivityRecord = {
  *  names it beside the outcome.
  */
 export type AgentActivityRule = 
+/**
+ *  The Entry is marked Always ask: the user's answer at a prompt that never remembers it, or
+ *  the lack of one, which the record's reason says.
+ */
+"alwaysAsk" | 
 /**  An Agent access decision remembered for the Entry and the program or host. */
 "agentAccessDecision" | 
 /**  A Gateway pairing's Groups. */
@@ -1168,6 +1178,12 @@ export type EntryAgentAccess = {
 	 *  model, when the user allows it at the prompt, every time.
 	 */
 	agentsMayReveal: boolean,
+	/**
+	 *  Whether it is marked Always ask: every use by any pairing asks the user, whatever its
+	 *  Agent access decisions, a Standing approval or the Default agent policy say, and the
+	 *  answer is never remembered.
+	 */
+	alwaysAsk: boolean,
 };
 
 /**  Everything about an Entry the detail shows, except its secrets. */
@@ -1837,6 +1853,11 @@ export type PendingAgentPrompt = {
 	 *  behind it. It can never be remembered.
 	 */
 	reveal: boolean,
+	/**
+	 *  The Entry is marked Always ask: that is why it asks, and why the answer can never be
+	 *  remembered, whatever the program.
+	 */
+	alwaysAsk: boolean,
 	/**  When the host denies it unanswered, in seconds since 1970 UTC. */
 	expires: number,
 	/**  How many prompts wait besides this one. */

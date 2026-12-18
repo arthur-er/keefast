@@ -6,19 +6,27 @@
 //! of rules answers for both kinds of pairing, and the audit log can say which rule it was. The
 //! rules are tried in turn, and the first that answers decides:
 //!
-//! 1. An Agent access decision remembered for the Entry, the pairing and the program or host.
+//! 1. Always ask, a mark on the Entry: the user is asked, every time, and their answer is never
+//!    remembered. It wins over everything after it, the Default agent policy included, and
+//!    applies to a shell or an interpreter, and to a gateway's resolve, as to any other use.
+//! 2. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
 //!    One may still have been remembered by a keefast that didn't yet know its program as a
 //!    shell or interpreter: its deny still holds, and its allow is ignored.
-//! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
+//! 3. A Gateway pairing's Groups, which are its approval to resolve their Entries.
+//! 4. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
 //!    pairing, in force by the Workspace's clock ([`crate::standing`]).
-//! 4. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
+//! 5. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
 //!    set to always allow reads as ask until it is migrated to Standing approvals
 //!    ([`crate::always_allow`]).
 //!
-//! ADR 0016 puts Always ask before all of these, and makes a gateway's Groups Standing
-//! approvals; each is one more rule in [`decide`]'s chain.
+//! This is ADR 0016's order whole: Always ask, a remembered Agent access decision, a Standing
+//! approval, the Default agent policy, with a gateway's Groups standing in for the Standing
+//! approvals ADR 0016 gives them. Since Always ask answers first, a remembered deny, a Standing
+//! approval with or without its shells box (one migrated from always allow too), and a Default
+//! agent policy of deny all leave a marked Entry asked about, and the audit log names Always ask
+//! as the rule.
+//!
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
 
@@ -72,10 +80,22 @@ pub(crate) fn decide(
     used: &Use<'_>,
     now: Timestamp,
 ) -> Decision {
-    remembered_decision(scope, entry, used)
+    always_ask(scope, entry)
+        .or_else(|| remembered_decision(scope, entry, used))
         .or_else(|| gateway_groups(used))
         .or_else(|| standing::decide(scope, entry, used, now))
         .unwrap_or_else(|| default_agent_policy(scope, used))
+}
+
+/// Always ask, for an Entry marked so: the user is asked, and the prompt doesn't offer to
+/// remember the answer, since the next use must ask again.
+fn always_ask(scope: &PairingScope<'_>, entry: EntryId) -> Option<Decision> {
+    scope.settings().always_ask(entry).then_some(Decision {
+        verdict: Verdict::Ask {
+            can_remember: false,
+        },
+        by: DecidingRule::AlwaysAsk,
+    })
 }
 
 /// The Agent access decision remembered for this use, if there is one.

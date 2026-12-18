@@ -431,6 +431,7 @@ export type MockScene =
   | "agentPrompt-shell"
   | "agentPrompt-http"
   | "agentPrompt-reveal"
+  | "agentPrompt-alwaysAsk"
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
@@ -2157,7 +2158,8 @@ export function createMockBackend(): Backend & {
         );
       const allowedHosts = [...(v.agentAllowedHosts?.[e.id] ?? [])];
       const agentsMayReveal = (v.agentsMayReveal ?? []).includes(e.id);
-      return { pairings: pairings.map(pairingView), decisions, allowedHosts, agentsMayReveal };
+      const alwaysAsk = (v.agentAlwaysAsk ?? []).includes(e.id);
+      return { pairings: pairings.map(pairingView), decisions, allowedHosts, agentsMayReveal, alwaysAsk };
     }),
     rememberAgentDecision: command((id, entryId, pairingId, kind, given, allow) => {
       const [v, e] = entryOf(id, entryId);
@@ -2210,6 +2212,13 @@ export function createMockBackend(): Backend & {
       const [v, e] = entryOf(id, entryId);
       const others = (v.agentsMayReveal ?? []).filter((marked) => marked !== e.id);
       v.agentsMayReveal = mayReveal ? [...others, e.id] : others;
+      edited(v);
+      return null;
+    }),
+    setEntryAlwaysAsk: command((id, entryId, alwaysAsk) => {
+      const [v, e] = entryOf(id, entryId);
+      const others = (v.agentAlwaysAsk ?? []).filter((marked) => marked !== e.id);
+      v.agentAlwaysAsk = alwaysAsk ? [...others, e.id] : others;
       edited(v);
       return null;
     }),
@@ -2581,7 +2590,7 @@ export function createMockBackend(): Backend & {
   }
 
   /** A prompt from the build server, denied by itself after a minute as the host would. */
-  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null) {
+  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
@@ -2594,9 +2603,10 @@ export function createMockBackend(): Backend & {
       reference,
       program,
       command,
-      canRemember: !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
+      canRemember: !alwaysAsk && !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
+      alwaysAsk,
       expires: Date.now() / 1000 + 60,
     };
     state.agentPrompts.push(prompt);
@@ -2678,6 +2688,9 @@ export function createMockBackend(): Backend & {
         break;
       case "agentPrompt-reveal":
         agentPrompt(["reveal_secret", "Agents/claude/deploy/Wallet seed#password"], "Agents/claude/deploy/Wallet seed#password", "Wallet seed");
+        break;
+      case "agentPrompt-alwaysAsk":
+        agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/deploy token#password", "deploy token", null, true);
         break;
       case "agentPrompt-many":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/GitHub/deploy token#password", "deploy token");
