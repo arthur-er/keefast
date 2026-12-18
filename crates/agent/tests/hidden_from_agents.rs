@@ -13,7 +13,8 @@ use keefast_agent::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin
 use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentError, AgentRequest, AgentSession, AgentSettingsExt, AgentUse, Approval,
-    AuditRecord, CreateEntry, DefaultAgentPolicy, StoreSecret, UseSecrets, WrittenEntry,
+    AuditRecord, CreateEntry, DefaultAgentPolicy, StandingApproval, StandingApprovalsExt,
+    StoreSecret, UseSecrets, WrittenEntry,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::{VaultId, Workspace};
@@ -456,6 +457,111 @@ fn a_hidden_entry_a_rule_would_deny_is_unknown_to_run_not_denied() {
         "{:?}",
         hidden.1
     );
+}
+
+/// A Standing approval on `group` for the Agent pairing, with no end, under a Default agent
+/// policy that denies, so that only the approval can allow a use.
+fn approve_standing(fixture: &Fixture, group: GroupId) {
+    let claude = fixture.agent.pairing().clone();
+    let mut workspace = fixture.workspace();
+    workspace
+        .set_standing_approval(
+            fixture.vault,
+            &claude,
+            StandingApproval {
+                group,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace
+        .set_default_agent_policy(fixture.vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+}
+
+/// Whether every audit record names no deciding rule.
+fn decided_by_none(records: &[serde_json::Value]) -> bool {
+    records
+        .iter()
+        .all(|record| record.get("decided_by").is_none())
+}
+
+/// A Standing approval on a Group never reaches an Entry Hidden from Agents below it: the
+/// Entry is unknown to `run`, not allowed, nobody is asked, and its audit record names no
+/// deciding rule, exactly as for an Entry that doesn't exist.
+#[test]
+fn a_standing_approval_never_reaches_an_entry_hidden_below_its_group() {
+    let fixture = Fixture::new();
+    let github = fixture.add(fixture.github, "GitHub");
+    approve_standing(&fixture, fixture.dev);
+    let reference = "Dev/GitHub/GitHub#password";
+    let approved = fixture.audited(|| fixture.use_secrets(&[reference]));
+    fixture.hide_entry(github, true);
+
+    let hidden = fixture.audited(|| fixture.use_secrets(&[reference]));
+    fixture.delete_for_good(github);
+    let absent = fixture.audited(|| fixture.use_secrets(&[reference]));
+
+    assert_eq!(approved.0, Ok(vec!["GitHub-secret-value".to_owned()]));
+    assert!(
+        approved
+            .1
+            .iter()
+            .any(|record| record["decided_by"] == "standing_approval"),
+        "{:?}",
+        approved.1
+    );
+    assert_eq!(hidden, absent);
+    assert_eq!(
+        hidden.0,
+        Err(AgentError::UnknownReference(reference.to_owned()))
+    );
+    assert!(decided_by_none(&hidden.1), "{:?}", hidden.1);
+    assert!(fixture.approver.prompts().is_empty());
+}
+
+/// A Group Hidden from Agents keeps its own Standing approval from doing anything: its Entries,
+/// and those of its subgroups, are unknown to `run` as Entries that don't exist, until the mark
+/// is cleared, when the approval allows them again.
+#[test]
+fn a_standing_approval_on_a_group_hidden_from_agents_does_nothing_while_it_is() {
+    let fixture = Fixture::new();
+    let github = fixture.add(fixture.github, "GitHub");
+    let deploy = fixture.add(fixture.ci, "deploy key");
+    approve_standing(&fixture, fixture.github);
+    fixture.hide_group(fixture.github, true);
+    let references = [
+        "Dev/GitHub/GitHub#password",
+        "Dev/GitHub/CI/deploy key#password",
+    ];
+    let run = || references.map(|reference| fixture.audited(|| fixture.use_secrets(&[reference])));
+
+    let hidden = run();
+    fixture.hide_group(fixture.github, false);
+    let cleared = run();
+    fixture.delete_for_good(github);
+    fixture.delete_for_good(deploy);
+    let absent = run();
+
+    assert_eq!(hidden, absent);
+    for (reference, (result, records)) in references.iter().zip(&hidden) {
+        assert_eq!(
+            result,
+            &Err(AgentError::UnknownReference((*reference).to_owned()))
+        );
+        assert!(decided_by_none(records), "{records:?}");
+    }
+    for (result, records) in &cleared {
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            records
+                .iter()
+                .any(|record| record["decided_by"] == "standing_approval"),
+            "{records:?}"
+        );
+    }
+    assert!(fixture.approver.prompts().is_empty());
 }
 
 #[test]
