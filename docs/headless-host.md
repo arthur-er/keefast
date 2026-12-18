@@ -470,6 +470,41 @@ Agents write only Entries directly in their own subgroup, never one they merely 
 delete. A changed Entry keeps its previous version in its history, so you can see and restore
 what an Agent changed in the desktop app.
 
+### Writing anywhere in its scope
+
+**May write in its scope**, off by default, lets a pairing that creates Entries also create them
+in any Group of its Pairing scope and change fields of any Entry it reaches. Turn it on in the
+desktop app, in Vault settings → Agents → the pairing's **Access…**; it can't be turned on while
+**Creates Entries in its own subgroup** is off. `pairing add` has no flag for it: the host picks
+the switch up when it Merges the Vault file, as it picks up a new pairing.
+
+`create_entry` takes a `group`: the Group's path from the root Group, such as `Infrastructure`
+or `Agents/shared`, or its UUID, or `/` for the root Group of a Whole Vault pairing. Without one
+it writes to the pairing's own subgroup, as before. A Group outside the scope, Hidden from
+Agents or in the Recycle Bin answers exactly as one that doesn't exist; a path two Groups share
+is refused, to be named by UUID; a title with a `/` is refused, to be given as `group`.
+`create_entry` never replaces an Entry of the same title. `keefast-agent store` names an Entry
+anywhere in the scope, such as `Infrastructure/Cloudflare#password`; it creates the Entry if
+its Group is in scope and the Entry isn't there, and never creates a Group.
+
+Each such write is decided as follows, never by an answer remembered for a program or host:
+
+1. An Entry marked **Always ask** asks every time, even in the pairing's own subgroup, and
+   with the switch off too.
+2. A write in the pairing's own subgroup goes ahead unasked, as without the switch.
+3. A Standing approval in force on the nearest Group that has one lets it through unattended.
+   The shells box doesn't matter: a write runs no program.
+4. Otherwise the Default agent policy decides: ask, or deny unasked.
+
+A write prompt names the pairing, the Entry or the Group and title of the new one, and the
+fields' names, never a value, and never offers to remember the answer. With no Approver online
+it is refused. If the switch is turned off, the pairing revoked, or the host locked while the
+prompt waits, nothing is written. An Entry Hidden from Agents is never written: a `store` to its
+path makes a new Entry beside it, as for an Entry that doesn't exist.
+
+Without the switch, writes outside the own subgroup are refused as before, and the error says
+how to allow them; a Group the pairing reads is not told apart from one it doesn't.
+
 ## Approvers
 
 An Approver is a desktop keefast paired with the host, which shows its prompts: the pairing, the

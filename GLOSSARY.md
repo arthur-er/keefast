@@ -219,7 +219,7 @@ What an Agent gets for a value the user typed into a prompt for one use, in plac
 _Avoid_: Token, secret ref, placeholder
 
 **Always ask**:
-A mark on an Entry, set in its Agents section, that makes every use by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow. With no Approver online, such a use is denied.
+A mark on an Entry, set in its Agents section, that makes every use of it, and every write to it, by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow, even in the pairing's own subgroup. With no Approver online, such a use or write is denied.
 _Avoid_: Protected, sensitive, locked Entry
 
 **Agents may reveal**:

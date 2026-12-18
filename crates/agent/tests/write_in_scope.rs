@@ -839,6 +839,46 @@ fn a_gateways_write_to_an_always_ask_entry_is_refused_and_writes_nothing_until_i
     assert_eq!(record.decided_by, Some(DecidingRule::AlwaysAsk));
 }
 
+#[test]
+fn an_always_ask_entry_in_the_own_subgroup_is_asked_about_with_the_switch_off_too() {
+    let fixture = Fixture::new();
+    let own = fixture
+        .store("Agents/claude/Fly.io#token", "first")
+        .unwrap();
+    let own = EntryId::from_hex(&own.reference.uuid).unwrap();
+    let login = fixture
+        .create_login(serde_json::json!({ "title": "Shop", "password": "first" }))
+        .unwrap();
+    let login = EntryId::from_hex(&login.replace('-', "")).unwrap();
+    {
+        let mut workspace = fixture.workspace();
+        workspace.set_always_ask(fixture.vault, own, true).unwrap();
+        workspace
+            .set_always_ask(fixture.vault, login, true)
+            .unwrap();
+    }
+    fixture.approver.answer(allow());
+
+    fixture
+        .store("Agents/claude/Fly.io#token", "asked")
+        .unwrap();
+    let refused = fixture.update_login(login, serde_json::json!({ "password": "x" }));
+
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].always_ask && !prompts[0].can_remember);
+    assert_eq!(
+        fixture.records()[fixture.records().len() - 2].decided_by,
+        Some(DecidingRule::AlwaysAsk)
+    );
+    assert_eq!(refused, Err(GatewayError::NotWritable));
+    assert_eq!(fixture.password_of(login), "first");
+    assert_eq!(
+        fixture.last_record().decided_by,
+        Some(DecidingRule::AlwaysAsk)
+    );
+}
+
 // Never Hidden from Agents, the Recycle Bin or outside the scope.
 
 #[test]

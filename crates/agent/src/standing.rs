@@ -2,7 +2,9 @@
 //! approval, given by the user ahead of time, to use the Entries of one Group of its Pairing
 //! scope, and of its subgroups, without asking, until the user removes it or until an end date.
 //! It covers `run` and `http_request`, shells and interpreters only when its shells box is
-//! ticked, and never `reveal_secret`.
+//! ticked, and never `reveal_secret`. It also covers a write by a pairing that may write in its
+//! scope ([`decide_write`]): the Entry changed, or the Group a new one goes in, under the nearest
+//! approval in force, whatever its shells box, since a write runs no program.
 //!
 //! Each lives in the Vault's custom data as a timed item of its own, per pairing and Group, so
 //! that a Merge keeps the newest of each: approvals given to two Groups on two copies of the

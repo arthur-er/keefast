@@ -114,7 +114,8 @@ Group, such as `Agents/shared` or `Logins/Shopping`; `--whole-vault` gives it ev
 the Recycle Bin. Without `--write` the pairing only reads. With it, agentes-chat
 may create logins in its own subgroup and change the username or password of the ones there, each
 change kept in Entry history; it never deletes anything, and never changes an Entry in a
-Group it only reads. Revoking leaves the subgroup and its Entries where they are.
+Group it only reads unless you let it write in its scope (below). Revoking leaves the subgroup
+and its Entries where they are.
 
 Or, in the desktop app, open Vault settings → **Gateways** → **Pair a Gateway…**, name it, tick
 the Groups of its scope, or **Whole Vault**, and whether it **Creates and changes logins in its
@@ -122,6 +123,16 @@ own subgroup**,
 and copy the token it shows once. The pairing is saved in the Vault, and the host picks it up when
 it Merges the Vault file. The Gateways section lists each Gateway pairing with what it reads and
 whether it writes, and revokes it.
+
+To let a pairing that writes also create logins in any Group of its scope and change those it
+reads, turn on **May write in its scope** in its row's **Access…** in Vault settings →
+**Gateways**. Its scope's Groups stand as its Standing approval, as for resolves, so these writes
+run without a prompt. A login marked **Always ask** is refused as `not_writable` and left
+unchanged, in the own subgroup too and with the switch off too, since a Gateway can't yet be
+asked. `POST /logins` then takes a `group`, the Group's
+path from the root Group or its UUID; one the pairing doesn't reach answers `not_found`.
+`whoami`'s `canWriteInScope` says whether the switch is on. Groups and Entries Hidden from
+Agents are never written, and nothing is deleted.
 
 A Gateway pairing's token works only at `/gateway/v1/`, and an Agent pairing's never does: a
 Gateway pairing can't be used as an MCP server, and an Agent can't resolve values.

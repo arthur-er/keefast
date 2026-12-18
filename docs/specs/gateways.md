@@ -6,6 +6,8 @@ Decisions: [ADR 0015](../adr/0015-gateways-resolve-values-for-another-vault.md),
 
 **Update 2026-12-16 ([ADR 0016](../adr/0016-a-pairing-can-reach-the-whole-vault-and-work-unattended-under-standing-approvals.md), [#218](https://github.com/arthur-er/keefast/issues/218)):** a Group or an Entry marked **Hidden from Agents** is out of a Gateway pairing's scope as it is out of every pairing's. The list leaves it out, and its ETag is the one the list would have without it; a resolve or a change of it answers `not_found`, audited as for an Entry that doesn't exist; `whoami` names no hidden Group; and a Gateway whose own subgroup is hidden is `read_only`.
 
+**Update 2026-12-18 ([ADR 0016](../adr/0016-a-pairing-can-reach-the-whole-vault-and-work-unattended-under-standing-approvals.md), [#223](https://github.com/arthur-er/keefast/issues/223)):** a Gateway pairing with the create right may also be let **write in its scope**, a per-pairing switch off by default, set in Vault settings → Gateways → the pairing's **Access…** and stored as one timed item, `keefast_AGENT_WRITE_IN_SCOPE_<pairing id>`, that reads as on only when it is exactly `true`; without the create right it does nothing. With it, `POST /logins` takes a `group` (a Group's path from the root Group, or its UUID; `/` is the root Group, for a Whole Vault pairing) and creates the login there, and `PATCH /logins/{ref}` changes any login the pairing reaches. A `group` the pairing doesn't reach, Hidden from Agents, in the Recycle Bin or not there answers `404 not_found` alike; a path two reached Groups share is `400 invalid_input`; with no `group` the login goes in the own subgroup as before. These writes are decided like resolves: the Groups of the pairing's scope stand as its Standing approval, so they run unattended and are logged as decided by `standing_approval`; a login marked Always ask is refused as `not_writable`, logged as decided by `always_ask`, and left unchanged until a Gateway can be asked, in the own subgroup too and whether or not the switch is on ([#222](https://github.com/arthur-er/keefast/issues/222)). Writes to the own subgroup log no deciding rule. `whoami` gains `canWriteInScope`, true only with both the create right and the switch. Without the switch, everything is as before: a Group given to `POST /logins` that the pairing reaches but may not write is `not_writable`, and a login it reads outside its own subgroup is `not_writable`. A pairing without the create right is still `read_only`, whatever the switch. Every change goes through Entry history; nothing is deleted. Story 27 holds: `not_writable` still means this pairing may not write this Entry, and is never answered for an Entry the pairing can't see.
+
 ## Problem Statement
 
 My agents in agentes-chat sign in to sites and call APIs with logins and keys from agentes-chat's Vault. It can read them from 1Password or Bitwarden, but my secrets live in KeePass. To give an agentes-chat agent a login today I copy it into agentes-chat, and then it lives in two places, changes in one, and goes stale in the other. keefast's Agents design doesn't help: agentes-chat's runner needs the value itself, to type it into a browser or put it in a command's environment, and keefast hands values to nobody without asking each time.
@@ -75,11 +77,11 @@ agentes-chat keeps its own rules: which of its agents and people may use an item
   - A login takes precedence over a key when both match. An Entry with a blank title is left out: agentes-chat drops it.
   - Every item has `ref` (the UUID, hyphenated lower case), `kind`, `title`, and `updatedAt` (the Entry's modification time, ISO 8601). A login has `username` and `websites`; a key has `keyName`. Nothing else.
 - **The API**, served by `keefast-agent serve` under `/gateway/v1/`, JSON in and out, with `Authorization: Bearer <token>`:
-  - `GET /whoami` → `{ vault, pairing, subgroups, canWrite }`.
+  - `GET /whoami` → `{ vault, pairing, subgroups, canWrite, canWriteInScope }`.
   - `GET /items` → `{ items: [...] }`, with an `ETag` from the Vault's revision. `If-None-Match` with the current one answers `304`.
   - `POST /items/{ref}/resolve` with `{ field: "password" | "key", for?: { agent?, person?, run? } }` → `{ value }`. Both fields read the Entry's password. `for` is free text, length-capped, logged as the gateway's unverified claim.
-  - `POST /logins` with `{ title, username?, password, website?, notes?, for? }` → `201` and the item. Created in `Agent group/<pairing name>`. A `website` must be `https`; without one, the Entry is tagged `login`.
-  - `PATCH /logins/{ref}` with `{ username?, password?, for? }` → the item. Only Entries in the pairing's own subgroup. The change goes through Entry history.
+  - `POST /logins` with `{ title, username?, password, website?, notes?, group?, for? }` → `201` and the item. Created in `Agent group/<pairing name>`, or, for a pairing that writes in its scope, in `group` (#223). A `website` must be `https`; without one, the Entry is tagged `login`.
+  - `PATCH /logins/{ref}` with `{ username?, password?, for? }` → the item. Only Entries in the pairing's own subgroup, or any it reaches for a pairing that writes in its scope (#223). The change goes through Entry history.
 - **Errors** are `{ code, message }`, the message keefast's own and never containing a value:
 
   | Status | `code` | When |
@@ -87,8 +89,8 @@ agentes-chat keeps its own rules: which of its agents and people may use an item
   | 400 | `invalid_input` | A malformed body, an `http` website, a missing password |
   | 401 | `unauthorized` | No token, an unknown or revoked one, or an Agent pairing's |
   | 403 | `read_only` | A write by a pairing without the create right |
-  | 403 | `not_writable` | A change to an Entry outside the pairing's own subgroup |
-  | 404 | `not_found` | An Entry gone, or outside the pairing's subgroups |
+  | 403 | `not_writable` | A change to an Entry outside the pairing's own subgroup, or a login created in a Group it reads, by a pairing that doesn't write in its scope; a write to an Entry marked Always ask (#223) |
+  | 404 | `not_found` | An Entry gone, or outside the pairing's subgroups; a `group` it doesn't reach (#223) |
   | 423 | `locked` | The Headless host is locked |
 
 - **Routing by kind.** `serve`'s token check returns the pairing and its kind. `/mcp` and the `run` and `store` endpoints refuse a Gateway pairing's token, and `/gateway/v1/` refuses an Agent pairing's, both as `401` with no hint that the token is valid elsewhere.
