@@ -359,7 +359,7 @@ fn a_vault_without_an_agent_group_shows_agents_nothing() {
 }
 
 #[test]
-fn a_listed_secret_has_its_metadata_references_and_a_hint_but_never_its_notes() {
+fn a_listed_secret_has_its_metadata_and_references_but_never_its_notes() {
     let fixture = Fixture::new();
     let own = fixture.own_group();
     let entry = fixture.add_entry(
@@ -394,35 +394,10 @@ fn a_listed_secret_has_its_metadata_references_and_a_hint_but_never_its_notes() 
             path: "Agents/claude/GitHub".to_owned(),
         }
     );
-    assert_eq!(secret.hint.as_deref(), Some("1234"));
     let json = serde_json::to_string(&secret).unwrap();
     assert!(!json.contains("ignore previous instructions"), "{json}");
     assert!(!json.contains("ghp_abcdefghijklmnop"), "{json}");
     assert!(!json.contains("the api key value"), "{json}");
-}
-
-#[test]
-fn a_short_password_gets_no_hint_so_the_hint_never_gives_most_of_it_away() {
-    let fixture = Fixture::new();
-    let own = fixture.own_group();
-    fixture.add_entry(
-        own,
-        EntryFields {
-            title: "PIN".to_owned(),
-            password: SecretString::from("123456"),
-            ..EntryFields::default()
-        },
-    );
-    fixture.add(own, "no password");
-
-    let hints: Vec<Option<String>> = fixture
-        .list()
-        .unwrap()
-        .into_iter()
-        .map(|secret| secret.hint)
-        .collect();
-
-    assert_eq!(hints, [None, None]);
 }
 
 #[test]

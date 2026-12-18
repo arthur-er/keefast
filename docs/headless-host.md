@@ -97,8 +97,8 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
 ```
 
 The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
-tags, field names and Secret references, and the last four characters of a long password. Never
-values, never notes, and nothing outside its scope.
+tags, field names and Secret references. Never values or any part of one, never notes, and
+nothing outside its scope.
 
 ### Pairing by OAuth
 

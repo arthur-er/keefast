@@ -381,6 +381,7 @@ mod tests {
             field: None,
             outcome: AuditOutcome::Allowed,
             reason: None,
+            decided_by: None,
             claimed_for: Some(ClaimedFor {
                 agent: Some("researcher".to_owned()),
                 person: Some("ana".to_owned()),
