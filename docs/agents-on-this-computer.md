@@ -92,8 +92,9 @@ for a Headless host, the dialog asks first where to connect the tool: **This com
 host. With a host, keefast asks it for a pairing as
 [`keefast-agent connect`](headless-host.md#connecting-a-tool-from-another-machine) does, and shows
 a code. The request comes to keefast's own Approver dialog, marked as started from this keefast,
-with the same code: there you choose the Pairing scope, Unattended and, with it, "also shells and
-interpreters". Once approved, keefast writes the tool's config to reach the host, with
+where there is no code to type: keefast sends it with the approval, and the host checks it. There
+you choose the Pairing scope, Unattended and, with it, "also shells and interpreters". To approve it
+on another Approver of the host instead, type the code the Connect dialog shows. Once approved, keefast writes the tool's config to reach the host, with
 `KEEFAST_AGENT_URL` and, for a host with its own certificate, `KEEFAST_AGENT_CA`, then tells the
 host, which makes the pairing only then. Denied or not approved within a minute, nothing is
 written; Cancel while it waits denies the request, and whatever is approved after is neither

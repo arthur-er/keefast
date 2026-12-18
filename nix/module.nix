@@ -185,8 +185,9 @@ in
       default = true;
       description = ''
         Take pairing requests: `keefast-agent connect` on another machine asks the host for an
-        Agent pairing, which an Approver approves. Off, the host answers as if it had no such
-        endpoint, and pairings are made only with `keefast-agent pairing add`.
+        Agent pairing and prints a code, which the user types into an Approver to approve it; no
+        Approver is told the code, and the host checks it. Off, the host answers as if it had no
+        such endpoint, and pairings are made only with `keefast-agent pairing add`.
       '';
     };
 

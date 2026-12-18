@@ -119,10 +119,14 @@ over it.
 
 1. `connect` first checks the tool's config: that it can be read, and changed as Connect changes
    it. A config it couldn't write is refused before the host is asked anything.
-2. It asks the host for a pairing and prints a code, `Code: ABCD-EFGH`. The host offers the
-   request to its [Approvers](#approvers), which show the same code, the tool, the name asked
-   for and the address the request came from. The tool, the name and the address are what the
-   request says: the Approver checks the code matches before approving.
+2. It asks the host for a pairing and prints a code, `Code: ABCD-EFGH`, which only `connect` is
+   told. The host offers the request to its [Approvers](#approvers), which show the tool, the
+   name asked for and the address the request came from, but never the code: those are what the
+   request says, and anyone who can reach the host can ask. To approve it, type the code
+   `connect` printed into the Approver; the host compares it with the request's own. A wrong code
+   grants nothing and the Approver says so, to try again; the fifth wrong code denies the request,
+   and `connect` says it was denied. Whoever didn't start a request has no code to type, so a
+   stranger's request can't be approved by habit. Denying takes no code.
 3. The Approver answers Connect's three questions: the **Pairing scope** (by default no Groups
    beyond the pairing's own subgroup; or chosen Groups; or the Whole Vault), **Unattended** (off by
    default; on, a Standing approval with no end date on each chosen Group, on the root Group for
@@ -195,7 +199,8 @@ four means anything.
 **A stranger can keep every slot taken.** Anyone who can reach the host with four addresses,
 or one IPv6 /64, can keep four requests waiting all the time. Real requests are then refused as
 too many, and every Approver shows four requests, until you turn pairing requests off or put the
-host out of the stranger's reach, as on a tailnet.
+host out of the stranger's reach, as on a tailnet. None of them can be approved by mistake: their
+codes are only the stranger's.
 
 The request endpoints are `POST /connect/requests`, `/connect/requests/<id>/wait` and
 `/connect/requests/<id>/confirm`, on the address Agents use. They need no token. They take only
@@ -440,18 +445,23 @@ roots, unless you paste the host's own certificate under **Certificate** when ad
 
 Approvers also see MCP clients asking to pair [by OAuth](#pairing-by-oauth), and approve them
 by typing the code the client's consent page shows, and tools on other machines asking to pair
-with [`keefast-agent connect`](#connecting-a-tool-from-another-machine), which they approve if
-the request shows the same code as the requester; they answer at
-`POST /approver/pairing-requests/<id>`. The desktop marks a request it started itself (from
-**Connect…**, below) and shows it first; any other is marked as not started there, with its
-code first, to compare with what `keefast-agent connect` printed, and it says when more wait.
-Approving one takes a click: Enter doesn't. An Approver older than this ignores such a request,
-so `connect` waits until it expires: with only older Approvers online, it always does.
+with [`keefast-agent connect`](#connecting-a-tool-from-another-machine), which they approve by
+typing the code `connect` printed: the host never sends it to an Approver, and refuses an
+approval without the right one. They answer at `POST /approver/pairing-requests/<id>`: `422`
+`wrong_code` for a wrong code, `409` `denied` for the fifth, which denies the request. The
+desktop marks a request it started itself (from **Connect…**, below) and shows it first:
+approving it sends that desktop's own code, so there is nothing to type, and takes a click, not
+Enter. Any other is marked as not started there and asks for the code; Enter in the code field
+approves, as nothing is granted without the right code. It says when more wait. An Approver older
+than this ignores such a request, so `connect` waits until it expires: with only older Approvers
+online, it always does.
 
 A desktop that is an Approver for the host can also connect an AI tool on its own computer to
 the host: in **Vault settings → Agents → AI tools → Connect…**, choose the host under
-**Connect to**. It asks the host as `keefast-agent connect` does, shows the code, and the request
-comes to that desktop's own Approver dialog with the others, marked as started there. It says
+**Connect to**. It asks the host as `keefast-agent connect` does and shows the code, and the
+request comes to that desktop's own Approver dialog with the others, marked as started there:
+approving it there sends the code for you. On another Approver of the host, type the code the
+Connect dialog shows. It says
 before connecting what the tool's config holds, as Connect to a Vault does, and once connected
 revokes the Agent pairing of an unlocked Vault on that desktop whose token the config held,
 leaves a Gateway pairing's, and names a pairing of the host itself, which stays. The host's
@@ -472,7 +482,8 @@ directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resol
 writes are recorded too, with whom the gateway said they were for, marked unverified. So is
 what became of each [pairing request](#connecting-a-tool-from-another-machine), never the token:
 an Approver's answer (`pairing_request`, approved or denied, with the Approver, and the tool and
-the address it came from, marked unverified), and the pairing made once its requester confirmed
+the address it came from, marked unverified; a request denied for too many wrong codes says so,
+never the code nor what was typed), and the pairing made once its requester confirmed
 (`pair`). Requests refused at once (no Approver online, the Vault locked, too many waiting) and
 requests nobody answered aren't recorded one by one, as anyone who reaches the host could send
 them. They are counted, and written as one record (`N pairing requests refused or left
