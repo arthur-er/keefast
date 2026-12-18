@@ -11,6 +11,7 @@
 //!   Workspace: listing, using and creating secrets.
 //! - `settings`: the Agent settings a Vault keeps: Agent group, policy, pairings, decisions.
 //! - `scope`: what one pairing, Agent or Gateway, reads and may write in a Vault.
+//! - `decision`: the one decision that allows, denies or asks about a pairing's use of an Entry.
 //! - `approver`: who is asked when a use needs the user's say; `approver_client`: the desktop's
 //!   side of a Headless host's prompt stream.
 //! - `audit`: the audit log of every list and use.
@@ -31,6 +32,7 @@ pub mod admin;
 pub mod approver;
 pub mod approver_client;
 pub mod audit;
+mod decision;
 pub mod gateway;
 #[cfg(feature = "serve")]
 pub mod gateway_endpoint;
@@ -59,6 +61,7 @@ pub use approver::{
 };
 pub use audit::{
     AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, ClaimedFor,
+    DecidingRule,
 };
 pub use scope::{Lookup, PairingScope, Readable, ReferenceError, ScopeError};
 pub use session::{

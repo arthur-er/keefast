@@ -2,8 +2,8 @@
 //! (ADR 0012 "Audit", ADR 0015).
 //!
 //! Each record has the time, the pairing, the Entry, the program, or the method and host of an
-//! `http_request`, a Gateway's unverified claim of whom it was for, and the outcome, never a
-//! value. [`AgentSession`](crate::AgentSession) and
+//! `http_request`, a Gateway's unverified claim of whom it was for, the outcome, and for a use,
+//! the [`DecidingRule`] that decided it (ADR 0016), never a value. [`AgentSession`](crate::AgentSession) and
 //! [`GatewaySession`](crate::gateway::GatewaySession) write them to the [`AuditSink`] their host
 //! gives them; the Headless host's is [`AuditLog`], an append-only file in its state directory,
 //! rotated by size, that `keefast-agent log` reads.
@@ -73,6 +73,25 @@ impl std::fmt::Display for AuditAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// The rule that decided whether a pairing may use an Entry: which step of the one decision
+/// (ADR 0016 "One order decides") answered. It names the rule, never a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecidingRule {
+    /// An Agent access decision remembered for the Entry, the pairing and the program or host.
+    AgentAccessDecision,
+    /// A Gateway pairing's Groups, which are its approval to resolve their Entries (ADR 0015).
+    GatewayGroups,
+    /// The Default agent policy.
+    DefaultAgentPolicy,
+    /// The user's answer at a prompt, or the lack of one: nobody answered in time, or no
+    /// Approver was online to ask.
+    Prompt,
+    /// One a later keefast logs and this one doesn't know.
+    #[serde(other)]
+    Other,
 }
 
 /// The Entry a record is about.
@@ -149,6 +168,11 @@ pub struct AuditRecord {
     /// Why it was denied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The rule that allowed or denied a use, an `http_request`, a reveal or a resolve; `None`
+    /// for what no rule decides, such as a list, a write or a host an Entry doesn't allow, and in
+    /// records written before keefast logged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<DecidingRule>,
     /// Whom a Gateway said the call was for: its claim, unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_for: Option<ClaimedFor>,
@@ -175,6 +199,7 @@ impl AuditRecord {
             field: None,
             outcome,
             reason: None,
+            decided_by: None,
             claimed_for: None,
         }
     }
