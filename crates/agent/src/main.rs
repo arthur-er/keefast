@@ -9,9 +9,9 @@
 //! keefast-agent unlock [--key-file <path>] [--no-password] [--remember] [--admin-socket <path>]
 //! keefast-agent lock [--admin-socket <path>]
 //! keefast-agent status [--admin-socket <path>]
-//! keefast-agent pairing add <name> [--read <subgroup>]... [--write]
+//! keefast-agent pairing add <name> [--read <group path>]... [--whole-vault] [--write]
 //!                       [--agent-group <path>] [--admin-socket <path>]
-//! keefast-agent pairing add --gateway <name> [--read <subgroup>]... [--write]
+//! keefast-agent pairing add --gateway <name> [--read <group path>]... [--whole-vault] [--write]
 //!                       [--agent-group <path>] [--admin-socket <path>]
 //! keefast-agent pairing approve <code> [--name <name>] [--read <subgroup>]... [--write]
 //!                        [--admin-socket <path>]
@@ -43,8 +43,8 @@ usage:
 
   keefast-agent run --env NAME=<Secret reference>... -- <program> [args...]
       Runs <program> with the secrets the Secret references name in its environment, such as
-      `run --env GH_TOKEN=GitHub/token#password -- gh auth status`, and redacts them from its
-      output. It reaches keefast at $KEEFAST_AGENT_URL with the Agent pairing's token in
+      `run --env GH_TOKEN=Dev/GitHub/token#password -- gh auth status`, and redacts them from
+      its output. A reference is an Entry's UUID, or its path from the Vault's root Group. It reaches keefast at $KEEFAST_AGENT_URL with the Agent pairing's token in
       $KEEFAST_AGENT_TOKEN; without $KEEFAST_AGENT_URL, the desktop app on this machine. For a
       host with a self-signed certificate or its own CA, set $KEEFAST_AGENT_CA to that
       certificate's PEM file. It exits with the program's exit code, or 125 if keefast refused
@@ -53,7 +53,7 @@ usage:
   keefast-agent store <Secret reference>#<field>
       Saves the value on its input to that field of an Entry in the Agent pairing's own
       subgroup, creating the Entry if needed, such as `mint-token | keefast-agent store
-      claude/new#token`. The one line break ending the value is dropped. keefast answers with
+      Agents/claude/new#token`. The one line break ending the value is dropped. keefast answers with
       the Entry's Secret reference, never the value. The pairing needs the right to create
       Entries. It reaches keefast as run does.
 
@@ -84,18 +84,20 @@ usage:
   keefast-agent status [--admin-socket <path>]
       Says whether the Headless host is locked.
 
-  keefast-agent pairing add <name> [--read <subgroup>]... [--write]
+  keefast-agent pairing add <name> [--read <group path>]... [--whole-vault] [--write]
                             [--agent-group <path>] [--admin-socket <path>]
       Pairs an Agent with the unlocked Vault: makes its subgroup <name> of the Agent group and
-      prints its bearer token, once. It reads its own subgroup and each --read subgroup.
-      --write lets it create Entries in its own subgroup. If the Vault has no Agent group
-      yet, --agent-group makes the Group at that path (such as Agents) the Agent group.
-      (`pairing create`, --reads and --can-create are the same.)
+      prints its bearer token, once. Its scope is its own subgroup and each --read Group, by
+      its path from the root Group, such as Dev/GitHub, with their subgroups; --whole-vault
+      (or --read /) gives it every Group, never the Recycle Bin. --write lets it create
+      Entries in its own subgroup. If the Vault has no Agent group yet, --agent-group makes
+      the Group at that path (such as Agents) the Agent group. (`pairing create`, --reads and
+      --can-create are the same.)
 
-  keefast-agent pairing add --gateway <name> [--read <subgroup>]... [--write]
+  keefast-agent pairing add --gateway <name> [--read <group path>]... [--whole-vault] [--write]
                             [--agent-group <path>] [--admin-socket <path>]
       Pairs a gateway, such as agentes-chat, as add does an Agent. Its token reaches only the
-      gateway API, /gateway/v1/, which lists its subgroups' logins and keys and hands their
+      gateway API, /gateway/v1/, which lists the logins and keys in its scope and hands their
       values to the gateway without asking. --write lets it create and change logins in its
       own subgroup.
 
@@ -276,6 +278,7 @@ mod operator {
     use keefast_agent::serve::McpEndpoint;
     use keefast_agent::{
         ApproverCredentials, ApproverHub, AuditLog, AuditOutcome, AuditRecord, PairingKind,
+        WHOLE_VAULT,
     };
     use keefast_workspace::{
         Dropbox, DropboxConfig, FileVaultCache, LocalStorage, OsSecretStore, VaultLocation,
@@ -485,7 +488,7 @@ mod operator {
                 let named = rest.first().filter(|name| !name.starts_with("--"));
                 let flags = Flags::new(
                     &rest[usize::from(named.is_some())..],
-                    &["--write", "--can-create"],
+                    &["--write", "--can-create", "--whole-vault"],
                     &[
                         "--gateway",
                         "--read",
@@ -510,6 +513,9 @@ mod operator {
                 };
                 let mut reads = flags.values("--read");
                 reads.extend(flags.values("--reads"));
+                if flags.has("--whole-vault") {
+                    reads.push(WHOLE_VAULT.to_owned());
+                }
                 let request = AdminRequest::PairingCreate(PairingCreate {
                     name,
                     reads,
@@ -621,8 +627,16 @@ mod operator {
             PairingKind::Agent => format!("{}, an Agent pairing", pairing.name),
             PairingKind::Gateway => format!("{}, a Gateway pairing", pairing.name),
         };
-        if !pairing.reads.is_empty() {
-            text += &format!(", which also reads {}", pairing.reads.join(", "));
+        let reads: Vec<&str> = pairing
+            .reads
+            .iter()
+            .map(|path| match path.as_str() {
+                WHOLE_VAULT => "the whole Vault",
+                path => path,
+            })
+            .collect();
+        if !reads.is_empty() {
+            text += &format!(", which also reads {}", reads.join(", "));
         }
         if pairing.can_create {
             text += match pairing.kind {

@@ -108,7 +108,7 @@ impl Fixture {
 
     fn run(&self, program: &str) -> Result<(), keefast_agent::AgentError> {
         self.handle(AgentRequest::UseSecrets(UseSecrets {
-            references: vec!["claude/GitHub#password".to_owned()],
+            references: vec!["Agents/claude/GitHub#password".to_owned()],
             command: vec![program.to_owned()],
         }))
     }
@@ -119,7 +119,7 @@ impl Fixture {
             url: format!("https://{host}/user"),
             headers: BTreeMap::from([(
                 "Authorization".to_owned(),
-                "Bearer {{secret:claude/GitHub#password}}".to_owned(),
+                "Bearer {{secret:Agents/claude/GitHub#password}}".to_owned(),
             )]),
             ..HttpRequest::default()
         }))
@@ -275,11 +275,15 @@ fn a_reveal_is_logged_as_decided_by_the_prompt_or_by_a_policy_that_denies() {
         .unwrap();
     fixture.approver.answer(Approval::Allow { remember: false });
     fixture
-        .handle(AgentRequest::Reveal("claude/GitHub#password".to_owned()))
+        .handle(AgentRequest::Reveal(
+            "Agents/claude/GitHub#password".to_owned(),
+        ))
         .unwrap();
     fixture.set_policy(DefaultAgentPolicy::Deny);
     fixture
-        .handle(AgentRequest::Reveal("claude/GitHub#password".to_owned()))
+        .handle(AgentRequest::Reveal(
+            "Agents/claude/GitHub#password".to_owned(),
+        ))
         .unwrap_err();
 
     assert_eq!(
@@ -369,7 +373,7 @@ fn the_log_file_names_the_deciding_rule_and_never_a_value() {
         session.handle(
             &*fixture.shared,
             AgentRequest::UseSecrets(UseSecrets {
-                references: vec!["claude/GitHub#password".to_owned()],
+                references: vec!["Agents/claude/GitHub#password".to_owned()],
                 command: vec!["gh".to_owned()],
             }),
         )

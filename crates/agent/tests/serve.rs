@@ -376,13 +376,17 @@ async fn run_gets_a_value_once_allowed_and_is_denied_before_and_the_log_shows_bo
     let served = Served::unlocked().await;
 
     let (denied, refusal) = served
-        .use_secrets(&served.claude, &["claude/claude token#password"], "gh")
+        .use_secrets(
+            &served.claude,
+            &["Agents/claude/claude token#password"],
+            "gh",
+        )
         .await;
     served.allow_claude_token("gh").await;
     let (allowed, values) = served
         .use_secrets(
             &served.claude,
-            &["claude/claude token#password"],
+            &["Agents/claude/claude token#password"],
             "/usr/bin/gh",
         )
         .await;
@@ -432,11 +436,15 @@ async fn run_is_told_about_a_bad_reference_a_locked_host_and_a_wrong_token() {
     let served = Served::locked(&loopback()).await;
 
     let (locked, _) = served
-        .use_secrets(&served.claude, &["claude/claude token#password"], "gh")
+        .use_secrets(
+            &served.claude,
+            &["Agents/claude/claude token#password"],
+            "gh",
+        )
         .await;
     served.unlock().await;
     let (unknown, refusal) = served
-        .use_secrets(&served.claude, &["codex/codex token#password"], "gh")
+        .use_secrets(&served.claude, &["Agents/codex/codex token#password"], "gh")
         .await;
 
     assert_eq!(locked, 503);
@@ -445,7 +453,7 @@ async fn run_is_told_about_a_bad_reference_a_locked_host_and_a_wrong_token() {
         refusal["message"]
             .as_str()
             .unwrap()
-            .contains("codex/codex token#password")
+            .contains("Agents/codex/codex token#password")
     );
     let wrong = reqwest::Client::new()
         .post(served.endpoint.url().replace("/mcp", "/agent/use-secrets"))
@@ -546,7 +554,7 @@ impl Served {
                 .header("authorization", format!("Bearer {token}"))
                 .body(
                     serde_json::json!({
-                        "references": ["claude/claude token#password"],
+                        "references": ["Agents/claude/claude token#password"],
                         "command": ["gh", "auth", "status"],
                     })
                     .to_string(),
@@ -900,7 +908,7 @@ async fn http_request(client: &RunningService<RoleClient, ()>, url: &str) -> Cal
     let arguments = serde_json::json!({
         "method": "GET",
         "url": url,
-        "headers": { "Authorization": "Bearer {{secret:claude/claude token#password}}" },
+        "headers": { "Authorization": "Bearer {{secret:Agents/claude/claude token#password}}" },
     });
     client
         .call_tool(
@@ -1035,7 +1043,7 @@ async fn create_entry_saves_a_generated_password_the_agent_never_sees() {
 
     let said = text(&result);
     assert_ne!(result.is_error, Some(true), "{said}");
-    assert!(said.contains("claude/Fly.io"), "{said}");
+    assert!(said.contains("Agents/claude/Fly.io"), "{said}");
     let entry = served.entry("Fly.io").await.unwrap();
     let password = secrecy::ExposeSecret::expose_secret(entry.password()).to_owned();
     assert_eq!(password.len(), 40);
@@ -1074,17 +1082,29 @@ async fn store_saves_a_value_answering_only_with_its_reference_and_refuses_other
     let served = Served::unlocked().await;
 
     let (stored, written) = served
-        .store(&served.claude, "claude/new#token", "minted-token-value")
+        .store(
+            &served.claude,
+            "Agents/claude/new#token",
+            "minted-token-value",
+        )
         .await;
     let (outside, refusal) = served
-        .store(&served.claude, "shared/shared key#password", "overwritten")
+        .store(
+            &served.claude,
+            "Agents/shared/shared key#password",
+            "overwritten",
+        )
         .await;
     let (no_right, _) = served
-        .store(&served.codex, "codex/codex token#password", "overwritten")
+        .store(
+            &served.codex,
+            "Agents/codex/codex token#password",
+            "overwritten",
+        )
         .await;
 
     assert_eq!(stored, 200, "{written}");
-    assert_eq!(written["reference"]["path"], "claude/new");
+    assert_eq!(written["reference"]["path"], "Agents/claude/new");
     assert_eq!(written["created"], true);
     assert!(!written.to_string().contains("minted-token-value"));
     let entry = served.entry("new").await.unwrap();
@@ -1152,7 +1172,9 @@ async fn reveal_secret_asks_the_approver_saying_so_and_returns_the_value_once_al
     let client = served.connect(&served.claude).await;
 
     let revealed =
-        tokio::spawn(async move { reveal_secret(&client, "claude/claude token#password").await });
+        tokio::spawn(
+            async move { reveal_secret(&client, "Agents/claude/claude token#password").await },
+        );
     let (_, prompt) = stream.next().await;
     served
         .answer(&laptop, prompt["id"].as_str().unwrap(), true, true)
@@ -1179,7 +1201,7 @@ async fn reveal_secret_of_an_unmarked_entry_is_refused_and_says_what_to_use_inst
     let served = Served::unlocked().await;
     let client = served.connect(&served.claude).await;
 
-    let result = reveal_secret(&client, "claude/claude token#password").await;
+    let result = reveal_secret(&client, "Agents/claude/claude token#password").await;
 
     assert_eq!(result.is_error, Some(true));
     let said = text(&result);
@@ -1192,11 +1214,19 @@ async fn a_paired_approver_reads_the_audit_log_even_while_locked_and_nobody_else
     let served = Served::unlocked().await;
     let laptop = served.pair_approver("laptop");
     served
-        .use_secrets(&served.claude, &["claude/claude token#password"], "gh")
+        .use_secrets(
+            &served.claude,
+            &["Agents/claude/claude token#password"],
+            "gh",
+        )
         .await;
     served.allow_claude_token("gh").await;
     served
-        .use_secrets(&served.claude, &["claude/claude token#password"], "gh")
+        .use_secrets(
+            &served.claude,
+            &["Agents/claude/claude token#password"],
+            "gh",
+        )
         .await;
     let host = |token: &str| AgentHost {
         url: served.endpoint.url(),
@@ -1275,7 +1305,7 @@ async fn run_reaches_a_self_signed_host_once_told_to_trust_its_certificate() {
     let (served, pem) = self_signed().await;
     served.allow_claude_token("gh").await;
     let request = keefast_agent::UseSecrets {
-        references: vec!["claude/claude token#password".to_owned()],
+        references: vec!["Agents/claude/claude token#password".to_owned()],
         command: vec!["gh".to_owned()],
     };
     let connection = |trusting: Option<&str>| {

@@ -27,6 +27,10 @@ Agent access decisions are "on each Entry" as far as the user sees them, but the
 
 Agent pairings gain a kind, `agent` or `gateway` (ADR 0015). Gateway pairings are stored beside Agent pairings, with their token hash, for the same reason: one made on a desktop must reach the Headless host that serves the Vault. A pairing stored before kinds existed is an Agent pairing.
 
+## Update 2026-12-16: Pairing scopes have items of their own
+
+A pairing's Pairing scope (ADR 0016), the Group UUIDs it reaches besides its own subgroup, is a timed item of its own, `keefast_AGENT_SCOPE_<pairing id>`, rather than a key in the pairing's JSON, so that a scope changed on one copy of the Vault and the pairing's create right changed on another both survive a Merge. Emptying a scope leaves the item as an empty list, which a Merge keeps. A pairing stored with a list of the Agent group's subgroups and no scope item reaches those Groups while they are in the Agent group, as it always did, so existing pairings keep their reach. An older keefast ignores the scope item and reads that list, so when a scope is saved for a pairing that has one, the Groups the scope no longer holds leave the list too, and none are added: an older keefast never reaches more than the user left.
+
 ## Update 2026-12-16: a duplicated Entry starts without Access decisions
 
 Duplicating an Entry copies its custom data, except the remembered Access decisions (`KeePassXC-Browser Settings`): a site allowed the original has not been allowed the copy, so the Companion extension asks again. Whether an Entry is hidden from the browser is a property of the Entry and is copied. Agent access decisions and other Agent settings are kept in the Vault by Entry UUID (see the update of 2026-11-17), so the copy, with a new UUID, has none either.

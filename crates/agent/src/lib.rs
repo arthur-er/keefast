@@ -63,7 +63,10 @@ pub use audit::{
     AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, ClaimedFor,
     DecidingRule,
 };
-pub use scope::{Lookup, PairingScope, Readable, ReferenceError, ScopeError};
+pub use scope::{
+    GroupPathError, Lookup, PairingScope, Readable, ReferenceError, ScopeError, WHOLE_VAULT,
+    group_at_path, group_path,
+};
 pub use session::{
     AgentError, AgentReply, AgentRequest, AgentSession, CreateEntry, SecretListing,
     SecretReference, SecretValue, ServesAgents, StoreSecret, UseSecrets, VaultAccess, WrittenEntry,

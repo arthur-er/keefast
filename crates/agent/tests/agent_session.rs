@@ -71,6 +71,20 @@ impl Fixture {
         self.shared.workspace()
     }
 
+    fn group(&self, parent: GroupId, name: &str) -> GroupId {
+        self.workspace()
+            .create_group(self.vault, parent, name)
+            .unwrap()
+    }
+
+    /// Gives the pairing the Groups `scope` besides its own subgroup, in place of `shared`.
+    fn give(&self, scope: Vec<GroupId>) {
+        let id = self.session.pairing().clone();
+        self.workspace()
+            .set_agent_pairing_access(self.vault, &id, scope, false)
+            .unwrap();
+    }
+
     fn own_group(&self) -> GroupId {
         let settings = self.workspace().agent_settings(self.vault).unwrap();
         settings.pairing(self.session.pairing()).unwrap().group()
@@ -205,20 +219,226 @@ fn entries_outside_what_the_pairing_reads_never_appear() {
 }
 
 #[test]
-fn a_subgroup_outside_the_agent_group_is_never_read_even_if_the_pairing_names_it() {
+fn a_group_given_outside_the_agent_group_is_listed_and_used_with_its_subgroups() {
     let fixture = Fixture::new();
-    let elsewhere = fixture
-        .workspace()
-        .create_group(fixture.vault, fixture.groups.root, "Banking")
-        .unwrap();
-    fixture.add(elsewhere, "bank");
-    let id = fixture.session.pairing().clone();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let dev = fixture.group(fixture.groups.root, "Dev");
+    let github = fixture.group(dev, "GitHub");
+    fixture.add(dev, "staging");
+    fixture.add_entry(
+        github,
+        EntryFields {
+            title: "token".to_owned(),
+            password: SecretString::from("ghp_from_dev"),
+            ..EntryFields::default()
+        },
+    );
+    let personal = fixture.group(fixture.groups.root, "Personal");
+    fixture.add(personal, "bank");
+    fixture.give(vec![dev]);
+
+    let mut listed: Vec<String> = fixture
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|secret| secret.reference.path)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, ["Dev/GitHub/token", "Dev/staging"]);
+    assert_eq!(
+        fixture
+            .use_secrets(&["Dev/GitHub/token#password"], &["gh"])
+            .unwrap(),
+        ["ghp_from_dev"]
+    );
+    assert_eq!(
+        fixture.use_secrets(&["Personal/bank#password"], &["gh"]),
+        Err(AgentError::UnknownReference(
+            "Personal/bank#password".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn the_whole_vault_lists_every_entry_but_the_recycle_bins() {
+    let fixture = Fixture::new();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let root = fixture.groups.root;
+    let codex = fixture.groups.codex;
+    fixture.add_entry(
+        root,
+        EntryFields {
+            title: "bank".to_owned(),
+            password: SecretString::from("bank_value"),
+            ..EntryFields::default()
+        },
+    );
+    fixture.add(codex, "codex token");
+    let deleted = fixture.add(root, "deleted login");
     fixture
         .workspace()
-        .set_agent_pairing_access(fixture.vault, &id, vec![elsewhere], false)
+        .delete_entry(fixture.vault, deleted)
         .unwrap();
+    fixture.give(vec![root]);
 
-    assert_eq!(fixture.titles(), Vec::<String>::new());
+    let listed: Vec<String> = fixture
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|secret| secret.reference.path)
+        .collect();
+
+    assert!(listed.contains(&"bank".to_owned()), "{listed:?}");
+    assert!(
+        listed.contains(&"Agents/codex/codex token".to_owned()),
+        "{listed:?}"
+    );
+    assert!(
+        listed.iter().all(|path| !path.ends_with("deleted login")),
+        "{listed:?}"
+    );
+    assert_eq!(
+        fixture.use_secrets(&["bank#password"], &["gh"]).unwrap(),
+        ["bank_value"]
+    );
+    assert_eq!(
+        fixture.use_secrets(&[&format!("{}#password", deleted.to_hex())], &["gh"]),
+        Err(AgentError::UnknownReference(format!(
+            "{}#password",
+            deleted.to_hex()
+        )))
+    );
+}
+
+#[test]
+fn after_a_merge_of_copies_that_each_made_a_recycle_bin_the_whole_vault_reaches_neither_bins_entries()
+ {
+    let fixture = Fixture::new();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let root = fixture.groups.root;
+    fixture.give(vec![root]);
+    let secret = |title: &str| {
+        let entry = fixture.add_entry(
+            root,
+            EntryFields {
+                title: title.to_owned(),
+                password: SecretString::from(format!("{title} value")),
+                ..EntryFields::default()
+            },
+        );
+        fixture
+            .workspace()
+            .set_agents_may_reveal(fixture.vault, entry, true)
+            .unwrap();
+        entry
+    };
+    let kept = secret("kept");
+    let here = secret("deleted here");
+    let there = secret("deleted there");
+    {
+        let mut workspace = fixture.workspace();
+        let vault = workspace.readable_vault(fixture.vault).unwrap().vault();
+        // Neither copy has a Recycle Bin yet, so each makes its own when it deletes.
+        assert_eq!(vault.recycle_bin(), None);
+        workspace.save_vault(fixture.vault).unwrap();
+    }
+    let (mut other, other_vault) = fixture
+        ._file
+        .open(&FakeClock::at_unix_seconds(1_900_000_100));
+    other.delete_entry(other_vault, there).unwrap();
+    {
+        let mut workspace = fixture.workspace();
+        workspace.delete_entry(fixture.vault, here).unwrap();
+        workspace.save_vault(fixture.vault).unwrap();
+    }
+    // The other copy saves over this one's file, Merging it and its Recycle Bin in.
+    other.save_vault(other_vault).unwrap();
+    let merged = other.readable_vault(other_vault).unwrap().vault();
+    assert!(merged.entry(here).is_some() && merged.entry(there).is_some());
+
+    let reopened = fixture
+        ._file
+        .open(&FakeClock::at_unix_seconds(1_900_000_200));
+    for (workspace, vault) in [(other, other_vault), reopened] {
+        let vault = SharedVault::new(workspace, vault);
+        let listed: Vec<String> = fixture
+            .session
+            .handle(&*vault, AgentRequest::ListSecrets)
+            .unwrap()
+            .into_secrets()
+            .into_iter()
+            .map(|secret| secret.reference.path)
+            .collect();
+        assert!(listed.contains(&"kept".to_owned()), "{listed:?}");
+        assert!(
+            listed.iter().all(|path| !path.starts_with("deleted")
+                && !path.ends_with("deleted here")
+                && !path.ends_with("deleted there")),
+            "{listed:?}"
+        );
+
+        let use_secret = |reference: &str| {
+            let request = AgentRequest::UseSecrets(UseSecrets {
+                references: vec![reference.to_owned()],
+                command: vec!["gh".to_owned()],
+            });
+            fixture.session.handle(&*vault, request).map(|_| ())
+        };
+        let reveal = |reference: &str| {
+            fixture
+                .session
+                .handle(&*vault, AgentRequest::Reveal(reference.to_owned()))
+                .map(|_| ())
+        };
+        assert_eq!(use_secret("kept#password"), Ok(()));
+        assert_eq!(use_secret(&format!("{}#password", kept.to_hex())), Ok(()));
+        fixture.approver.answer(Approval::Allow { remember: false });
+        assert_eq!(reveal("kept#password"), Ok(()));
+        for (deleted, title) in [(here, "deleted here"), (there, "deleted there")] {
+            for reference in [
+                format!("{}#password", deleted.to_hex()),
+                format!("Recycle Bin/{title}#password"),
+            ] {
+                let unknown = Err(AgentError::UnknownReference(reference.clone()));
+                assert_eq!(use_secret(&reference), unknown);
+                assert_eq!(reveal(&reference), unknown);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_path_is_ambiguous_only_among_the_entries_in_scope() {
+    let fixture = Fixture::new();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let dev = fixture.group(fixture.groups.root, "Dev");
+    let other_dev = fixture.group(fixture.groups.root, "Dev");
+    for (group, value) in [(dev, "in_scope"), (other_dev, "out_of_scope")] {
+        fixture.add_entry(
+            group,
+            EntryFields {
+                title: "token".to_owned(),
+                password: SecretString::from(value),
+                ..EntryFields::default()
+            },
+        );
+    }
+    fixture.give(vec![dev]);
+
+    assert_eq!(
+        fixture
+            .use_secrets(&["Dev/token#password"], &["gh"])
+            .unwrap(),
+        ["in_scope"]
+    );
+
+    fixture.give(vec![dev, other_dev]);
+    assert_eq!(
+        fixture.use_secrets(&["Dev/token#password"], &["gh"]),
+        Err(AgentError::AmbiguousReference(
+            "Dev/token#password".to_owned()
+        ))
+    );
 }
 
 #[test]
@@ -268,7 +488,7 @@ fn a_listed_secret_has_its_metadata_and_references_but_never_its_notes() {
         secret.reference,
         SecretReference {
             uuid: entry.to_hex(),
-            path: "claude/GitHub".to_owned(),
+            path: "Agents/claude/GitHub".to_owned(),
         }
     );
     let json = serde_json::to_string(&secret).unwrap();
@@ -321,9 +541,9 @@ fn an_allowed_program_gets_the_values_its_secret_references_name() {
 
     let values = fixture.use_secrets(
         &[
-            "claude/GitHub#password",
+            "Agents/claude/GitHub#password",
             &format!("{}#username", github.to_hex()),
-            "claude/GitHub#API key",
+            "Agents/claude/GitHub#API key",
         ],
         &["gh", "auth", "status"],
     );
@@ -340,8 +560,8 @@ fn a_program_is_known_by_its_executables_name_wherever_it_is() {
     let github = fixture.add_secret("GitHub", "ghp_token_value");
     fixture.decide(github, "gh", AgentDecision::Allow);
 
-    let unix = fixture.use_secrets(&["claude/GitHub#password"], &["/usr/bin/gh"]);
-    let windows = fixture.use_secrets(&["claude/GitHub#password"], &["C:\\Tools\\gh.exe"]);
+    let unix = fixture.use_secrets(&["Agents/claude/GitHub#password"], &["/usr/bin/gh"]);
+    let windows = fixture.use_secrets(&["Agents/claude/GitHub#password"], &["C:\\Tools\\gh.exe"]);
 
     assert_eq!(unix.unwrap(), ["ghp_token_value"]);
     assert_eq!(windows.unwrap(), ["ghp_token_value"]);
@@ -357,10 +577,11 @@ fn a_reference_to_a_secret_the_pairing_cant_read_is_unknown_and_named() {
     fixture.add(root, "bank");
 
     for reference in [
-        "codex/codex token#password".to_owned(),
+        "Agents/codex/codex token#password".to_owned(),
         format!("{}#password", theirs.to_hex()),
         "../bank#password".to_owned(),
-        "claude/nothing here#password".to_owned(),
+        "Agents/claude/nothing here#password".to_owned(),
+        "bank#password".to_owned(),
     ] {
         let error = fixture.use_secrets(&[&reference], &["gh"]).unwrap_err();
         assert_eq!(error, AgentError::UnknownReference(reference.clone()));
@@ -376,12 +597,12 @@ fn a_path_that_matches_two_entries_is_ambiguous() {
     fixture.add_secret("GitHub", "two");
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["gh"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
         .unwrap_err();
 
     assert_eq!(
         error,
-        AgentError::AmbiguousReference("claude/GitHub#password".to_owned())
+        AgentError::AmbiguousReference("Agents/claude/GitHub#password".to_owned())
     );
 }
 
@@ -393,15 +614,15 @@ fn a_reference_to_a_field_the_entry_lacks_or_without_a_field_is_refused() {
 
     assert_eq!(
         fixture
-            .use_secrets(&["claude/GitHub#Recovery codes"], &["gh"])
+            .use_secrets(&["Agents/claude/GitHub#Recovery codes"], &["gh"])
             .unwrap_err(),
-        AgentError::UnknownField("claude/GitHub#Recovery codes".to_owned())
+        AgentError::UnknownField("Agents/claude/GitHub#Recovery codes".to_owned())
     );
     assert_eq!(
         fixture
-            .use_secrets(&["claude/GitHub"], &["gh"])
+            .use_secrets(&["Agents/claude/GitHub"], &["gh"])
             .unwrap_err(),
-        AgentError::NoField("claude/GitHub".to_owned())
+        AgentError::NoField("Agents/claude/GitHub".to_owned())
     );
 }
 
@@ -412,13 +633,13 @@ fn allowing_gh_doesnt_allow_curl() {
     fixture.decide(github, "gh", AgentDecision::Allow);
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["curl"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["curl"])
         .unwrap_err();
 
     assert_eq!(
         error,
         AgentError::NotAllowed {
-            reference: "claude/GitHub#password".to_owned(),
+            reference: "Agents/claude/GitHub#password".to_owned(),
             program: "curl".to_owned(),
         }
     );
@@ -432,7 +653,7 @@ fn a_remembered_deny_wins_over_an_allowing_default_agent_policy() {
     fixture.decide(github, "gh", AgentDecision::Deny);
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["gh"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
         .unwrap_err();
 
     assert!(matches!(error, AgentError::Denied { .. }), "{error:?}");
@@ -442,7 +663,7 @@ fn a_remembered_deny_wins_over_an_allowing_default_agent_policy() {
 fn without_a_decision_the_default_agent_policy_answers() {
     let fixture = Fixture::new();
     fixture.add_secret("GitHub", "ghp_token_value");
-    let reference = ["claude/GitHub#password"];
+    let reference = ["Agents/claude/GitHub#password"];
 
     // Ask, with no Approver connected: denied, saying how to allow it.
     let asked = fixture.use_secrets(&reference, &["gh"]).unwrap_err();
@@ -485,7 +706,7 @@ fn shells_and_interpreters_are_never_allowed_by_a_decision_or_the_default_agent_
     ] {
         let error = fixture
             .use_secrets(
-                &["claude/GitHub#password"],
+                &["Agents/claude/GitHub#password"],
                 &[program, "-c", "echo $GH_TOKEN"],
             )
             .unwrap_err();
@@ -529,7 +750,7 @@ fn a_use_without_a_program_is_refused() {
 
     assert_eq!(
         fixture
-            .use_secrets(&["claude/GitHub#password"], &[])
+            .use_secrets(&["Agents/claude/GitHub#password"], &[])
             .unwrap_err(),
         AgentError::NoProgram
     );
@@ -545,12 +766,15 @@ fn every_use_and_list_is_audited_with_its_outcome_but_never_a_value() {
     fixture.list().unwrap();
     fixture
         .use_secrets(
-            &["claude/GitHub#password", "claude/GitHub#API key"],
+            &[
+                "Agents/claude/GitHub#password",
+                "Agents/claude/GitHub#API key",
+            ],
             &["gh", "auth"],
         )
         .unwrap();
     fixture
-        .use_secrets(&["claude/npm#password"], &["npm", "publish"])
+        .use_secrets(&["Agents/claude/npm#password"], &["npm", "publish"])
         .unwrap_err();
 
     let records = fixture.audit.records();
@@ -623,7 +847,10 @@ fn a_use_that_would_ask_prompts_the_approver_with_the_pairing_the_entry_and_the_
     fixture.approver.answer(Approval::Allow { remember: false });
 
     let values = fixture
-        .use_secrets(&["claude/GitHub#password"], &["/usr/bin/gh", "pr", "list"])
+        .use_secrets(
+            &["Agents/claude/GitHub#password"],
+            &["/usr/bin/gh", "pr", "list"],
+        )
         .unwrap();
 
     assert_eq!(values, ["ghp_token_value"]);
@@ -633,7 +860,7 @@ fn a_use_that_would_ask_prompts_the_approver_with_the_pairing_the_entry_and_the_
             pairing: "claude".to_owned(),
             entry_uuid: github.to_hex(),
             entry_title: "GitHub".to_owned(),
-            reference: "claude/GitHub#password".to_owned(),
+            reference: "Agents/claude/GitHub#password".to_owned(),
             program: "gh".to_owned(),
             command: vec!["/usr/bin/gh".to_owned(), "pr".to_owned(), "list".to_owned()],
             can_remember: true,
@@ -647,7 +874,7 @@ fn a_use_that_would_ask_prompts_the_approver_with_the_pairing_the_entry_and_the_
 fn an_allow_once_asks_again_next_time_and_a_remembered_allow_doesnt() {
     let fixture = Fixture::new();
     fixture.add_secret("GitHub", "ghp_token_value");
-    let reference = ["claude/GitHub#password"];
+    let reference = ["Agents/claude/GitHub#password"];
     fixture.approver.answer(Approval::Allow { remember: false });
     fixture.approver.answer(Approval::Allow { remember: true });
 
@@ -673,7 +900,7 @@ fn an_allow_once_asks_again_next_time_and_a_remembered_allow_doesnt() {
 fn a_deny_at_the_prompt_refuses_and_a_remembered_one_refuses_without_asking_again() {
     let fixture = Fixture::new();
     fixture.add_secret("GitHub", "ghp_token_value");
-    let reference = ["claude/GitHub#password"];
+    let reference = ["Agents/claude/GitHub#password"];
     fixture.approver.answer(Approval::Deny { remember: false });
     fixture.approver.answer(Approval::Deny { remember: true });
 
@@ -685,7 +912,7 @@ fn a_deny_at_the_prompt_refuses_and_a_remembered_one_refuses_without_asking_agai
         assert_eq!(
             error,
             AgentError::Denied {
-                reference: "claude/GitHub#password".to_owned(),
+                reference: "Agents/claude/GitHub#password".to_owned(),
                 program: "gh".to_owned(),
             }
         );
@@ -700,13 +927,13 @@ fn an_unanswered_prompt_is_denied_and_the_agent_is_told_why() {
     fixture.approver.answer(Approval::Unanswered);
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["gh"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
         .unwrap_err();
 
     assert_eq!(
         error,
         AgentError::Unanswered {
-            reference: "claude/GitHub#password".to_owned(),
+            reference: "Agents/claude/GitHub#password".to_owned(),
             program: "gh".to_owned(),
         }
     );
@@ -719,7 +946,7 @@ fn with_no_approver_online_a_use_that_would_ask_is_denied_at_once_and_the_agent_
     fixture.add_secret("GitHub", "ghp_token_value");
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["gh"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
         .unwrap_err();
 
     assert!(matches!(error, AgentError::NotAllowed { .. }), "{error:?}");
@@ -737,10 +964,10 @@ fn a_shell_asks_every_time_and_its_prompt_cant_be_remembered() {
     fixture.approver.answer(Approval::Allow { remember: false });
 
     fixture
-        .use_secrets(&["claude/GitHub#password"], &command)
+        .use_secrets(&["Agents/claude/GitHub#password"], &command)
         .unwrap();
     fixture
-        .use_secrets(&["claude/GitHub#password"], &command)
+        .use_secrets(&["Agents/claude/GitHub#password"], &command)
         .unwrap();
 
     let prompts = fixture.approver.prompts();
@@ -763,7 +990,7 @@ fn a_vault_locked_while_the_approver_is_asked_answers_locked() {
     });
 
     let error = fixture
-        .use_secrets(&["claude/GitHub#password"], &["gh"])
+        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
         .unwrap_err();
 
     assert_eq!(error, AgentError::Locked);
@@ -780,7 +1007,7 @@ fn what_the_approver_answered_is_audited() {
         Approval::NoApprover,
     ] {
         fixture.approver.answer(answer);
-        let _ = fixture.use_secrets(&["claude/GitHub#password"], &["gh"]);
+        let _ = fixture.use_secrets(&["Agents/claude/GitHub#password"], &["gh"]);
     }
 
     let outcomes: Vec<(AuditOutcome, Option<String>)> = fixture
