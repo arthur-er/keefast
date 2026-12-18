@@ -237,11 +237,11 @@ Only the nearest Group carrying a Standing approval for the pairing counts. An a
 Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
 An approval written by a later keefast that this one can't read in full allows nothing and,
 like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
-Removing an approval holds from the next request, once the host has Merged the Vault file, as
-long as the machines' clocks agree: a Merge keeps the newer change by each machine's clock, so a
-removal made on a machine whose clock is behind can lose to the older approval
-([#245](https://github.com/arthur-er/keefast/issues/245)). An end date is checked against each
-host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
+Removing an approval holds from the next request, once the host has Merged the Vault file. A
+removal is timed after the approval it removes, so it wins the Merge even when made on a machine
+whose clock is behind the one that gave the approval (ADR 0005, update 2026-12-17); only two
+changes made on copies that never saw each other's go by their clocks. An end date is checked
+against each host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
 until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
 so a Merge keeps those given on different desktops.
 
