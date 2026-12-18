@@ -506,7 +506,9 @@ What the switch never reaches, whatever a Standing approval says:
   another pairing's own subgroup or a Group nested in one, not the subgroup a revoked pairing
   left behind, and not a Group someone made there by hand: only the pairing whose subgroup it is
   writes there, so a new pairing given a revoked one's name finds nothing planted in its
-  subgroup. A pairing still reads all of these if its scope holds them.
+  subgroup. Where one pairing's own subgroup is moved into another's, the nearer one decides:
+  `Agents/claude/codex` and all in it is codex's alone, not claude's. A pairing still reads all
+  of these if its scope holds them.
 - **Where an Entry is for.** Outside its own subgroup, a pairing never changes an Entry's `url`
   or the other URLs KeePassXC keeps in `KP2A_URL…` fields, which browser filling and Gateways
   read to decide where its password goes: you change those in keefast. It may set the password,
@@ -516,6 +518,9 @@ What the switch never reaches, whatever a Standing approval says:
   many of the oldest versions go, and when the version the change replaces can't be kept either,
   as when the Entry alone is bigger than the history holds or the Vault keeps no history, it says
   plainly that the change can't be undone from history. With no Approver online it is refused.
+  In its own subgroup a change that drops versions goes ahead unasked, as it always did, but a
+  prompt shown there for another reason, such as an Entry marked Always ask, says what goes
+  just the same.
 
 Anywhere, its own subgroup included, a title or the name of a new field must be one line,
 without characters that show as nothing or reorder the text around them, and at most 512
@@ -525,7 +530,9 @@ and a generated passphrase's separator is at most 16 characters. A field the Ent
 is always named by its exact name.
 
 Outside its own subgroup, a title written by `store` must also have no spaces at either end
-(`create_entry` trims them, as it always has). A new title that reads as an Entry's in the same
+(`create_entry` trims them, as it always has), and a Gateway's login title may not have a `/`
+or a character that reads as one, which `POST /logins` would otherwise turn into a path to
+another Group; in its own subgroup a login's title may still have one, as before. A new title that reads as an Entry's in the same
 Group is refused as the same title is, and so is a new field whose name reads like one of the
 Entry's own fields or another field it has. Names are compared as Unicode reads them:
 compatibility composition, then case folding, then spaces collapsed, so `GITHUB`, `GitHub`,
@@ -549,10 +556,11 @@ it is refused. If the switch is turned off, the pairing revoked or the host lock
 prompt waits, nothing is written. For the Entry itself, when the answer comes:
 
 - **Its title or its Group's path is no longer what the prompt showed**, renamed or moved,
-  whether the pairing named it by path or by UUID: nothing is written, and the refusal says the
+  even to a title that reads like the old one, whether the pairing named it by path or by UUID:
+  nothing is written, and the refusal says the
   Entry changed while asked (`changed` for a gateway). Another Entry taking its path is refused
   the same way, and so is a change that would by then push more out of its history than the
-  prompt said.
+  prompt said, wherever the prompt was shown, its own subgroup included.
 - **You edited something else of it** while the prompt waited: the allowed write goes ahead on
   top of your edit, which stays in the Entry's history.
 - **It was hidden from Agents, put in the Recycle Bin or taken out of the scope**: nothing is

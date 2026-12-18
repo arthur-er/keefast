@@ -139,6 +139,8 @@ when the change can't be undone from history. Unless you allow it, the write ans
 the login's title or its Group's path was no longer what the prompt showed. Under the Agent group
 it writes only in its own subgroup (`not_writable` anywhere else there). `POST /logins` then takes a `group`, the
 Group's path from the root Group or its UUID; one the pairing doesn't reach answers `not_found`.
+Outside its own subgroup, a login's title can't have a `/` (`invalid_input`): name the Group as
+`group` instead.
 `whoami`'s `canWriteInScope` says whether the switch is on. Groups and Entries Hidden from
 Agents are never written, and nothing is deleted.
 

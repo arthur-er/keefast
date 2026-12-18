@@ -321,6 +321,18 @@ impl GatewaySession {
             let scope = PairingScope::open(workspace, id, self.pairing(), PairingKind::Gateway)?;
             let (group, own, group_path) =
                 self.login_group(workspace, &scope, call, request.group.as_deref())?;
+            // Outside its own subgroup, which main let a title hold a / in, a / would read as a
+            // Group's: `CI/x` in `Dev` has the path of an `x` in `Dev/CI`.
+            if !own && names::has_slash(&fields.title) {
+                return Err(self.refuse_input(
+                    workspace,
+                    pairing,
+                    call,
+                    None,
+                    "a login's title outside the pairing's own subgroup can't have a / or a \
+                     character that reads as one: name its Group as `group` instead",
+                ));
+            }
             // Outside its own subgroup, a new login's title is told apart from the others there.
             if !own && title_taken(&scope, group, &fields.title) {
                 return Err(self.refuse_input(
@@ -427,17 +439,15 @@ impl GatewaySession {
                     return Err(self.refuse_input(workspace, pairing, call, audited, reason));
                 }
             }
-            // Only outside its own subgroup does a change ask before it drops a version.
-            let loss = match readable.own {
-                true => HistoryLoss::default(),
-                false => scope
-                    .vault()
-                    .update_history_loss(entry.id(), &changed)
-                    .unwrap_or(HistoryLoss {
-                        dropped: 0,
-                        replaced_lost: true,
-                    }),
-            };
+            // What the change drops, so any prompt shown says so; it asks for that alone only
+            // outside the own subgroup ([`decide_write`](crate::decision)).
+            let loss = scope
+                .vault()
+                .update_history_loss(entry.id(), &changed)
+                .unwrap_or(HistoryLoss {
+                    dropped: 0,
+                    replaced_lost: true,
+                });
             let target = Target {
                 written: Written::Entry(entry.id()),
                 own: readable.own,
@@ -527,6 +537,9 @@ impl GatewaySession {
     ) -> Result<Decided, GatewayError> {
         let pairing = scope.pairing();
         if let Some(asked) = asked {
+            // A gateway's create never asks, every Group it reaches standing as its approval, and
+            // it changes a login named by UUID only, so today the target is always the one asked
+            // about; this keeps it so, should either change.
             let changed = if asked.written != target.written {
                 "the Group had left the pairing's reach, or another had taken its place"
             } else if target.path != asked.path {

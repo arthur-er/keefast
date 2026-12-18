@@ -537,6 +537,7 @@ impl AgentSession {
                     }
                 }
             }
+            self.still_as_shown(workspace, &scope, write, &target)?;
             self.check_new_title(workspace, &scope, write, &target)?;
             // Generated before anything is asked, so a recipe that can't make one fails first.
             let password = match &request.password {
@@ -728,10 +729,11 @@ impl AgentSession {
                     pairing,
                     write,
                     Refusal::of("the reference names no field"),
-                    AgentError::NoField(reference.to_owned()),
+                    AgentError::NoField(one_line(reference, MAX_SHOWN_REFERENCE)),
                 ));
             };
             let target = self.target(workspace, &scope, reference, name, write)?;
+            self.still_as_shown(workspace, &scope, write, &target)?;
             self.check_new_title(workspace, &scope, write, &target)?;
             let bad = |message: String| {
                 self.refuse_bad(workspace, pairing, write, target.audited(), message)
@@ -780,17 +782,15 @@ impl AgentSession {
                     }
                     let mut changed = fields.clone();
                     field.set(&mut changed, value);
-                    // Only outside its own subgroup does a change ask before it drops a version.
-                    let loss = match own {
-                        true => HistoryLoss::default(),
-                        false => scope
-                            .vault()
-                            .update_history_loss(*entry, &changed)
-                            .unwrap_or(HistoryLoss {
-                                dropped: 0,
-                                replaced_lost: true,
-                            }),
-                    };
+                    // What the change drops, so any prompt shown says so; it asks for that alone
+                    // only outside the own subgroup ([`decide_write`](crate::decision)).
+                    let loss = scope
+                        .vault()
+                        .update_history_loss(*entry, &changed)
+                        .unwrap_or(HistoryLoss {
+                            dropped: 0,
+                            replaced_lost: true,
+                        });
                     (Some(changed), loss)
                 }
                 Target::New { .. } => (None, HistoryLoss::default()),
@@ -863,10 +863,12 @@ impl AgentSession {
         let refuse = |refusal: Refusal<'_>, error: AgentError| {
             self.refuse(workspace, pairing, write, refusal, error)
         };
+        // What the pairing named, as its errors echo it.
+        let shown = || one_line(reference, MAX_SHOWN_REFERENCE);
         let outside = |entry: Option<(EntryId, &str)>| {
             refuse(
                 Refusal::of(OUTSIDE).on(entry),
-                AgentError::NotOwnEntry(reference.to_owned()),
+                AgentError::NotOwnEntry(shown()),
             )
         };
         match scope.find(name) {
@@ -883,11 +885,11 @@ impl AgentSession {
             Ok(found) => Err(outside(Some((found.entry.id(), found.entry.title())))),
             Err(Lookup::Ambiguous) => Err(refuse(
                 Refusal::of("more than one Entry is at that path"),
-                AgentError::AmbiguousReference(reference.to_owned()),
+                AgentError::AmbiguousReference(shown()),
             )),
             Err(Lookup::Unknown) if EntryId::from_hex(name).is_some() => Err(refuse(
                 Refusal::of(NOT_REACHED),
-                AgentError::UnknownReference(reference.to_owned()),
+                AgentError::UnknownReference(shown()),
             )),
             Err(Lookup::Unknown) => {
                 if let Some(title) = scope.new_title(name) {
@@ -922,11 +924,11 @@ impl AgentSession {
                         }),
                     Err(Lookup::Ambiguous) => Err(refuse(
                         Refusal::of("more than one Group is at that path"),
-                        AgentError::AmbiguousReference(reference.to_owned()),
+                        AgentError::AmbiguousReference(shown()),
                     )),
                     Err(Lookup::Unknown) => Err(refuse(
                         Refusal::of(NOT_REACHED),
-                        AgentError::UnknownReference(reference.to_owned()),
+                        AgentError::UnknownReference(shown()),
                     )),
                 }
             }
@@ -962,6 +964,52 @@ impl AgentSession {
         Err(self.refuse_bad(workspace, pairing, write, None, message))
     }
 
+    /// Once the user was asked (`write.answered`), refuses `target` unless it is the Entry the
+    /// prompt showed, by the same title and Group path, or a new one at that path, checked before
+    /// anything else of the write so that a rename meanwhile answers as one.
+    fn still_as_shown(
+        &self,
+        workspace: &Workspace,
+        scope: &PairingScope<'_>,
+        write: &Write<'_>,
+        target: &Target,
+    ) -> Result<(), AgentError> {
+        let Some(asked) = write.answered else {
+            return Ok(());
+        };
+        let pairing = scope.pairing();
+        // The Entry it was to change has left the pairing's reach: told of as unknown, as any
+        // Entry it doesn't reach is.
+        if let Written::Entry(entry) = asked.written
+            && scope.entry(entry).is_none()
+        {
+            return Err(self.refuse(
+                workspace,
+                pairing,
+                write,
+                Refusal::of(NOT_REACHED),
+                AgentError::UnknownReference(one_line(write.reference, MAX_SHOWN_REFERENCE)),
+            ));
+        }
+        let written = target.written();
+        let changed = if target.path() != asked.path
+            || matches!(written, Written::NewIn(_)) != matches!(asked.written, Written::NewIn(_))
+        {
+            "the Entry's title or its Group's path was no longer what the prompt showed"
+        } else if asked.written != written {
+            "another Entry had taken its place"
+        } else {
+            return Ok(());
+        };
+        Err(self.refuse(
+            workspace,
+            pairing,
+            write,
+            Refusal::of(changed).on(target.audited()),
+            AgentError::ChangedWhileAsked(target.path().to_owned()),
+        ))
+    }
+
     /// Decides a write of `target` that sets `fields`, by the write decision, `loss` saying what
     /// it pushes out of the Entry's history; or, once the user was asked (`write.answered`),
     /// writes it if it is still what they were shown, never deciding it afresh, so that an
@@ -980,42 +1028,24 @@ impl AgentSession {
         let pairing = scope.pairing();
         let path = target.path().to_owned();
         if let Some(asked) = write.answered {
-            // The Entry it was to change has left the pairing's reach: told of as unknown, as any
-            // Entry it doesn't reach is.
-            if let Written::Entry(entry) = asked.written
-                && scope.entry(entry).is_none()
-            {
+            self.still_as_shown(workspace, scope, write, target)?;
+            if loss.exceeds(&asked.loss) {
+                let refusal = Refusal::of(
+                    "it would by then push more out of the Entry's history than the prompt said",
+                )
+                .on(target.audited());
                 return Err(self.refuse(
                     workspace,
                     pairing,
                     write,
-                    Refusal::of(NOT_REACHED),
-                    AgentError::UnknownReference(one_line(write.reference, MAX_SHOWN_REFERENCE)),
+                    refusal,
+                    AgentError::ChangedWhileAsked(path),
                 ));
             }
-            let changed = if target.path() != asked.path
-                || matches!(written, Written::NewIn(_))
-                    != matches!(asked.written, Written::NewIn(_))
-            {
-                "the Entry's title or its Group's path was no longer what the prompt showed"
-            } else if asked.written != written {
-                "another Entry had taken its place"
-            } else if loss.exceeds(&asked.loss) {
-                "it would by then push more out of the Entry's history than the prompt said"
-            } else {
-                return Ok(Decided::Write(Allowed {
-                    by: Some(asked.by),
-                    reason: Some("allowed once at a prompt"),
-                }));
-            };
-            let refusal = Refusal::of(changed).on(target.audited());
-            return Err(self.refuse(
-                workspace,
-                pairing,
-                write,
-                refusal,
-                AgentError::ChangedWhileAsked(path),
-            ));
+            return Ok(Decided::Write(Allowed {
+                by: Some(asked.by),
+                reason: Some("allowed once at a prompt"),
+            }));
         }
         let decision =
             decision::decide_write(scope, written, target.own(), loss.drops(), workspace.now());

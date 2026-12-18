@@ -412,6 +412,38 @@ fn with_no_history_kept_a_change_says_the_version_it_replaces_is_lost() {
 }
 
 #[test]
+fn a_change_whose_replaced_version_can_no_longer_be_kept_drops_more_than_was_said() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let id = edited_entry(&mut vault, 0);
+    let said = vault.update_history_loss(id, &fields("pw-1")).unwrap();
+    assert_eq!(said, loss(0, false));
+    // Meanwhile the Entry grows past what the history holds, and its history is cleared: the
+    // change drops no earlier version, but can't keep the one it replaces.
+    let huge = EntryFields {
+        notes: "n".repeat(7 * 1024 * 1024),
+        ..fields("pw-0")
+    };
+    vault.update_entry(id, &huge, at(1)).unwrap();
+    vault.delete_entry_versions(id, &[0]).unwrap();
+
+    let now = vault
+        .update_history_loss(
+            id,
+            &EntryFields {
+                notes: huge.notes.clone(),
+                ..fields("pw-1")
+            },
+        )
+        .unwrap();
+    assert_eq!(now, loss(0, true));
+    assert!(now.exceeds(&said));
+    assert!(!said.exceeds(&now));
+    assert!(!now.exceeds(&now));
+    assert!(loss(2, false).exceeds(&loss(1, true)));
+    assert!(!loss(1, true).exceeds(&loss(2, true)));
+}
+
+#[test]
 fn a_change_to_an_entry_already_over_the_count_says_every_version_it_drops() {
     let mut vault = with_history_max_items(&open(KEEPASSXC_KDBX4), 20);
     let id = edited_entry(&mut vault, 15);

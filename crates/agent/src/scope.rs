@@ -73,8 +73,8 @@ pub struct Readable<'v> {
     /// Whether it is directly in the pairing's own subgroup, so the pairing may write it.
     pub own: bool,
     /// Whether it is anywhere under the Agent group but in the pairing's own subgroup, where
-    /// "may write in its scope" never writes: in another pairing's own subgroup, one a revoked
-    /// pairing left, or any other Group there.
+    /// "may write in its scope" never writes: in another pairing's own subgroup, even one
+    /// nested in this pairing's, one a revoked pairing left, or any other Group there.
     pub others: bool,
 }
 
@@ -88,7 +88,8 @@ pub struct ReachedGroup {
     /// Whether it is the pairing's own subgroup, in the Agent group.
     pub own: bool,
     /// Whether it is the Agent group itself, or any Group under it but the pairing's own
-    /// subgroup and the Groups in that, where "may write in its scope" never writes.
+    /// subgroup and the Groups in that up to another pairing's own subgroup nested there, where
+    /// "may write in its scope" never writes.
     pub others: bool,
 }
 
@@ -129,7 +130,7 @@ impl<'v> PairingScope<'v> {
             groups: Vec::new(),
             own_path: None,
         };
-        walk.group(vault.root(), None, false, false, false);
+        walk.group(vault.root(), None, false, false, None);
         let Walk {
             readable,
             groups,
@@ -425,15 +426,16 @@ struct Walk<'v, 'p> {
 impl<'v> Walk<'v, '_> {
     /// Walks `group`, whose path is `parent_path` and its name, or `None` for the root Group,
     /// whose path is empty. `parent_read` says a Group above it is in scope, `in_agent_group`
-    /// that one above it is the Agent group, and `in_own` that one above it is the pairing's own
-    /// subgroup.
+    /// that one above it is the Agent group, and `in_own` whether the nearest pairing's own
+    /// subgroup above it is this pairing's (`Some(true)`), another's (`Some(false)`), or there is
+    /// none (`None`).
     fn group(
         &mut self,
         group: &'v Group,
         parent_path: Option<&str>,
         parent_read: bool,
         in_agent_group: bool,
-        in_own: bool,
+        in_own: Option<bool>,
     ) {
         // Neither the Recycle Bin nor a Group Hidden from Agents is walked into: no pairing
         // reaches them, their subgroups or any of their Entries, nor finds its own subgroup
@@ -450,8 +452,23 @@ impl<'v> Walk<'v, '_> {
         // Its own subgroup counts as its own only while it is in the Agent group, as it was
         // made: moved out, it is just another Group.
         let own = in_agent_group && group.id() == self.pairing.group();
-        let in_own = in_own || own;
-        let others = !in_own && (in_agent_group || self.agent_group == Some(group.id()));
+        // Under the Agent group, the nearest pairing's own subgroup decides for itself and all
+        // beneath it, down to the next one: another pairing's own subgroup nested in this one's
+        // is that pairing's alone, and this one's nested in another's is this one's.
+        let anothers = in_agent_group
+            && !own
+            && self
+                .settings
+                .pairings()
+                .iter()
+                .any(|pairing| pairing.group() == group.id());
+        let in_own = match (own, anothers) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => in_own,
+        };
+        let others =
+            in_own != Some(true) && (in_agent_group || self.agent_group == Some(group.id()));
         if own {
             self.own_path = Some(path.clone());
         }
