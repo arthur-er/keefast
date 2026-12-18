@@ -174,6 +174,13 @@ pub enum AgentSettingsError {
     PairingNotFound,
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
+    /// "May write in its scope" turned on for a pairing that doesn't create Entries, for which
+    /// it would do nothing.
+    #[error(
+        "this pairing doesn't create Entries: let it create Entries in its own subgroup first, \
+         then let it write in its scope"
+    )]
+    NoCreateRight,
     /// A Standing approval goes only on a Group the Agent pairing reaches.
     #[error("a Standing approval goes on a Group of the pairing's Pairing scope")]
     NotInPairingScope,
@@ -1118,6 +1125,14 @@ impl AgentSettingsExt for Workspace {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
             items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         }
+        // Without the create right, "may write in its scope" does nothing: it is turned off with
+        // it, so giving the right back later doesn't bring it back unasked.
+        if !can_create && pairing.writes_in_scope {
+            items.push(item(
+                format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0),
+                false.to_string(),
+            ));
+        }
         if !items.is_empty() {
             self.set_vault_custom_data(vault, &items)?;
         }
@@ -1139,6 +1154,11 @@ impl AgentSettingsExt for Workspace {
         // Never turned on and still not: nothing to write.
         if pairing.writes_in_scope == on {
             return Ok(());
+        }
+        // Turning it off is always taken, so a pairing that lost the create right can still be
+        // cleared of it.
+        if on && !pairing.can_create() {
+            return Err(AgentSettingsError::NoCreateRight);
         }
         let key = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
         Ok(self.set_vault_custom_data(vault, &[item(key, on.to_string())])?)

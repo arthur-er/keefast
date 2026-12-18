@@ -499,7 +499,7 @@ describe("an Agent host's prompt", () => {
 });
 
 describe("an Agent host's prompt to write", () => {
-  const change = { action: "store", fields: ["password"], newIn: null };
+  const change = { action: "store", fields: ["password"], newIn: null, dropsHistory: false };
 
   it("names the pairing, the Entry and the fields it changes, never a value, and keeps history", () => {
     show(agent({ program: "store", command: ["store", "Infra/Cloudflare"], entryTitle: "Cloudflare", reference: "Infra/Cloudflare", canRemember: false, write: change }));
@@ -520,13 +520,13 @@ describe("an Agent host's prompt to write", () => {
         entryTitle: "Fly.io",
         reference: "Infra/Fly.io",
         canRemember: false,
-        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra" },
+        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra", dropsHistory: false },
       }),
     );
 
     expect(screen.getByRole("alertdialog", { name: "Let claude create “Fly.io”?" })).toBeTruthy();
     expect(screen.getByText("Infra")).toBeTruthy();
-    expect(screen.getByText("title, username, password")).toBeTruthy();
+    for (const field of ["title", "username", "password"]) expect(screen.getByText(field).tagName).toBe("CODE");
     expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
   });
 
@@ -538,6 +538,56 @@ describe("an Agent host's prompt to write", () => {
     expect(title).not.toMatch(/[\n\u202e]/);
     expect(title).toContain("…");
     expect(title.length).toBeLessThan(120);
+  });
+
+  it("shows each field's name on its own, so none run together, and counts those past eight", () => {
+    const fields = ["a, b", ...Array.from({ length: 11 }, (_, at) => `field ${at}`)];
+    show(agent({ canRemember: false, write: { ...change, fields } }));
+
+    expect(screen.getByText("a, b").tagName).toBe("CODE");
+    expect(screen.getByText("field 6")).toBeTruthy();
+    expect(screen.queryByText("field 7")).toBeNull();
+    expect(screen.getByText(/and 4 more/)).toBeTruthy();
+  });
+
+  it("cuts each field's name, the reference, the new Entry's Group and the pairing to one printable line", () => {
+    show(
+      agent({
+        pairing: "cl\naude\u202e" + "p".repeat(100),
+        reference: "Infra/\u200bFly\nio",
+        entryTitle: "Fly.io",
+        canRemember: false,
+        write: { action: "create", fields: ["tok\nen\u202e"], newIn: "In\nfra\u2066", dropsHistory: false },
+      }),
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).not.toMatch(/[\n\u200b\u202e\u2066]/);
+    expect(screen.getByText("tok en")).toBeTruthy();
+    expect(screen.getByText("Infra/ Fly io")).toBeTruthy();
+    expect(screen.getByText("In fra")).toBeTruthy();
+    expect(dialog.textContent).toContain("…");
+  });
+
+  it("warns that a change which drops the oldest version of the history does so, and asks every time", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsHistory: true } }));
+
+    expect(screen.getByText(/history is full: keeping the version this replaces drops its/)).toBeTruthy();
+    expect(screen.getByText(/asks about every change that would drop a version/)).toBeTruthy();
+    expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
+  });
+
+  it("shows whom a gateway says it writes for, as an unverified claim", () => {
+    show(
+      agent({
+        canRemember: false,
+        claimedFor: { agent: null, person: "ana", run: null },
+        write: { action: "update_login", fields: ["password"], newIn: null, dropsHistory: false },
+      }),
+    );
+
+    expect(screen.getByText("person ana")).toBeTruthy();
+    expect(screen.getByText(/Claimed for, unverified/)).toBeTruthy();
   });
 
   it("says an Always ask Entry asks every time it is written", () => {

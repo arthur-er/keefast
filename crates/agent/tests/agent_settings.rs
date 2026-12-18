@@ -1757,3 +1757,42 @@ fn may_write_in_its_scope_set_cleared_and_set_again_within_one_second_merges_in_
     assert!(!cleared);
     assert!(set_again);
 }
+
+#[test]
+fn may_write_in_its_scope_needs_the_create_right_and_goes_off_with_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let scope = pairing.scope().to_vec();
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), false)
+        .unwrap();
+
+    assert_eq!(
+        workspace.set_may_write_in_scope(vault, pairing.id(), true),
+        Err(AgentSettingsError::NoCreateRight)
+    );
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+    // Turning it off always works.
+    workspace
+        .set_may_write_in_scope(vault, pairing.id(), false)
+        .unwrap();
+
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), true)
+        .unwrap();
+    workspace
+        .set_may_write_in_scope(vault, pairing.id(), true)
+        .unwrap();
+    assert!(writes_in_scope(&workspace, vault, pairing.id()));
+    // Taking the create right away turns the switch off with it, so giving it back doesn't
+    // widen the pairing's writes unasked.
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), false)
+        .unwrap();
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope, true)
+        .unwrap();
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+}

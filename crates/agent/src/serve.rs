@@ -272,6 +272,7 @@ async fn approver_events(State(host): State<Arc<HeadlessHost>>, headers: HeaderM
         let _connected = &connection;
         let name = match &event {
             ApproverEvent::Prompt { .. } => "prompt",
+            ApproverEvent::WritePrompt { .. } => "write_prompt",
             ApproverEvent::Consent { .. } => "consent",
             ApproverEvent::PairingRequest { .. } => "pairing_request",
             ApproverEvent::Dismissed { .. } => "dismissed",

@@ -51,6 +51,7 @@ pub mod http;
 pub mod installed;
 pub mod listen;
 pub mod local;
+mod names;
 pub mod oauth;
 #[cfg(feature = "serve")]
 mod oauth_endpoint;

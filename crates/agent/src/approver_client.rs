@@ -386,11 +386,18 @@ fn read_stream(
             data.push_str(value.trim_start());
         } else if line.is_empty() && !data.is_empty() {
             match serde_json::from_str::<ApproverEvent>(&data) {
-                Ok(ApproverEvent::Prompt {
-                    id,
-                    seconds_left,
-                    prompt,
-                }) => on_event(ApproverClientEvent::Prompt {
+                Ok(
+                    ApproverEvent::Prompt {
+                        id,
+                        seconds_left,
+                        prompt,
+                    }
+                    | ApproverEvent::WritePrompt {
+                        id,
+                        seconds_left,
+                        prompt,
+                    },
+                ) => on_event(ApproverClientEvent::Prompt {
                     id,
                     seconds_left,
                     prompt,

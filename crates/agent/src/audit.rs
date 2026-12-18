@@ -111,11 +111,24 @@ pub enum DecidingRule {
     Other,
 }
 
-/// The Entry a record is about.
+/// The Entry a record is about. A write that found no Entry, one it would create or one it
+/// named and didn't reach, is about what it named: no UUID, and as its title the path it gave,
+/// on one line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub uuid: String,
     pub title: String,
+}
+
+impl AuditEntry {
+    /// What a write named but didn't find, by `path`: `None` when it named nothing.
+    pub(crate) fn named(path: &str) -> Option<Self> {
+        let title = crate::approver::one_line(path, crate::approver::MAX_SHOWN_REFERENCE);
+        (!title.is_empty()).then(|| Self {
+            uuid: String::new(),
+            title,
+        })
+    }
 }
 
 /// Whom a Gateway says a call was for: the agent, person and run it names, as free text. It is

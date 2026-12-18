@@ -118,6 +118,10 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
+            AgentSettingsError::NoCreateRight => Self::invalid(
+                "Let this pairing create Entries in its own subgroup first, then let it write in \
+                 its scope.",
+            ),
             AgentSettingsError::NotInPairingScope => Self::invalid(
                 "A Standing approval goes on a Group this Agent reaches: give it the Group first.",
             ),

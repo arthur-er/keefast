@@ -2135,6 +2135,11 @@ export type PendingWrite = {
 	 *  Group.
 	 */
 	newIn: string | null,
+	/**
+	 *  For a change, whether keeping the version it replaces pushes the oldest one out of the
+	 *  Entry's history.
+	 */
+	dropsHistory: boolean,
 };
 
 /**  Something a Plugin may do, granted when it is installed. Its Owned fields are listed apart. */

@@ -14,6 +14,7 @@
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-alwaysAsk" | "agentPrompt-resolve" (a Gateway's resolve of an Always ask Entry) | "agentPrompt-many"
+//     | "agentPrompt-write" | "agentPrompt-create" | "agentPrompt-write-history" (a Gateway's change that drops a version)
 //     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
 //     | "agentPairingRequest"   (Cursor on another machine asking the build server for a pairing;
 //       the code keefast-agent connect printed there is W4TN-8HRC)
@@ -474,6 +475,7 @@ export type MockScene =
   | "agentPrompt-alwaysAsk"
   | "agentPrompt-write"
   | "agentPrompt-create"
+  | "agentPrompt-write-history"
   | "agentPrompt-resolve"
   | "agentPrompt-many"
   | "agentConsent"
@@ -2874,11 +2876,12 @@ export function createMockBackend(): Backend & {
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
     const resolve = program === "resolve";
+    const gateway = resolve || write?.action === "update_login" || write?.action === "create_login";
     const prompt = {
       id: `p${state.nextId++}`,
       host: "h-build",
       hostName: "Build server",
-      pairing: resolve ? "agentes-chat" : "claude",
+      pairing: gateway ? "agentes-chat" : "claude",
       entryTitle: title,
       reference,
       program,
@@ -2889,8 +2892,8 @@ export function createMockBackend(): Backend & {
       alwaysAsk: alwaysAsk || resolve,
       write,
       resolve,
-      claimedFor: resolve ? { agent: "accountant (agt_5d1e)", person: "Arthur (usr_0c4a)", run: "run_8f30" } : null,
-      expires: Date.now() / 1000 + (resolve ? 45 : 60),
+      claimedFor: gateway ? { agent: "accountant (agt_5d1e)", person: "Arthur (usr_0c4a)", run: "run_8f30" } : null,
+      expires: Date.now() / 1000 + (gateway ? 45 : 60),
     };
     state.agentPrompts.push(prompt);
     setTimeout(
@@ -2898,7 +2901,7 @@ export function createMockBackend(): Backend & {
         state.agentPrompts = state.agentPrompts.filter((p) => p.id !== prompt.id);
         changed();
       },
-      resolve ? 45_000 : 60_000,
+      gateway ? 45_000 : 60_000,
     );
   }
 
@@ -3030,13 +3033,25 @@ export function createMockBackend(): Backend & {
           action: "store",
           fields: ["password"],
           newIn: null,
+          dropsHistory: false,
+        });
+        break;
+      case "agentPrompt-write-history":
+        // A Gateway's change under the Standing approval its Groups carry, which asks all the same
+        // since keeping the version it replaces would push the user's oldest one out of history.
+        agentPrompt(["update_login", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "update_login",
+          fields: ["username", "password"],
+          newIn: null,
+          dropsHistory: true,
         });
         break;
       case "agentPrompt-create":
         agentPrompt(["create_entry", "Infrastructure/Fly.io deploy"], "Infrastructure/Fly.io deploy", "Fly.io deploy", null, false, {
           action: "create",
-          fields: ["title", "username", "password", "url"],
+          fields: ["title", "username", "password", "url", "Region", "Deploy hook"],
           newIn: "Infrastructure",
+          dropsHistory: false,
         });
         break;
       case "agentPrompt-resolve":

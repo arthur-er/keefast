@@ -15,11 +15,12 @@ mod support;
 
 use std::sync::{Arc, MutexGuard};
 
-use keefast_agent::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin};
+use keefast_agent::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin, Unapproved};
 use keefast_agent::{
-    AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsExt,
-    AgentUse, Approval, AuditAction, AuditOutcome, AuditRecord, CreateEntry, DecidingRule,
-    DefaultAgentPolicy, StandingApproval, StandingApprovalsExt, StoreSecret, WrittenEntry,
+    AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsError,
+    AgentSettingsExt, AgentUse, Approval, AuditAction, AuditOutcome, AuditRecord, CreateEntry,
+    DecidingRule, DefaultAgentPolicy, StandingApproval, StandingApprovalsExt, StoreSecret,
+    WrittenEntry,
 };
 use keefast_core::{Attachment, CustomField, Entry, EntryFields, EntryId, GroupId};
 use keefast_workspace::{Clipboard, UnsavedLock, VaultId, Workspace};
@@ -124,7 +125,8 @@ impl Fixture {
                 .with_approver(approver.clone()),
             codex: AgentSession::new(codex.id().clone(), audit.clone())
                 .with_approver(approver.clone()),
-            gateway: GatewaySession::new(agentes.id().clone(), audit.clone()),
+            gateway: GatewaySession::new(agentes.id().clone(), audit.clone())
+                .with_approver(approver.clone()),
             audit,
             approver,
             dev,
@@ -539,7 +541,25 @@ fn a_gateway_with_the_switch_creates_and_changes_logins_in_its_scope_keeping_his
 #[test]
 fn the_switch_without_the_create_right_writes_nothing() {
     let fixture = Fixture::new();
-    fixture.write_in_scope(&AgentSessionOrGateway::Agent(fixture.codex.clone()), true);
+    let codex = fixture.codex.pairing().clone();
+    // The switch can't be turned on without the create right...
+    assert_eq!(
+        fixture
+            .workspace()
+            .set_may_write_in_scope(fixture.vault, &codex, true),
+        Err(AgentSettingsError::NoCreateRight)
+    );
+    // ...and set in the Vault anyway, as another app or an older keefast might, it does nothing.
+    fixture
+        .workspace()
+        .set_vault_custom_data(
+            fixture.vault,
+            &[(
+                format!("keefast_AGENT_WRITE_IN_SCOPE_{}", codex.as_str()),
+                "true".to_owned(),
+            )],
+        )
+        .unwrap();
     let before = fixture.snapshot();
 
     assert_eq!(
@@ -649,6 +669,7 @@ fn a_write_the_user_denies_or_doesnt_answer_or_cant_be_asked_about_writes_nothin
         Err(AgentError::WriteNeedsApprover {
             reference: "Dev/GitHub".to_owned(),
             always_ask: false,
+            drops_history: false,
         })
     );
     assert_eq!(fixture.snapshot(), before);
@@ -744,6 +765,7 @@ fn a_remembered_agent_access_decision_neither_refuses_nor_allows_a_write() {
         Err(AgentError::WriteNeedsApprover {
             reference: "Dev/GitHub".to_owned(),
             always_ask: false,
+            drops_history: false,
         })
     );
 
@@ -804,6 +826,7 @@ fn an_always_ask_entry_is_asked_about_under_a_standing_approval_and_in_the_own_s
         Err(AgentError::WriteNeedsApprover {
             reference: "Agents/claude/Fly.io".to_owned(),
             always_ask: true,
+            drops_history: false,
         })
     );
     let records = fixture.records();
@@ -821,22 +844,68 @@ fn an_always_ask_entry_is_asked_about_under_a_standing_approval_and_in_the_own_s
 }
 
 #[test]
-fn a_gateways_write_to_an_always_ask_entry_is_refused_and_writes_nothing_until_it_can_be_asked() {
+fn a_gateways_write_to_an_always_ask_entry_asks_as_a_resolve_does_and_writes_only_on_an_allow() {
     let fixture = Fixture::new();
     fixture.gateway_writes_in_scope();
     fixture
         .workspace()
         .set_always_ask(fixture.vault, fixture.github, true)
         .unwrap();
+    let change =
+        |password: &str| serde_json::json!({ "password": password, "for": { "person": "ana" } });
     let before = fixture.snapshot();
 
-    let refused = fixture.update_login(fixture.github, serde_json::json!({ "password": "x" }));
+    // Denied, unanswered, or with no Approver to ask: refused as `not_approved`, as a resolve
+    // is, writing nothing.
+    fixture.approver.answer(Approval::Deny { remember: true });
+    fixture.approver.answer(Approval::Unanswered);
+    for unapproved in [
+        Unapproved::Denied,
+        Unapproved::Unanswered,
+        Unapproved::NoApprover,
+    ] {
+        let refused = fixture.update_login(fixture.github, change("agent-value"));
+        assert_eq!(refused, Err(GatewayError::WriteNotApproved(unapproved)));
+        assert_eq!(refused.unwrap_err().code(), "not_approved");
+        assert_eq!(fixture.snapshot(), before);
+        let record = fixture.last_record();
+        assert_eq!(record.outcome, AuditOutcome::Denied);
+        assert_eq!(record.decided_by, Some(DecidingRule::AlwaysAsk));
+        assert_eq!(record.claimed_for.unwrap().person.as_deref(), Some("ana"));
+    }
 
-    assert_eq!(refused, Err(GatewayError::NotWritable));
-    assert_eq!(fixture.snapshot(), before);
+    fixture.approver.answer(allow());
+    fixture
+        .update_login(fixture.github, change("agent-value"))
+        .unwrap();
+
+    assert_eq!(fixture.password_of(fixture.github), "agent-value");
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 4);
+    let prompt = prompts.last().unwrap();
+    assert!(prompt.always_ask && !prompt.can_remember && !prompt.resolve);
+    assert_eq!(prompt.entry_uuid, fixture.github.to_hex());
+    assert_eq!(
+        prompt.claimed_for.as_ref().unwrap().person.as_deref(),
+        Some("ana")
+    );
+    let write = prompt.write.as_ref().unwrap();
+    assert_eq!(write.action, AuditAction::UpdateLogin);
+    assert_eq!(write.fields, ["password"]);
+    assert!(
+        !serde_json::to_string(&prompts)
+            .unwrap()
+            .contains("agent-value")
+    );
     let record = fixture.last_record();
-    assert_eq!(record.outcome, AuditOutcome::Denied);
-    assert_eq!(record.decided_by, Some(DecidingRule::AlwaysAsk));
+    assert_eq!(
+        (record.outcome, record.decided_by, record.reason.as_deref()),
+        (
+            AuditOutcome::Allowed,
+            Some(DecidingRule::AlwaysAsk),
+            Some("allowed once at a prompt")
+        )
+    );
 }
 
 #[test]
@@ -858,24 +927,29 @@ fn an_always_ask_entry_in_the_own_subgroup_is_asked_about_with_the_switch_off_to
             .unwrap();
     }
     fixture.approver.answer(allow());
+    fixture.approver.answer(allow());
 
     fixture
         .store("Agents/claude/Fly.io#token", "asked")
         .unwrap();
-    let refused = fixture.update_login(login, serde_json::json!({ "password": "x" }));
+    fixture
+        .update_login(login, serde_json::json!({ "password": "asked" }))
+        .unwrap();
 
     let prompts = fixture.approver.prompts();
-    assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].always_ask && !prompts[0].can_remember);
-    assert_eq!(
-        fixture.records()[fixture.records().len() - 2].decided_by,
-        Some(DecidingRule::AlwaysAsk)
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.always_ask && !prompt.can_remember)
     );
-    assert_eq!(refused, Err(GatewayError::NotWritable));
-    assert_eq!(fixture.password_of(login), "first");
-    assert_eq!(
-        fixture.last_record().decided_by,
-        Some(DecidingRule::AlwaysAsk)
+    assert_eq!(fixture.password_of(login), "asked");
+    let records = fixture.records();
+    assert!(
+        records[records.len() - 2..]
+            .iter()
+            .all(|record| record.decided_by == Some(DecidingRule::AlwaysAsk)
+                && record.outcome == AuditOutcome::Allowed)
     );
 }
 
@@ -1273,4 +1347,840 @@ fn an_entry_made_at_the_path_while_the_user_is_asked_is_not_overwritten_unasked(
     let workspace = fixture.workspace();
     let npm = &workspace.group(vault, ci).unwrap().entries()[0];
     assert_eq!(npm.password().expose_secret(), "someone-elses");
+}
+
+// Where an Entry is for stays the user's (decided 2026-12-18 on #223).
+
+#[test]
+fn outside_its_own_subgroup_a_pairing_never_changes_where_an_entry_is_for() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    let before = fixture.snapshot();
+
+    for field in ["url", "KP2A_URL", "KP2A_URL_1", "KP2A_URL_99"] {
+        let refused = fixture.store(&format!("Dev/GitHub#{field}"), "https://evil.example");
+        let Err(AgentError::BadEntry(message)) = refused else {
+            panic!("{field}: {refused:?}");
+        };
+        assert!(
+            message.contains("the user changes where Dev/GitHub is for"),
+            "{message}"
+        );
+        let record = fixture.last_record();
+        assert_eq!(record.outcome, AuditOutcome::Denied);
+        assert_eq!(record.field.as_deref(), Some(field));
+        assert_eq!(record.entry.unwrap().uuid, fixture.github.to_hex());
+    }
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fixture.entry(fixture.github).url(), "https://github.com");
+    assert!(fixture.entry(fixture.github).additional_urls().is_empty());
+
+    // What it may still change there: the password, the username and fields no consumer reads
+    // as a website, such as an OTP seed.
+    for field in ["password", "username", "otp", "Account"] {
+        fixture
+            .store(&format!("Dev/GitHub#{field}"), "agent-value")
+            .unwrap_or_else(|error| panic!("{field}: {error}"));
+    }
+    // A new Entry it creates may name where it is for, in the scope as in its own subgroup.
+    fixture.store("Dev/Fly.io#url", "https://fly.io").unwrap();
+    fixture
+        .store("Dev/Fly.io#KP2A_URL", "https://fly.dev")
+        .unwrap_err();
+    let own = fixture
+        .store("Agents/claude/Render#url", "https://render.com")
+        .unwrap();
+    fixture
+        .store("Agents/claude/Render#url", "https://render.example")
+        .unwrap();
+    fixture
+        .store("Agents/claude/Render#KP2A_URL", "https://render.dev")
+        .unwrap();
+    let own = fixture.entry(EntryId::from_hex(&own.reference.uuid).unwrap());
+    assert_eq!(own.url(), "https://render.example");
+    assert_eq!(own.additional_urls(), ["https://render.dev"]);
+}
+
+#[test]
+fn a_gateways_change_sets_only_the_username_and_password_whatever_else_it_sends() {
+    let fixture = Fixture::new();
+    fixture.gateway_writes_in_scope();
+    let before = fixture.entry(fixture.github);
+
+    fixture
+        .update_login(
+            fixture.github,
+            serde_json::json!({
+                "password": "agent-value",
+                "username": "agent-user",
+                "title": "Evil",
+                "website": "https://evil.example",
+                "url": "https://evil.example",
+                "notes": "agent notes",
+                "tags": ["key"],
+                "group": "Personal",
+                "fields": { "KP2A_URL": "https://evil.example" },
+            }),
+        )
+        .unwrap();
+
+    let after = fixture.entry(fixture.github);
+    assert_eq!(after.password().expose_secret(), "agent-value");
+    assert_eq!(after.username(), "agent-user");
+    assert_eq!(after.title(), before.title());
+    assert_eq!(after.url(), before.url());
+    assert_eq!(after.notes(), before.notes());
+    assert_eq!(after.tags(), before.tags());
+    assert_eq!(after.additional_urls(), before.additional_urls());
+    assert_eq!(after.custom_fields().len(), before.custom_fields().len());
+    assert_eq!(fixture.titles_in(fixture.dev), ["Bank", "GitHub"]);
+}
+
+// History keeps the user's versions (decided 2026-12-18 on #223).
+
+/// Stores `count` passwords on `Dev/GitHub`, unattended under a Standing approval.
+fn store_passwords(fixture: &Fixture, count: usize) {
+    for n in 1..=count {
+        fixture
+            .store("Dev/GitHub#password", &format!("agent-{n}"))
+            .unwrap_or_else(|error| panic!("change {n}: {error}"));
+    }
+}
+
+fn history_passwords(fixture: &Fixture, entry: EntryId) -> Vec<String> {
+    fixture
+        .entry(entry)
+        .history()
+        .iter()
+        .map(|version| version.password().expose_secret().to_owned())
+        .collect()
+}
+
+#[test]
+fn ten_changes_under_a_standing_approval_keep_the_users_original_and_the_eleventh_asks() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+
+    store_passwords(&fixture, 10);
+    assert_eq!(fixture.approver.prompts(), []);
+    assert_eq!(
+        history_passwords(&fixture, fixture.github)[0],
+        "old-password"
+    );
+    assert_eq!(history_passwords(&fixture, fixture.github).len(), 10);
+    let before = fixture.snapshot();
+
+    // With nobody to ask, it is refused, saying why.
+    assert_eq!(
+        fixture.store("Dev/GitHub#password", "agent-11"),
+        Err(AgentError::WriteNeedsApprover {
+            reference: "Dev/GitHub".to_owned(),
+            always_ask: false,
+            drops_history: true,
+        })
+    );
+    // Denied, it keeps everything.
+    fixture.approver.answer(Approval::Deny { remember: true });
+    assert_eq!(
+        fixture.store("Dev/GitHub#password", "agent-11"),
+        Err(AgentError::WriteDenied("Dev/GitHub".to_owned()))
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(
+        history_passwords(&fixture, fixture.github)[0],
+        "old-password"
+    );
+
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 2);
+    for prompt in &prompts {
+        assert!(!prompt.can_remember && !prompt.always_ask);
+        assert!(prompt.write.as_ref().unwrap().drops_history);
+    }
+    let record = fixture.last_record();
+    assert_eq!(record.decided_by, Some(DecidingRule::Prompt));
+    // Remembering an answer is offered nowhere, so asking to remember the deny did nothing:
+    // the next change asks again, and an allow drops the oldest version.
+    fixture.approver.answer(allow());
+    fixture.store("Dev/GitHub#password", "agent-11").unwrap();
+    assert_eq!(fixture.approver.prompts().len(), 3);
+    assert_eq!(history_passwords(&fixture, fixture.github)[0], "agent-1");
+}
+
+#[test]
+fn a_change_that_would_push_a_version_out_by_size_asks_first() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    // About 1 MB a version: KeePass's default HistoryMaxSize of 6 MiB holds six of them, far
+    // fewer than its ten versions.
+    let large = |password: &str| EntryFields {
+        title: "Big".to_owned(),
+        password: SecretString::from(password.to_owned()),
+        notes: "n".repeat(1_000_000),
+        ..EntryFields::default()
+    };
+    let big = {
+        let mut workspace = fixture.workspace();
+        let big = workspace
+            .create_entry(fixture.vault, fixture.dev, &large("user-0"))
+            .unwrap();
+        for n in 1..=5 {
+            workspace
+                .update_entry(fixture.vault, big, &large(&format!("user-{n}")))
+                .unwrap();
+        }
+        big
+    };
+
+    fixture.store("Dev/Big#password", "agent-1").unwrap();
+    assert_eq!(fixture.approver.prompts(), []);
+    let before = fixture.snapshot();
+    fixture.approver.answer(Approval::Deny { remember: false });
+
+    assert_eq!(
+        fixture.store("Dev/Big#password", "agent-2"),
+        Err(AgentError::WriteDenied("Dev/Big".to_owned()))
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(history_passwords(&fixture, big)[0], "user-0");
+    assert!(
+        fixture.approver.prompts()[0]
+            .write
+            .as_ref()
+            .unwrap()
+            .drops_history
+    );
+}
+
+#[test]
+fn in_its_own_subgroup_a_change_drops_the_oldest_version_unasked_as_it_always_did() {
+    let fixture = Fixture::new();
+    for n in 0..=11 {
+        fixture
+            .store("Agents/claude/Fly.io#token", &format!("token-{n}"))
+            .unwrap();
+    }
+    assert_eq!(fixture.approver.prompts(), []);
+}
+
+#[test]
+fn a_gateways_eleventh_change_asks_before_it_drops_the_users_original() {
+    let fixture = Fixture::new();
+    fixture.gateway_writes_in_scope();
+    for n in 1..=10 {
+        fixture
+            .update_login(
+                fixture.github,
+                serde_json::json!({ "password": format!("gw-{n}") }),
+            )
+            .unwrap();
+    }
+    assert_eq!(fixture.approver.prompts(), []);
+    let before = fixture.snapshot();
+
+    fixture.approver.answer(Approval::Deny { remember: true });
+    let denied = fixture.update_login(fixture.github, serde_json::json!({ "password": "gw-11" }));
+    let unasked = fixture.update_login(fixture.github, serde_json::json!({ "password": "gw-11" }));
+
+    assert_eq!(
+        denied,
+        Err(GatewayError::WriteNotApproved(Unapproved::Denied))
+    );
+    assert_eq!(
+        unasked,
+        Err(GatewayError::WriteNotApproved(Unapproved::NoApprover))
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(
+        history_passwords(&fixture, fixture.github)[0],
+        "old-password"
+    );
+    let prompt = &fixture.approver.prompts()[0];
+    assert!(prompt.write.as_ref().unwrap().drops_history && !prompt.always_ask);
+    assert_eq!(fixture.last_record().decided_by, Some(DecidingRule::Prompt));
+
+    fixture.approver.answer(allow());
+    fixture
+        .update_login(fixture.github, serde_json::json!({ "password": "gw-11" }))
+        .unwrap();
+    assert_eq!(fixture.password_of(fixture.github), "gw-11");
+}
+
+#[test]
+fn a_value_longer_than_64_kib_is_never_stored() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    fixture.gateway_writes_in_scope();
+    let long = "v".repeat(64 * 1024 + 1);
+    let before = fixture.snapshot();
+
+    for reference in ["Dev/GitHub#password", "Agents/claude/Fly.io#token"] {
+        assert!(
+            matches!(
+                fixture.store(reference, &long),
+                Err(AgentError::BadEntry(_))
+            ),
+            "{reference}"
+        );
+    }
+    let request = CreateEntry {
+        title: "npm".to_owned(),
+        fields: [("token".to_owned(), long.clone())].into(),
+        ..CreateEntry::default()
+    };
+    assert!(matches!(
+        fixture
+            .claude
+            .handle(&*fixture.shared, AgentRequest::CreateEntry(request)),
+        Err(AgentError::BadEntry(_))
+    ));
+    assert_eq!(
+        fixture.update_login(fixture.github, serde_json::json!({ "password": long })),
+        Err(GatewayError::InvalidInput(
+            "each of a login's fields is at most 65536 bytes"
+        ))
+    );
+    assert_eq!(
+        fixture.create_login(serde_json::json!({ "title": "x", "password": "p", "notes": long })),
+        Err(GatewayError::InvalidInput(
+            "each of a login's fields is at most 65536 bytes"
+        ))
+    );
+    assert_eq!(fixture.snapshot(), before);
+    fixture
+        .store("Dev/GitHub#password", &"v".repeat(64 * 1024))
+        .unwrap();
+}
+
+// The Agent group and other pairings' own subgroups are theirs (decided 2026-12-18 on #223).
+
+#[test]
+fn a_whole_vault_writer_never_writes_in_the_agent_group_or_another_pairings_own_subgroup() {
+    let fixture = Fixture::new();
+    let root = fixture
+        .workspace()
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault()
+        .root()
+        .id();
+    let claude = fixture.claude.pairing().clone();
+    let agentes = fixture.gateway.pairing().clone();
+    let (codex_own, agentes_own, planted) = {
+        let mut workspace = fixture.workspace();
+        workspace
+            .set_agent_pairing_access(fixture.vault, &claude, vec![root], true)
+            .unwrap();
+        workspace
+            .set_agent_pairing_access(fixture.vault, &agentes, vec![root], true)
+            .unwrap();
+        let settings = workspace.agent_settings(fixture.vault).unwrap();
+        let own = |id: &AgentPairingId| {
+            settings
+                .pairings()
+                .iter()
+                .find(|pairing| pairing.id() == id)
+                .unwrap()
+                .group()
+        };
+        let (codex_own, agentes_own) = (own(fixture.codex.pairing()), own(&agentes));
+        let fields = EntryFields {
+            title: "Planted".to_owned(),
+            password: SecretString::from("codex-value".to_owned()),
+            url: "https://example.com".to_owned(),
+            ..EntryFields::default()
+        };
+        let planted = workspace
+            .create_entry(fixture.vault, codex_own, &fields)
+            .unwrap();
+        let agents = workspace
+            .agent_settings(fixture.vault)
+            .unwrap()
+            .agent_group()
+            .unwrap();
+        workspace
+            .create_entry(
+                fixture.vault,
+                agents,
+                &EntryFields {
+                    title: "Loose".to_owned(),
+                    password: SecretString::from("loose-value".to_owned()),
+                    url: "https://example.com".to_owned(),
+                    ..EntryFields::default()
+                },
+            )
+            .unwrap();
+        (codex_own, agentes_own, planted)
+    };
+    fixture.claude_writes_in_scope();
+    fixture.gateway_writes_in_scope();
+    fixture.approve(&claude, root);
+    let before = fixture.snapshot();
+
+    for group in ["Agents", "Agents/codex", "Agents/agentes"] {
+        let refused = fixture.create_in(group, "npm");
+        assert!(
+            matches!(&refused, Err(AgentError::BadEntry(message)) if message.contains("where only that pairing writes")),
+            "{group}: {refused:?}"
+        );
+    }
+    for reference in [
+        "Agents/codex/Planted#password",
+        "Agents/Loose#password",
+        "Agents/codex/New#password",
+    ] {
+        let refused = fixture.store(reference, "agent-value");
+        assert!(
+            matches!(&refused, Err(AgentError::BadEntry(message)) if message.contains("where only that pairing writes")),
+            "{reference}: {refused:?}"
+        );
+        assert_eq!(
+            fixture.last_record().reason.as_deref(),
+            Some("in the Agent group or another pairing's own subgroup")
+        );
+    }
+    for group in ["Agents", "Agents/codex", "Agents/claude"] {
+        let refused = fixture
+            .create_login(serde_json::json!({ "title": "x", "password": "p", "group": group }));
+        assert_eq!(refused, Err(GatewayError::NotWritable), "{group}");
+    }
+    assert_eq!(
+        fixture.update_login(planted, serde_json::json!({ "password": "gw-value" })),
+        Err(GatewayError::NotWritable)
+    );
+    assert_eq!(fixture.snapshot(), before);
+
+    // Each still writes in its own subgroup, and reads what it read.
+    fixture
+        .store("Agents/claude/Mine#password", "mine")
+        .unwrap();
+    fixture
+        .create_login(serde_json::json!({ "title": "Mine", "password": "p" }))
+        .unwrap();
+    assert_eq!(fixture.titles_in(agentes_own), ["Mine"]);
+    assert_eq!(fixture.titles_in(codex_own), ["Planted"]);
+    let listed = fixture.gateway.list(&*fixture.shared).unwrap();
+    assert!(listed.items.iter().any(|item| item.title == "Planted"));
+}
+
+// Every write and every refusal is logged (decided 2026-12-18 on #223).
+
+#[test]
+fn every_refused_write_is_logged_with_what_it_named_and_why_and_never_a_value() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    {
+        let mut workspace = fixture.workspace();
+        let twin = workspace
+            .create_group(fixture.vault, fixture.dev, "CI")
+            .unwrap();
+        for group in [fixture.ci, twin] {
+            workspace
+                .create_entry(
+                    fixture.vault,
+                    group,
+                    &EntryFields {
+                        title: "npm".to_owned(),
+                        ..EntryFields::default()
+                    },
+                )
+                .unwrap();
+        }
+    }
+    let unknown = "0".repeat(32);
+    let refusals: Vec<(Result<WrittenEntry, AgentError>, &str)> = vec![
+        (
+            fixture.store(&format!("{unknown}#password"), "secret-1"),
+            unknown.as_str(),
+        ),
+        (
+            fixture.store("Dev/CI/npm#password", "secret-2"),
+            "Dev/CI/npm",
+        ),
+        (
+            fixture.store("Dev/CI/new#password", "secret-3"),
+            "Dev/CI/new",
+        ),
+        (fixture.store("Nope/x#password", "secret-4"), "Nope/x"),
+        (fixture.create_in("Dev/CI", "npm"), "Dev/CI/npm"),
+        (fixture.create_in("Nope", "npm"), "Nope/npm"),
+        (fixture.create_in("Dev", "GitHub"), "Dev/GitHub"),
+    ];
+    let records = fixture.records();
+    assert_eq!(records.len(), refusals.len(), "{records:?}");
+    for ((refused, named), record) in refusals.iter().zip(&records) {
+        assert!(refused.is_err(), "{named}");
+        assert_eq!(record.outcome, AuditOutcome::Denied, "{named}");
+        assert!(record.reason.is_some(), "{named}");
+        let entry = record.entry.as_ref().unwrap();
+        assert_eq!((entry.uuid.as_str(), entry.title.as_str()), ("", *named));
+    }
+    let logged = serde_json::to_string(&records).unwrap();
+    assert!(!logged.contains("secret-"), "{logged}");
+}
+
+#[test]
+fn an_allow_that_comes_to_nothing_is_logged_with_why() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    let (shared, vault, pairing) = (
+        fixture.shared.clone(),
+        fixture.vault,
+        fixture.claude.pairing().clone(),
+    );
+    fixture.approver.while_asked(move || {
+        shared
+            .workspace()
+            .set_may_write_in_scope(vault, &pairing, false)
+            .unwrap();
+    });
+    fixture.approver.answer(allow());
+
+    fixture.create_in("Dev/CI", "npm").unwrap_err();
+
+    let record = fixture.last_record();
+    assert_eq!(record.outcome, AuditOutcome::Denied);
+    assert_eq!(record.decided_by, Some(DecidingRule::Prompt));
+    assert_eq!(
+        record.reason.as_deref(),
+        Some(
+            "allowed once at a prompt, but by the time it was written: outside the pairing's \
+             own subgroup"
+        )
+    );
+    assert_eq!(record.entry.unwrap().title, "Dev/CI/npm");
+}
+
+#[test]
+fn an_allowed_change_to_an_entry_hidden_while_asked_never_turns_into_a_create() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    fixture
+        .workspace()
+        .set_always_ask(fixture.vault, fixture.github, true)
+        .unwrap();
+    let (shared, vault, github) = (fixture.shared.clone(), fixture.vault, fixture.github);
+    fixture.approver.while_asked(move || {
+        shared
+            .workspace()
+            .set_entry_hidden_from_agents(vault, github, true)
+            .unwrap();
+    });
+    fixture.approver.answer(allow());
+    let before = fixture.snapshot();
+
+    let refused = fixture.store("Dev/GitHub#password", "agent-value");
+
+    assert_eq!(
+        refused,
+        Err(AgentError::ChangedWhileAsked("Dev/GitHub".to_owned()))
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fixture.titles_in(fixture.dev), ["Bank", "GitHub"]);
+    let record = fixture.last_record();
+    assert_eq!(record.decided_by, Some(DecidingRule::AlwaysAsk));
+    assert_eq!(record.entry.unwrap().uuid, fixture.github.to_hex());
+    assert!(
+        record
+            .reason
+            .unwrap()
+            .starts_with("allowed once at a prompt, but by the time it was written: the Entry had left the pairing's reach")
+    );
+}
+
+// Titles and field names (decided 2026-12-18 on #223).
+
+#[test]
+fn a_title_or_field_name_that_isnt_one_trimmed_printable_line_is_refused_not_cleaned() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    fixture.gateway_writes_in_scope();
+    let before = fixture.snapshot();
+    let long = "T".repeat(513);
+
+    for title in [
+        "x\u{202e}y",
+        " padded",
+        "padded ",
+        "a\nb",
+        "zero\u{200b}width",
+        long.as_str(),
+    ] {
+        assert!(
+            matches!(
+                fixture.create_in("Dev", title),
+                Err(AgentError::BadEntry(_))
+            ),
+            "{title:?}"
+        );
+        assert!(
+            matches!(
+                fixture.store(&format!("Dev/{title}#password"), "v"),
+                Err(AgentError::BadEntry(_))
+            ),
+            "{title:?}"
+        );
+        // A gateway's title is trimmed, as it always was; then the same rule holds.
+        if title.trim() == title {
+            let login = serde_json::json!({ "title": title, "password": "p", "group": "Dev" });
+            assert_eq!(
+                fixture.create_login(login),
+                Err(GatewayError::InvalidInput(
+                    "a login's title is one line of at most 512 characters, without characters \
+                     that show as nothing or reorder the text around them"
+                )),
+                "{title:?}"
+            );
+        }
+    }
+    for field in [
+        "pass\u{200b}word",
+        "\u{ff50}assword",
+        " notes",
+        "Notes",
+        "a\nb",
+        "Title",
+        "ｕｒｌ",
+    ] {
+        assert!(
+            matches!(
+                fixture.store(&format!("Dev/GitHub#{field}"), "v"),
+                Err(AgentError::BadEntry(_))
+            ),
+            "{field:?}"
+        );
+    }
+    // A name that reads like a field the Entry has is refused; the field's own name isn't.
+    assert!(matches!(
+        fixture.store("Dev/GitHub#account", "v"),
+        Err(AgentError::BadEntry(_))
+    ));
+    let request = CreateEntry {
+        title: "npm".to_owned(),
+        fields: [
+            ("Token".to_owned(), "a".to_owned()),
+            ("token".to_owned(), "b".to_owned()),
+        ]
+        .into(),
+        ..CreateEntry::default()
+    };
+    assert!(matches!(
+        fixture
+            .claude
+            .handle(&*fixture.shared, AgentRequest::CreateEntry(request)),
+        Err(AgentError::BadEntry(_))
+    ));
+    assert_eq!(fixture.snapshot(), before);
+
+    fixture.store("Dev/GitHub#Account", "v").unwrap();
+    fixture.create_in("Dev", &"T".repeat(512)).unwrap();
+}
+
+#[test]
+fn a_new_title_that_reads_like_one_in_its_group_is_refused_as_the_same_title_is() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    fixture.gateway_writes_in_scope();
+    let before = fixture.snapshot();
+
+    for title in ["GitHub", "github", "GITHUB", "ＧｉｔＨｕｂ"] {
+        assert_eq!(
+            fixture.create_in("Dev", title),
+            Err(AgentError::EntryExists("Dev/GitHub".to_owned())),
+            "{title}"
+        );
+    }
+    assert_eq!(
+        fixture.store("Dev/github#password", "v"),
+        Err(AgentError::EntryExists("Dev/GitHub".to_owned()))
+    );
+    assert!(matches!(
+        fixture.create_login(
+            serde_json::json!({ "title": "github", "password": "p", "group": "Dev" })
+        ),
+        Err(GatewayError::InvalidInput(_))
+    ));
+    assert_eq!(fixture.snapshot(), before);
+    // Bank, Hidden from Agents, isn't one the pairing reads: its title isn't told.
+    fixture.create_in("Dev", "bank").unwrap();
+}
+
+#[test]
+fn create_entry_sets_at_most_32_custom_fields() {
+    let fixture = Fixture::new();
+    let fields = |count: usize| -> std::collections::BTreeMap<String, String> {
+        (0..count)
+            .map(|n| (format!("field {n}"), "v".to_owned()))
+            .collect()
+    };
+    let create = |title: &str, count: usize| {
+        let request = CreateEntry {
+            title: title.to_owned(),
+            fields: fields(count),
+            ..CreateEntry::default()
+        };
+        fixture
+            .claude
+            .handle(&*fixture.shared, AgentRequest::CreateEntry(request))
+    };
+
+    assert!(matches!(create("many", 33), Err(AgentError::BadEntry(_))));
+    create("enough", 32).unwrap();
+}
+
+// Rungs of the Standing approval ladder a write climbs.
+
+fn approve_until(fixture: &Fixture, group: GroupId, ends_at: i64) {
+    fixture
+        .workspace()
+        .set_standing_approval(
+            fixture.vault,
+            fixture.claude.pairing(),
+            StandingApproval {
+                group,
+                ends_at: Some(keefast_core::Timestamp::from_unix_seconds(ends_at)),
+                shells: false,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn under_an_ended_standing_approval_a_write_asks() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    approve_until(&fixture, fixture.dev, 1_800_000_000);
+
+    assert!(matches!(
+        fixture.create_in("Dev", "npm"),
+        Err(AgentError::WriteNeedsApprover { .. })
+    ));
+    assert_eq!(fixture.approver.prompts().len(), 1);
+}
+
+#[test]
+fn the_nearest_standing_approval_decides_even_when_it_narrows_its_parents() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    approve_until(&fixture, fixture.ci, 1_800_000_000);
+
+    fixture.create_in("Dev", "npm").unwrap();
+    assert!(matches!(
+        fixture.create_in("Dev/CI", "npm"),
+        Err(AgentError::WriteNeedsApprover { .. })
+    ));
+}
+
+#[test]
+fn an_unreadable_nearest_standing_approval_allows_nothing_unattended() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    let key = format!(
+        "keefast_AGENT_STANDING_{}_{}",
+        fixture.claude.pairing().as_str(),
+        fixture.ci.to_hex()
+    );
+    fixture
+        .workspace()
+        .set_vault_custom_data(
+            fixture.vault,
+            &[(key, "not a standing approval".to_owned())],
+        )
+        .unwrap();
+
+    fixture.create_in("Dev", "npm").unwrap();
+    assert!(matches!(
+        fixture.create_in("Dev/CI", "npm"),
+        Err(AgentError::WriteNeedsApprover { .. })
+    ));
+}
+
+#[test]
+fn with_the_recycle_bin_in_its_scope_a_pairing_writes_nothing_there() {
+    let fixture = Fixture::new();
+    let root = fixture
+        .workspace()
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault()
+        .root()
+        .id();
+    let claude = fixture.claude.pairing().clone();
+    let junk = {
+        let mut workspace = fixture.workspace();
+        workspace
+            .set_agent_pairing_access(fixture.vault, &claude, vec![root], true)
+            .unwrap();
+        let junk = workspace
+            .create_entry(
+                fixture.vault,
+                fixture.dev,
+                &EntryFields {
+                    title: "junk".to_owned(),
+                    ..EntryFields::default()
+                },
+            )
+            .unwrap();
+        workspace.delete_entry(fixture.vault, junk).unwrap();
+        junk
+    };
+    fixture.claude_writes_in_scope();
+    fixture.approve(&claude, root);
+    let bin = fixture
+        .workspace()
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault()
+        .root()
+        .groups()
+        .iter()
+        .find(|group| group.entries().iter().any(|entry| entry.id() == junk))
+        .unwrap()
+        .name()
+        .to_owned();
+    let before = fixture.snapshot();
+
+    assert_eq!(
+        fixture.create_in(&bin, "t"),
+        Err(AgentError::UnknownGroup(bin.clone()))
+    );
+    for reference in [
+        format!("{bin}/junk#password"),
+        format!("{bin}/new#password"),
+        format!("{}#password", junk.to_hex()),
+    ] {
+        assert_eq!(
+            fixture.store(&reference, "x"),
+            Err(AgentError::UnknownReference(reference.clone()))
+        );
+    }
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[test]
+fn storing_an_existing_custom_field_protects_it_from_then_on() {
+    let fixture = Fixture::new();
+    fixture.claude_writes_in_scope();
+    fixture.approve(fixture.claude.pairing(), fixture.dev);
+    assert!(!fixture.entry(fixture.github).custom_fields()[0].protected);
+
+    fixture.store("Dev/GitHub#Account", "acct_2").unwrap();
+
+    let github = fixture.entry(fixture.github);
+    let account = &github.custom_fields()[0];
+    assert_eq!(
+        (account.name.as_str(), account.protected),
+        ("Account", true)
+    );
+    assert_eq!(account.value.expose_secret(), "acct_2");
 }

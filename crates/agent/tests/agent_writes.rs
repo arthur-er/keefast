@@ -602,10 +602,11 @@ fn writes_are_audited_with_the_entry_and_field_but_never_the_value() {
                 Some("password".to_owned()),
                 AuditOutcome::Denied
             ),
+            // No Entry is there: the record names what the pairing named.
             (
                 "codex".to_owned(),
                 "store".to_owned(),
-                None,
+                Some("Agents/codex/x".to_owned()),
                 Some("token".to_owned()),
                 AuditOutcome::Denied
             ),

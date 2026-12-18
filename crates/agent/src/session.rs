@@ -257,13 +257,17 @@ pub enum AgentError {
          nothing was written: ask them to watch for keefast's prompt, then try again"
     )]
     WriteUnanswered(String),
-    #[error("{}", write_needs_approver(reference, *always_ask))]
+    #[error("{}", write_needs_approver(reference, *always_ask, *drops_history))]
     WriteNeedsApprover {
         reference: String,
         /// Whether it asks because the Entry is marked Always ask, which nothing allows ahead
         /// of time.
         #[serde(default)]
         always_ask: bool,
+        /// Whether it asks because it would push a version out of the Entry's history, which
+        /// nothing allows ahead of time.
+        #[serde(default)]
+        drops_history: bool,
     },
     #[error(
         "the Vault changed while keefast asked the user about writing {0}, so nothing was \
@@ -319,8 +323,15 @@ fn not_allowed(reference: &str, program: &str, shell: bool) -> String {
 
 /// What [`AgentError::WriteNeedsApprover`] tells the Agent: where the user can allow such a write
 /// ahead of time, if they can.
-fn write_needs_approver(reference: &str, always_ask: bool) -> String {
-    if always_ask {
+fn write_needs_approver(reference: &str, always_ask: bool, drops_history: bool) -> String {
+    if drops_history && !always_ask {
+        format!(
+            "writing {reference} would push the oldest version of the Entry out of its history, \
+             which needs the user's say each time, and there is no Approver to ask them now: ask \
+             them to open keefast on their desktop, paired with this host as an Approver, then \
+             try again"
+        )
+    } else if always_ask {
         format!(
             "the user marked the Entry {reference} names Always ask, so each write to it needs \
              their say, and there is no Approver to ask them now: ask them to open keefast on \

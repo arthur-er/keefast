@@ -48,8 +48,13 @@
 //!    it always was, unasked and with no rule logged (Q2 of the same decision; the spec's "a
 //!    write is decided by the same function as a use" would drop this rule).
 //! 3. A Standing approval on the nearest Group at or above the Entry changed, or the Group an
-//!    Entry is created in ([`standing::decide_write`]).
+//!    Entry is created in ([`standing::decide_write`]), unless the change would push an older
+//!    version out of the Entry's history: then it asks (decided 2026-12-18 on #223).
 //! 4. The Default agent policy: ask, or deny.
+//!
+//! What a pairing may write at all, before this order runs, is [`PairingScope::may_write`]'s
+//! (the Agent group itself and other pairings' own subgroups never) and the writer's (an
+//! Entry's websites change only in the own subgroup; names are one printable line).
 //!
 //! A write's prompt never offers to remember the answer, since there is nothing to remember it
 //! for.
@@ -208,12 +213,14 @@ impl From<Decision> for WriteDecision {
 }
 
 /// Decides a write of `written` by the pairing whose scope is `scope`, `own` saying whether it
-/// is directly in the pairing's own subgroup, as the Vault is at `now`. The caller has checked
-/// that the pairing may write there at all ([`PairingScope::may_write`]).
+/// is directly in the pairing's own subgroup, and `drops_history` whether keeping the version it
+/// replaces would push an older one out of the Entry's history, as the Vault is at `now`. The
+/// caller has checked that the pairing may write there at all ([`PairingScope::may_write`]).
 pub(crate) fn decide_write(
     scope: &PairingScope<'_>,
     written: Written,
     own: bool,
+    drops_history: bool,
     now: Timestamp,
 ) -> WriteDecision {
     let always_asked = match written {
@@ -223,8 +230,28 @@ pub(crate) fn decide_write(
     always_asked
         .map(WriteDecision::from)
         .or_else(|| own_subgroup(own))
-        .or_else(|| standing::decide_write(scope, written, now).map(WriteDecision::from))
+        .or_else(|| {
+            standing::decide_write(scope, written, now)
+                .map(|standing| keeps_history(standing, drops_history))
+        })
         .unwrap_or_else(|| write_policy(scope))
+}
+
+/// A Standing approval lets a write run unattended only if it keeps every version of the Entry
+/// the history holds: one that would push a version out asks instead, and can't be remembered,
+/// so that a pairing never erases, unasked, the version the user wrote (decided 2026-12-18 on
+/// #223). The Default agent policy, which asks or denies, needs no such rule.
+fn keeps_history(standing: Decision, drops_history: bool) -> WriteDecision {
+    if drops_history {
+        WriteDecision {
+            verdict: Verdict::Ask {
+                can_remember: false,
+            },
+            by: Some(DecidingRule::Prompt),
+        }
+    } else {
+        standing.into()
+    }
 }
 
 /// A write directly in the pairing's own subgroup: its create right is the user's say-so.

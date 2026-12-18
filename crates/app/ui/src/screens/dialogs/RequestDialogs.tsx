@@ -637,12 +637,16 @@ function writeVerb(action: string): { verb: string; noun: string } {
   }
 }
 
+/** The most field names a write's prompt lists; the rest are counted. */
+export const MAX_SHOWN_FIELDS = 8;
+
 /** An Agent host asks whether a pairing may write: change fields of an Entry, or create one in a
- * Group, outside its own subgroup where no Standing approval covers it, or to an Entry marked
- * Always ask. It names the Entry, or the Group and title of the new one, and the fields' names,
- * never a value, each cut to one short line since the Agent wrote them. Allow or Deny, never
- * remembered: a write names no program to remember it for. Escape denies; nothing on the keyboard
- * allows. */
+ * Group, outside its own subgroup where no Standing approval covers it, to an Entry marked Always
+ * ask, or a change that would push the oldest version out of the Entry's history, which it then
+ * says. It names the Entry, or the Group and title of the new one, and the fields' names, each on
+ * its own so that none run together, never a value, each cut to one short line since the pairing
+ * wrote them, and whom a gateway says it writes for. Allow or Deny, never remembered: a write
+ * names no program to remember it for. Escape denies; nothing on the keyboard allows. */
 function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
   const [busy, setBusy] = useState(false);
   const armed = useArmed();
@@ -652,8 +656,10 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
   const { verb, noun } = writeVerb(write.action);
   const title = oneLine(prompt.entryTitle);
   const pairing = oneLine(prompt.pairing, 40);
-  const fields = write.fields.map((field) => oneLine(field, 40)).join(", ");
+  const shown = write.fields.slice(0, MAX_SHOWN_FIELDS).map((field) => oneLine(field, 40));
+  const unshown = write.fields.length - shown.length;
   const gateway = write.action === "create_login" || write.action === "update_login";
+  const claim = claimParts(prompt);
   const answer = (allow: boolean) => {
     if ((allow && !armed) || busy) return;
     setBusy(true);
@@ -716,13 +722,41 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
             in <b>{oneLine(write.newIn, 120)}</b>
           </>
         )}
-        {fields && (
+        {shown.length > 0 && (
           <>
-            , setting <b>{fields}</b>
+            , setting{" "}
+            {shown.map((field, at) => (
+              <span key={at}>
+                {at > 0 && ", "}
+                <code className="dg-field">{field}</code>
+              </span>
+            ))}
+            {unshown > 0 && ` and ${unshown} more`}
           </>
         )}
-        . {verb === "change" ? "keefast keeps the version it replaces in the Entry's history. " : ""}Allow only if you expect it.
+        . {verb === "change" && !write.dropsHistory ? "keefast keeps the version it replaces in the Entry's history. " : ""}
+        Allow only if you expect it.
       </p>
+      {claim && (
+        <div className="field">
+          <label id="write-claim">Claimed for, unverified: the gateway says so, keefast can't check it</label>
+          <div className="dg-command" aria-labelledby="write-claim">
+            <span className="prompt" aria-hidden>
+              →
+            </span>
+            <code>{claim}</code>
+          </div>
+        </div>
+      )}
+      {write.dropsHistory && (
+        <p className="dg-note dg-warn m-0">
+          <TriangleAlert />
+          <span>
+            <b>{title}</b>'s history is full: keeping the version this replaces drops its <b>oldest version</b>, for
+            good once the Vault is saved.
+          </span>
+        </p>
+      )}
       <p className="dg-note m-0">
         <Info />
         <span>
@@ -730,6 +764,8 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
             <>
               <b>{title}</b> is marked Always ask, so keefast asks every time it is written and never remembers your answer.
             </>
+          ) : write.dropsHistory ? (
+            "keefast asks about every change that would drop a version, whatever the Standing approvals, and never remembers your answer."
           ) : (
             "keefast never remembers an answer about a write. A Standing approval on the Group lets this pairing write there without asking."
           )}

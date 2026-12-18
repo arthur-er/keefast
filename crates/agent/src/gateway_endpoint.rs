@@ -139,8 +139,9 @@ async fn resolve(
     }
 }
 
-/// `POST /logins` with `{ title, username?, password, website?, notes?, for? }`: `201` and the
-/// login, as `/items` lists it.
+/// `POST /logins` with `{ title, group?, username?, password, website?, notes?, for? }`: `201`
+/// and the login, as `/items` lists it. A write that asks the user waits as a resolve does, and
+/// a gateway that hangs up calls off its prompt, writing nothing.
 async fn create_login(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -157,7 +158,12 @@ async fn create_login(
         )
         .await;
     };
-    match tokio::task::spawn_blocking(move || session.create_login(&*host, &request)).await {
+    let call_off = CallOff::new();
+    let _hang_up = CallOffOnDrop(call_off.clone());
+    let created = tokio::task::spawn_blocking(move || {
+        session.create_login_until(&*host, &request, &call_off)
+    });
+    match created.await {
         Ok(Ok(item)) => json_response(StatusCode::CREATED, &item, []),
         Ok(Err(error)) => refusal(&error),
         Err(error) => internal(&error),
@@ -165,6 +171,8 @@ async fn create_login(
 }
 
 /// `PATCH /logins/{ref}` with `{ username?, password?, for? }`: the login, as `/items` lists it.
+/// A change that asks the user waits as a resolve does, and a gateway that hangs up calls off
+/// its prompt, writing nothing.
 async fn update_login(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -182,9 +190,12 @@ async fn update_login(
         )
         .await;
     };
-    match tokio::task::spawn_blocking(move || session.update_login(&*host, &reference, &request))
-        .await
-    {
+    let call_off = CallOff::new();
+    let _hang_up = CallOffOnDrop(call_off.clone());
+    let updated = tokio::task::spawn_blocking(move || {
+        session.update_login_until(&*host, &reference, &request, &call_off)
+    });
+    match updated.await {
         Ok(Ok(item)) => json_response(StatusCode::OK, &item, []),
         Ok(Err(error)) => refusal(&error),
         Err(error) => internal(&error),
@@ -228,16 +239,18 @@ fn refusal(error: &GatewayError) -> Response {
         GatewayError::Locked => StatusCode::LOCKED,
         GatewayError::NotFound | GatewayError::NoSuchGroup => StatusCode::NOT_FOUND,
         GatewayError::InvalidInput(_) => StatusCode::BAD_REQUEST,
-        GatewayError::ReadOnly
-        | GatewayError::NotWritable
-        | GatewayError::NotApproved(Unapproved::Denied | Unapproved::Withdrawn) => {
-            StatusCode::FORBIDDEN
+        GatewayError::ReadOnly | GatewayError::NotWritable => StatusCode::FORBIDDEN,
+        GatewayError::NotApproved(unapproved) | GatewayError::WriteNotApproved(unapproved) => {
+            match unapproved {
+                Unapproved::Denied | Unapproved::Withdrawn => StatusCode::FORBIDDEN,
+                // Worth trying again later: a client that doesn't know `not_approved` hears
+                // "wait and try again", rather than that its token was refused.
+                Unapproved::Unanswered
+                | Unapproved::NoApprover
+                | Unapproved::TooManyWaiting
+                | Unapproved::Changed => StatusCode::TOO_MANY_REQUESTS,
+            }
         }
-        // Worth trying again later: a client that doesn't know `not_approved` hears "wait and
-        // try again", rather than that its token was refused.
-        GatewayError::NotApproved(
-            Unapproved::Unanswered | Unapproved::NoApprover | Unapproved::TooManyWaiting,
-        ) => StatusCode::TOO_MANY_REQUESTS,
     };
     let body = match error.reason() {
         Some(reason) => {

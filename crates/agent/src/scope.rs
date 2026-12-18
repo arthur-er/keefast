@@ -72,6 +72,9 @@ pub struct Readable<'v> {
     pub path: String,
     /// Whether it is directly in the pairing's own subgroup, so the pairing may write it.
     pub own: bool,
+    /// Whether it is directly in the Agent group, or anywhere in another pairing's own subgroup,
+    /// where "may write in its scope" never writes: only the pairing whose subgroup it is does.
+    pub others: bool,
 }
 
 /// A Group a pairing reaches: one of its Pairing scope, below one, or its own subgroup.
@@ -83,6 +86,9 @@ pub struct ReachedGroup {
     pub path: String,
     /// Whether it is the pairing's own subgroup, in the Agent group.
     pub own: bool,
+    /// Whether it is the Agent group itself, or another pairing's own subgroup or a Group in
+    /// one, where "may write in its scope" never writes.
+    pub others: bool,
 }
 
 /// What one pairing can reach in a Vault, as the Vault is now.
@@ -122,7 +128,7 @@ impl<'v> PairingScope<'v> {
             groups: Vec::new(),
             own_path: None,
         };
-        walk.group(vault.root(), None, false, false);
+        walk.group(vault.root(), None, false, false, false);
         let Walk {
             readable,
             groups,
@@ -247,12 +253,13 @@ impl<'v> PairingScope<'v> {
         self.pairing.can_create() && self.pairing.may_write_in_scope()
     }
 
-    /// Whether the pairing may write an Entry it reads, `own` saying whether that Entry is
-    /// directly in its own subgroup, or create one in a Group it reaches, `own` saying whether
-    /// that Group is its own subgroup. Whether the write is then allowed, asked or denied is the
-    /// write decision's ([`crate::decision`]).
-    pub fn may_write(&self, own: bool) -> bool {
-        self.pairing.can_create() && (own || self.pairing.may_write_in_scope())
+    /// Whether the pairing may write an Entry it reads, or create one in a Group it reaches:
+    /// `own` says whether that is directly in its own subgroup, and `others` whether it is in the
+    /// Agent group itself or in another pairing's own subgroup, which "may write in its scope"
+    /// never reaches, whatever the scope says (decided 2026-12-18 on #223). Whether the write is
+    /// then allowed, asked or denied is the write decision's ([`crate::decision`]).
+    pub fn may_write(&self, own: bool, others: bool) -> bool {
+        self.pairing.can_create() && (own || (self.pairing.may_write_in_scope() && !others))
     }
 
     /// The path of the pairing's own subgroup from the root Group, ending in `/` as Secret
@@ -414,14 +421,16 @@ struct Walk<'v, 'p> {
 
 impl<'v> Walk<'v, '_> {
     /// Walks `group`, whose path is `parent_path` and its name, or `None` for the root Group,
-    /// whose path is empty. `parent_read` says a Group above it is in scope, and
-    /// `in_agent_group` that one above it is the Agent group.
+    /// whose path is empty. `parent_read` says a Group above it is in scope, `in_agent_group`
+    /// that one above it is the Agent group, and `in_others` that one above it is another
+    /// pairing's own subgroup.
     fn group(
         &mut self,
         group: &'v Group,
         parent_path: Option<&str>,
         parent_read: bool,
         in_agent_group: bool,
+        in_others: bool,
     ) {
         // Neither the Recycle Bin nor a Group Hidden from Agents is walked into: no pairing
         // reaches them, their subgroups or any of their Entries, nor finds its own subgroup
@@ -438,6 +447,13 @@ impl<'v> Walk<'v, '_> {
         // Its own subgroup counts as its own only while it is in the Agent group, as it was
         // made: moved out, it is just another Group.
         let own = in_agent_group && group.id() == self.pairing.group();
+        let in_others =
+            in_others
+                || (in_agent_group
+                    && self.settings.pairings().iter().any(|other| {
+                        other.id() != self.pairing.id() && other.group() == group.id()
+                    }));
+        let others = in_others || self.agent_group == Some(group.id());
         if own {
             self.own_path = Some(path.clone());
         }
@@ -447,6 +463,7 @@ impl<'v> Walk<'v, '_> {
                 id: group.id(),
                 path: path.strip_suffix('/').unwrap_or_default().to_owned(),
                 own,
+                others,
             });
             self.readable.extend(
                 group
@@ -457,12 +474,13 @@ impl<'v> Walk<'v, '_> {
                         entry,
                         path: format!("{path}{}", entry.title()),
                         own,
+                        others,
                     }),
             );
         }
         let in_agent_group = in_agent_group || self.agent_group == Some(group.id());
         for subgroup in group.groups() {
-            self.group(subgroup, Some(&path), read, in_agent_group);
+            self.group(subgroup, Some(&path), read, in_agent_group, in_others);
         }
     }
 }

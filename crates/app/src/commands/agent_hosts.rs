@@ -117,6 +117,7 @@ impl PendingAgentPrompt {
                 action: write.action.as_str().to_owned(),
                 fields: write.fields.clone(),
                 new_in: write.new_in.clone(),
+                drops_history: write.drops_history,
             }),
             resolve: prompt.resolve,
             claimed_for: prompt.claimed_for.clone().map(AgentActivityClaim::from),
@@ -137,6 +138,9 @@ pub struct PendingWrite {
     /// For a write that creates an Entry, the path of the Group it goes in, `/` for the root
     /// Group.
     pub new_in: Option<String>,
+    /// For a change, whether keeping the version it replaces pushes the oldest one out of the
+    /// Entry's history.
+    pub drops_history: bool,
 }
 
 /// An MCP client pairing with a Headless host by OAuth, which this Approver may let in by
@@ -509,8 +513,12 @@ pub struct AgentActivityRecord {
 
 impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
     fn from(record: keefast_agent::AuditRecord) -> Self {
+        // A write that found no Entry names what it named, with no UUID.
         let (entry_uuid, entry_title) = match record.entry {
-            Some(entry) => (Some(entry.uuid), Some(entry.title)),
+            Some(entry) => (
+                Some(entry.uuid).filter(|uuid| !uuid.is_empty()),
+                Some(entry.title),
+            ),
             None => (None, None),
         };
         Self {

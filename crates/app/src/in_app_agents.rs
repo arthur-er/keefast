@@ -129,6 +129,11 @@ pub fn connect_prompts(core: &Arc<AppCore>) {
                 id,
                 seconds_left,
                 prompt,
+            }
+            | ApproverEvent::WritePrompt {
+                id,
+                seconds_left,
+                prompt,
             } => ApproverClientEvent::Prompt {
                 id,
                 seconds_left,

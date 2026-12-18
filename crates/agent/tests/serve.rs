@@ -1351,6 +1351,43 @@ async fn run_reaches_a_self_signed_host_once_told_to_trust_its_certificate() {
     );
 }
 
+/// What an Approver of keefast v0.1.0 reads from the host: its `ApproverEvent` and
+/// `AgentPrompt`, as they were.
+#[derive(serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+#[allow(dead_code)]
+enum V010ApproverEvent {
+    Prompt {
+        id: String,
+        seconds_left: u32,
+        prompt: V010AgentPrompt,
+    },
+    Consent {
+        id: String,
+        seconds_left: u32,
+        consent: serde_json::Value,
+    },
+    Dismissed {
+        id: String,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct V010AgentPrompt {
+    pairing: String,
+    entry_uuid: String,
+    entry_title: String,
+    reference: String,
+    program: String,
+    command: Vec<String>,
+    can_remember: bool,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    reveal: bool,
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group_and_never_remembers()
  {
@@ -1383,7 +1420,9 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
         let arguments = serde_json::json!({
             "title": "Fly.io",
             "group": "Agents/shared",
-            "password": "fly-secret-value",
+            "username": "fly-user-secret-value",
+            "fields": { "Region": "fra-secret-value" },
+            "generate_password": {},
         });
         let result = client
             .call_tool(
@@ -1400,13 +1439,25 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
         .await;
     let (_client, result) = create.await.unwrap();
 
-    assert_eq!(name, "prompt");
+    // An event of its own, which an Approver that doesn't know writes never shows.
+    assert_eq!(name, "write_prompt");
     assert_eq!(prompt["prompt"]["pairing"], "claude");
     assert_eq!(prompt["prompt"]["entry_title"], "Fly.io");
     assert_eq!(prompt["prompt"]["can_remember"], false);
     assert_eq!(prompt["prompt"]["write"]["action"], "create");
     assert_eq!(prompt["prompt"]["write"]["new_in"], "Agents/shared");
-    assert!(!prompt.to_string().contains("fly-secret-value"), "{prompt}");
+    assert_eq!(
+        prompt["prompt"]["write"]["fields"],
+        serde_json::json!(["title", "username", "password", "Region"])
+    );
+    assert!(!prompt.to_string().contains("secret-value"), "{prompt}");
+    // A desktop keefast of v0.1.0, or of main before writes, reads an event it doesn't know as
+    // not for it, and shows nothing: the write waits unanswered and writes nothing. Sent as a
+    // `prompt`, it would read as a use of the Entry, which its user could allow.
+    let data = prompt.to_string();
+    assert!(serde_json::from_str::<V010ApproverEvent>(&data).is_err());
+    let as_prompt = data.replace("\"write_prompt\"", "\"prompt\"");
+    assert!(serde_json::from_str::<V010ApproverEvent>(&as_prompt).is_ok());
     assert_eq!(answered, 204);
     let said = text(&result);
     assert_ne!(result.is_error, Some(true), "{said}");

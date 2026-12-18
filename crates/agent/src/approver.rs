@@ -82,9 +82,9 @@ pub struct AgentPrompt {
     /// answer can't be remembered, whatever the program.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
-    /// For a write, what it writes: allowing it changes the Vault, not hands out a value. Its
-    /// `program` is then the write's action as the audit log names it, its `command` that and
-    /// the Secret reference, for Approvers that don't know `write`, and it can't be remembered.
+    /// For a write, what it writes: allowing it changes the Vault, not hands out a value. It
+    /// reaches Approvers as a [`ApproverEvent::WritePrompt`], which one that doesn't know writes
+    /// never shows, so it can't be allowed there as a use. It can't be remembered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<WritePrompt>,
     /// For a Gateway pairing's resolve, true: allowing it hands the value to the gateway, such
@@ -112,6 +112,10 @@ pub struct WritePrompt {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_in: Option<String>,
+    /// For a change, true when keeping the version it replaces pushes the oldest one out of the
+    /// Entry's history, which the Vault keeps to a number of versions and a size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drops_history: bool,
 }
 
 /// What a resolve is called where a prompt would name a program.
@@ -350,6 +354,14 @@ pub enum ApproverEvent {
         seconds_left: u32,
         request: PairingRequestPrompt,
     },
+    /// A prompt about a write, whose `prompt` has its [`AgentPrompt::write`]: as a `prompt`, but
+    /// its own event, so that an Approver too old to know writes ignores it, and the write goes
+    /// unanswered, rather than shows it as a use it could allow.
+    WritePrompt {
+        id: String,
+        seconds_left: u32,
+        prompt: AgentPrompt,
+    },
     /// The prompt was answered (here or by another Approver) or timed out: stop showing it.
     Dismissed { id: String },
 }
@@ -572,10 +584,20 @@ impl ApproverHub {
         let left = waiting
             .until
             .saturating_duration_since(std::time::Instant::now());
-        ApproverEvent::Prompt {
-            id: id.to_owned(),
-            seconds_left: whole_seconds(left),
-            prompt: waiting.prompt.clone(),
+        let (id, seconds_left, prompt) =
+            (id.to_owned(), whole_seconds(left), waiting.prompt.clone());
+        if prompt.write.is_some() {
+            ApproverEvent::WritePrompt {
+                id,
+                seconds_left,
+                prompt,
+            }
+        } else {
+            ApproverEvent::Prompt {
+                id,
+                seconds_left,
+                prompt,
+            }
         }
     }
 
