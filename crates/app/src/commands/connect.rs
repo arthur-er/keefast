@@ -1425,7 +1425,8 @@ mod tests {
     #[test]
     fn connecting_it_to_another_vault_replaces_its_pairing_and_revokes_the_old_one() {
         let app = app();
-        let first = app.connect(AiTool::ClaudeCode, Vec::new(), false).unwrap();
+        let first = app.connect(AiTool::ClaudeCode, Vec::new(), true).unwrap();
+        assert_eq!(app.approvals("Claude Code"), ["Agents/Claude Code"]);
         let old_token = app.claude_code_token();
         let other = open_copy(&app.core, &app.dir.path().join("other.kdbx"), true);
 
@@ -1457,6 +1458,25 @@ mod tests {
         assert_eq!(
             in_app_agents::handle(&app.core, &old_token, AgentRequest::ListSecrets),
             Err(AgentError::NotPaired)
+        );
+        // Its Standing approval went with it, left empty in the Vault so a Merge keeps the
+        // removal.
+        let vault = app.vault_id();
+        let old_items: Vec<(String, String)> = app.core.read(|workspace| {
+            let prefix = format!("keefast_AGENT_STANDING_{}_", first.pairing.id);
+            workspace
+                .vault(vault)
+                .unwrap()
+                .vault()
+                .custom_data()
+                .filter(|(key, _)| key.starts_with(&prefix))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        });
+        assert_eq!(old_items.len(), 1, "{old_items:?}");
+        assert!(
+            old_items.iter().all(|(_, value)| value.is_empty()),
+            "{old_items:?}"
         );
         let new_token = app.claude_code_token();
         assert!(in_app_agents::handle(&app.core, &new_token, AgentRequest::ListSecrets).is_ok());
