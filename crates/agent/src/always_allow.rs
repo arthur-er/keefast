@@ -19,16 +19,18 @@
 //!   always allow writes the same items at the same time, so a copy read before the user changed
 //!   the migrated Vault, and migrated later elsewhere, loses the Merge to the user's changes.
 //!
-//! It puts no approval on a Group inside another it gives one to, as a pairing's own subgroup
-//! inside a Whole Vault scope: only the nearest approval counts, so one there would keep the
-//! subgroup unattended on these terms whatever the user later sets above it. Gateway pairings are
-//! left alone: always allow never decided their resolves.
+//! It puts no approval on a Group Hidden from Agents, which no pairing reaches, nor on a Group
+//! inside another it gives one to, as a pairing's own subgroup inside a Whole Vault scope: only
+//! the nearest approval counts, so one there would keep the subgroup unattended on these terms
+//! whatever the user later sets above it. Gateway pairings are left alone: always allow never
+//! decided their resolves.
 
 use std::collections::BTreeSet;
 
 use keefast_core::{GroupId, Timestamp, Vault};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
 
+use crate::scope::hidden_group;
 use crate::settings::POLICY_KEY;
 use crate::standing::{self, StandingApproval, groups_down_to, reaches_group};
 use crate::{AgentSettingsError, AgentSettingsExt, DefaultAgentPolicy, PairingKind};
@@ -62,11 +64,13 @@ pub(crate) fn migrate(
         if pairing.kind() != PairingKind::Agent {
             continue;
         }
-        // Only Groups the pairing reaches now, never one in the Recycle Bin or gone.
+        // Only Groups the pairing reaches now: never one in the Recycle Bin, gone, or Hidden
+        // from Agents, which no pairing reaches and on which the app gives no approval.
         let mut reached: Vec<GroupId> = Vec::new();
         for group in std::iter::once(pairing.group()).chain(pairing.scope().iter().copied()) {
             if !reached.contains(&group)
                 && reaches_group(open, pairing, settings.agent_group(), group)
+                && !hidden_group(open, &settings, group)
             {
                 reached.push(group);
             }

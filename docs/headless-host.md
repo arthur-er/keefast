@@ -255,7 +255,7 @@ unattended. When the host unlocks it, and after any Merge that brings always all
 Agent pairing that isn't revoked gets a Standing approval with no end date and the shells box
 unticked on the outermost Groups it reaches among its own subgroup and the Groups of its scope: a
 Group inside another of them gets none, so a Whole Vault pairing gets one approval, on the top
-Group. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
+Group, and neither does a Group Hidden from Agents, which then asks once the mark is cleared. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
 the pairing already has an approval for, or had one removed from, and leaves Gateway pairings
 alone. What it writes is dated from when always allow was stored, so a change you made since, on
 any machine, wins over it in a Merge. Narrowing the pairing's scope later removes the approval on

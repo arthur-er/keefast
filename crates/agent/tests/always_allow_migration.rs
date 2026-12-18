@@ -463,6 +463,7 @@ struct Session {
     session: AgentSession,
     audit: Arc<MemoryAudit>,
     approver: Arc<FakeApprover>,
+    dev: GroupId,
     github: EntryId,
     _file: VaultFile,
 }
@@ -506,6 +507,7 @@ impl Session {
             vault,
             audit,
             approver,
+            dev,
             github,
             _file: file,
         }
@@ -533,11 +535,15 @@ impl Session {
     }
 
     fn run(&self, program: &str) -> Result<Vec<String>, AgentError> {
+        self.run_with(GITHUB, program)
+    }
+
+    fn run_with(&self, reference: &str, program: &str) -> Result<Vec<String>, AgentError> {
         self.session
             .handle(
                 &*self.shared,
                 AgentRequest::UseSecrets(UseSecrets {
-                    references: vec![GITHUB.to_owned()],
+                    references: vec![reference.to_owned()],
                     command: vec![program.to_owned()],
                 }),
             )
@@ -738,6 +744,90 @@ fn reveal_secret_still_asks_every_time_after_the_migration() {
     assert!(
         matches!(unattended, AgentError::NoApproverToReveal(_)),
         "{unattended:?}"
+    );
+    assert_eq!(fixture.approver.prompts().len(), 1);
+}
+
+#[test]
+fn what_is_hidden_from_agents_stays_unknown_to_a_whole_vault_pairing_after_the_migration() {
+    let fixture = Session::new();
+    let pairing = fixture.session.pairing().clone();
+    {
+        let mut workspace = fixture.workspace();
+        let vault = fixture.vault;
+        let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+        workspace
+            .set_agent_pairing_access(vault, &pairing, vec![root], false)
+            .unwrap();
+        let private = workspace.create_group(vault, root, "Private").unwrap();
+        workspace
+            .set_group_hidden_from_agents(vault, private, true)
+            .unwrap();
+        for (group, title) in [(private, "bank"), (fixture.dev, "npm")] {
+            let fields = EntryFields {
+                title: title.to_owned(),
+                password: SecretString::from(format!("{title}_value")),
+                ..EntryFields::default()
+            };
+            let entry = workspace.create_entry(vault, group, &fields).unwrap();
+            if title == "npm" {
+                workspace
+                    .set_entry_hidden_from_agents(vault, entry, true)
+                    .unwrap();
+            }
+        }
+    }
+    fixture.migrate();
+
+    assert_eq!(fixture.run("gh").unwrap(), ["ghp_token_value"]);
+    for hidden in ["Private/bank#password", "Dev/npm#password"] {
+        assert_eq!(
+            fixture.run_with(hidden, "gh"),
+            Err(AgentError::UnknownReference(hidden.to_owned()))
+        );
+    }
+    assert!(fixture.approver.prompts().is_empty());
+}
+
+#[test]
+fn a_group_hidden_from_agents_gets_no_standing_approval_from_the_migration() {
+    let fixture = Session::new();
+    let pairing = fixture.session.pairing().clone();
+    fixture
+        .workspace()
+        .set_group_hidden_from_agents(fixture.vault, fixture.dev, true)
+        .unwrap();
+    let own = {
+        let workspace = fixture.workspace();
+        let settings = workspace.agent_settings(fixture.vault).unwrap();
+        settings.pairing(&pairing).unwrap().group()
+    };
+
+    fixture.migrate();
+
+    assert_eq!(
+        approvals(&fixture.workspace(), fixture.vault, &pairing),
+        migrated_on(&[own])
+    );
+    assert!(
+        !fixture
+            .workspace()
+            .migrate_always_allow(fixture.vault)
+            .unwrap()
+    );
+    assert_eq!(
+        fixture.run("gh"),
+        Err(AgentError::UnknownReference(GITHUB.to_owned()))
+    );
+    // Shown to Agents again, `Dev` asks: no Standing approval was given on it while hidden.
+    fixture
+        .workspace()
+        .set_group_hidden_from_agents(fixture.vault, fixture.dev, false)
+        .unwrap();
+    let refused = fixture.run("gh").unwrap_err();
+    assert!(
+        matches!(refused, AgentError::NotAllowed { .. }),
+        "{refused:?}"
     );
     assert_eq!(fixture.approver.prompts().len(), 1);
 }
