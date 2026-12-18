@@ -311,6 +311,103 @@ fn the_whole_vault_lists_every_entry_but_the_recycle_bins() {
 }
 
 #[test]
+fn after_a_merge_of_copies_that_each_made_a_recycle_bin_the_whole_vault_reaches_neither_bins_entries()
+ {
+    let fixture = Fixture::new();
+    fixture.set_policy(DefaultAgentPolicy::Allow);
+    let root = fixture.groups.root;
+    fixture.give(vec![root]);
+    let secret = |title: &str| {
+        let entry = fixture.add_entry(
+            root,
+            EntryFields {
+                title: title.to_owned(),
+                password: SecretString::from(format!("{title} value")),
+                ..EntryFields::default()
+            },
+        );
+        fixture
+            .workspace()
+            .set_agents_may_reveal(fixture.vault, entry, true)
+            .unwrap();
+        entry
+    };
+    let kept = secret("kept");
+    let here = secret("deleted here");
+    let there = secret("deleted there");
+    {
+        let mut workspace = fixture.workspace();
+        let vault = workspace.readable_vault(fixture.vault).unwrap().vault();
+        // Neither copy has a Recycle Bin yet, so each makes its own when it deletes.
+        assert_eq!(vault.recycle_bin(), None);
+        workspace.save_vault(fixture.vault).unwrap();
+    }
+    let (mut other, other_vault) = fixture
+        ._file
+        .open(&FakeClock::at_unix_seconds(1_900_000_100));
+    other.delete_entry(other_vault, there).unwrap();
+    {
+        let mut workspace = fixture.workspace();
+        workspace.delete_entry(fixture.vault, here).unwrap();
+        workspace.save_vault(fixture.vault).unwrap();
+    }
+    // The other copy saves over this one's file, Merging it and its Recycle Bin in.
+    other.save_vault(other_vault).unwrap();
+    let merged = other.readable_vault(other_vault).unwrap().vault();
+    assert!(merged.entry(here).is_some() && merged.entry(there).is_some());
+
+    let reopened = fixture
+        ._file
+        .open(&FakeClock::at_unix_seconds(1_900_000_200));
+    for (workspace, vault) in [(other, other_vault), reopened] {
+        let vault = SharedVault::new(workspace, vault);
+        let listed: Vec<String> = fixture
+            .session
+            .handle(&*vault, AgentRequest::ListSecrets)
+            .unwrap()
+            .into_secrets()
+            .into_iter()
+            .map(|secret| secret.reference.path)
+            .collect();
+        assert!(listed.contains(&"kept".to_owned()), "{listed:?}");
+        assert!(
+            listed.iter().all(|path| !path.starts_with("deleted")
+                && !path.ends_with("deleted here")
+                && !path.ends_with("deleted there")),
+            "{listed:?}"
+        );
+
+        let use_secret = |reference: &str| {
+            let request = AgentRequest::UseSecrets(UseSecrets {
+                references: vec![reference.to_owned()],
+                command: vec!["gh".to_owned()],
+            });
+            fixture.session.handle(&*vault, request).map(|_| ())
+        };
+        let reveal = |reference: &str| {
+            fixture
+                .session
+                .handle(&*vault, AgentRequest::Reveal(reference.to_owned()))
+                .map(|_| ())
+        };
+        assert_eq!(use_secret("kept#password"), Ok(()));
+        assert_eq!(use_secret(&format!("{}#password", kept.to_hex())), Ok(()));
+        fixture.approver.answer(Approval::Allow { remember: false });
+        assert_eq!(reveal("kept#password"), Ok(()));
+        for (deleted, title) in [(here, "deleted here"), (there, "deleted there")] {
+            for reference in [
+                format!("{}#password", deleted.to_hex()),
+                format!("Recycle Bin/{title}#password"),
+            ] {
+                let unknown = Err(AgentError::UnknownReference(reference.clone()));
+                assert_eq!(use_secret(&reference), unknown);
+                assert_eq!(reveal(&reference), unknown);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_path_is_ambiguous_only_among_the_entries_in_scope() {
     let fixture = Fixture::new();
     fixture.set_policy(DefaultAgentPolicy::Allow);
