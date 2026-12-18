@@ -291,7 +291,7 @@ pub async fn unlock_vault(
         Err(error) => return Err(error.into()),
     };
     let unlocked = blocking(move || pending.unlock()).await??;
-    let added = core.update(|workspace| workspace.add_unlocked(unlocked));
+    let added = core.add_unlocked(unlocked);
     let unwatched = added.and_then(|id| core.read(|workspace| workspace.vault(id)?.watch_error()));
     if let Some(error) = unwatched {
         // Its own words, never the OS's, which may hold the Vault file's path.
@@ -390,8 +390,7 @@ pub async fn answer_lock(core: Core<'_>, vault: VaultId, answer: LockAnswer) -> 
         LockAnswer::Discard => UnsavedLock::Discard,
         LockAnswer::Cancel => UnsavedLock::Cancel,
     };
-    let save = core.update(|workspace| workspace.answer_lock(vault, answer));
-    core.run_saves(save.into_iter().collect(), Failures::Announce);
+    core.answer_lock(vault, answer);
     Ok(())
 }
 

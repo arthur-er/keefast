@@ -37,6 +37,15 @@ interpreters", and `reveal_secret` always asks. Taking a Group out of the pairin
 its approvals on the Groups it no longer reaches. A remembered deny for an Entry and program still wins. How a use is decided, and how
 Standing approvals behave, is in [Running a Headless host](headless-host.md#working-unattended).
 
+A use that nothing else answers follows the Vault's **Default agent policy**, under Vault
+settings → Agents: **Ask me** (the default) or **Always deny**. It never allows anything by
+itself. A Vault an older keefast set to always allow becomes, when keefast unlocks it, a Standing
+approval for each Agent pairing on the outermost Groups it reaches, from its own subgroup to its
+scope, with no end date and the shells box unticked, and its policy becomes ask, so its Agents
+keep working; shells and interpreters then ask, including those keefast has listed since, such
+as `cargo`. The change is autosaved like any other, and dated from when always allow was set, so
+it never undoes a change you made since on another machine.
+
 In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
 ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry
 asks you, whatever a decision or a Standing approval allows, and never remembers the answer

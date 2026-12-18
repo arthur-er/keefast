@@ -381,10 +381,73 @@ fn the_mark_asks_whatever_the_default_agent_policy_says() {
     assert_eq!(fixture.run("gh").unwrap(), [TOKEN]);
     assert_eq!(fixture.prompts().len(), 1);
 
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.set_policy(DefaultAgentPolicy::Ask);
     fixture.approver.answer(Approval::Deny { remember: false });
     assert!(matches!(fixture.run("gh"), Err(AgentError::Denied { .. })));
     assert_eq!(fixture.prompts().len(), 2);
+    assert!(
+        fixture
+            .records()
+            .iter()
+            .all(|record| record.decided_by == Some(DecidingRule::AlwaysAsk))
+    );
+}
+
+#[test]
+fn in_a_vault_migrated_from_always_allow_an_always_ask_entry_still_asks_every_time() {
+    let fixture = Fixture::new();
+    {
+        // The Default agent policy of always allow an older keefast stored, migrated as a host
+        // does on unlock and after a Merge.
+        let mut workspace = fixture.shared.workspace();
+        workspace
+            .set_vault_custom_data(
+                fixture.vault,
+                &[(
+                    "keefast_DEFAULT_AGENT_POLICY".to_owned(),
+                    "allow".to_owned(),
+                )],
+            )
+            .unwrap();
+        assert!(workspace.migrate_always_allow(fixture.vault).unwrap());
+    }
+    // Unmarked, the migrated Standing approval allows gh without asking.
+    fixture.run("gh").unwrap();
+    assert!(fixture.prompts().is_empty());
+
+    fixture.mark(fixture.github, true);
+    fixture.approver.answer(Approval::Allow { remember: true });
+    fixture.approver.answer(Approval::Allow { remember: true });
+    fixture.run("gh").unwrap();
+    fixture.run("gh").unwrap();
+
+    let prompts = fixture.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| !prompt.can_remember && prompt.always_ask)
+    );
+    assert_eq!(
+        fixture.decided(),
+        [
+            (
+                AuditAction::Use,
+                AuditOutcome::Allowed,
+                Some(DecidingRule::StandingApproval)
+            ),
+            (
+                AuditAction::Use,
+                AuditOutcome::Allowed,
+                Some(DecidingRule::AlwaysAsk)
+            ),
+            (
+                AuditAction::Use,
+                AuditOutcome::Allowed,
+                Some(DecidingRule::AlwaysAsk)
+            ),
+        ]
+    );
 }
 
 #[test]

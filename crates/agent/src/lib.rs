@@ -13,6 +13,8 @@
 //! - `scope`: what one pairing, Agent or Gateway, reads and may write in a Vault.
 //! - `decision`: the one decision that allows, denies or asks about a pairing's use of an Entry.
 //! - `standing`: Standing approvals, which let a pairing use a Group's Entries unattended.
+//! - `always_allow`: turning a Default agent policy of always allow, which an older keefast
+//!   stored, into Standing approvals.
 //! - `approver`: who is asked when a use needs the user's say; `approver_client`: the desktop's
 //!   side of a Headless host's prompt stream.
 //! - `audit`: the audit log of every list and use.
@@ -30,6 +32,7 @@
 //! - `main.rs`: the `keefast-agent` command line.
 
 pub mod admin;
+mod always_allow;
 pub mod approver;
 pub mod approver_client;
 pub mod audit;

@@ -367,6 +367,12 @@ impl Vault {
             .map(|item| (item_text(item, "Key"), item_text(item, "Value")))
     }
 
+    /// When the custom data item `key` last changed, as KDBX 4.1 records it, if it has one
+    /// that says.
+    pub fn custom_data_modified(&self, key: &str) -> Option<Timestamp> {
+        self.custom_data_item(key).and_then(item_modified)
+    }
+
     fn custom_data_item(&self, key: &str) -> Option<&Element> {
         self.custom_data_items()
             .find(|item| item_text(item, "Key") == key)

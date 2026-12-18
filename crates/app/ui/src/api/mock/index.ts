@@ -2055,6 +2055,7 @@ export function createMockBackend(): Backend & {
       return {
         agentGroup: agentGroup?.id ?? null,
         agentGroupName: agentGroup?.name ?? null,
+        defaultAgentPolicy: v.agentPolicy ?? "ask",
         groups: scopeGroups(v),
         pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
         gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
@@ -2067,6 +2068,12 @@ export function createMockBackend(): Backend & {
       const v = vault(id);
       group(v, groupId);
       v.agentGroup = groupId;
+      edited(v);
+      return null;
+    }),
+    setDefaultAgentPolicy: command((id, policy) => {
+      const v = vault(id);
+      v.agentPolicy = policy;
       edited(v);
       return null;
     }),
