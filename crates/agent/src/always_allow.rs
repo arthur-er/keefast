@@ -31,7 +31,7 @@ use keefast_core::Timestamp;
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
 
 use crate::settings::POLICY_KEY;
-use crate::standing::{self, StandingApproval, unattended_groups};
+use crate::standing::{self, StandingApproval, unattended_scope};
 use crate::{AgentSettingsError, AgentSettingsExt, DefaultAgentPolicy, PairingKind};
 
 /// Migrates the Vault `vault`'s Default agent policy of always allow, if it has one; whether it
@@ -65,9 +65,7 @@ pub(crate) fn migrate(
         }
         // Only Groups the pairing reaches now: never one in the Recycle Bin, gone, or Hidden
         // from Agents, which no pairing reaches and on which the app gives no approval.
-        let mut groups = vec![pairing.group()];
-        groups.extend(pairing.scope().iter().copied());
-        for group in unattended_groups(open, &settings, pairing, &groups) {
+        for group in unattended_scope(open, &settings, pairing) {
             let key = standing::key(pairing.id(), group);
             if !items.contains(&key) {
                 let approval = StandingApproval {

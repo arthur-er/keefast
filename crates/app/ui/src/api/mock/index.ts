@@ -2176,7 +2176,7 @@ export function createMockBackend(): Backend & {
       const notes: string[] = [];
       const approve = (pairing: MockAgentPairing) => {
         pairing.standingApprovals = unattended
-          ? unattendedGroups(v, scope.length > 0 ? scope : [pairing.group]).map((group) => ({ group, endsAt: null, shells: false }))
+          ? unattendedGroups(v, [pairing.group, ...scope]).map((group) => ({ group, endsAt: null, shells: false }))
           : [];
       };
       const shellNote = known?.shellNotGiven
@@ -2644,8 +2644,9 @@ export function createMockBackend(): Backend & {
     return false;
   }
 
-  /** Of `groups`, those Unattended puts a Standing approval on, as `unattended_groups` does:
-   * none Hidden from Agents, and none inside another of them, since the nearest counts. */
+  /** Of `groups`, a pairing's own subgroup and its scope, those Unattended puts a Standing
+   * approval on, as `unattended_scope` does: none Hidden from Agents, and none inside another of
+   * them, since the nearest counts. */
   function unattendedGroups(v: MockVault, groups: string[]): string[] {
     const kept = [...new Set(groups)].filter((group) => !inHiddenGroup(v, group));
     const above = (group: string) => {

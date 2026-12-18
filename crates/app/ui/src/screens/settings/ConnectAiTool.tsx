@@ -2,8 +2,8 @@
 // with a Vault and writes the tool's MCP config, so that its agent reaches the In-app host
 // through `keefast-agent mcp` with the pairing's token. The dialog asks for the Vault, the
 // Pairing scope (nothing ticked: its own subgroup only) and Unattended, off by default: on, it
-// gives a Standing approval on the Groups of the scope, none Hidden from Agents or inside
-// another, or on its own subgroup, with no end date and the shells box unticked. Off, or for a
+// gives a Standing approval on its own subgroup and the Groups of the scope, none Hidden from
+// Agents or inside another, with no end date and the shells box unticked. Off, or for a
 // shell, a use goes to the Vault's Default agent policy, which asks or denies. A tool keefast can't write the config of gets the snippet to add
 // by hand. Before the user confirms, the dialog says what happens to a keefast server the
 // config holds already, and whose pairing is revoked. Disconnect revokes the pairing and takes
@@ -165,9 +165,11 @@ function scopePaths(settings: AgentSettingsView, scope: GroupId[]): string[] | n
   return groups.some((group) => group.depth === 0) ? null : groups.map((group) => group.path);
 }
 
-/** The Groups a Standing approval goes on when a tool connected with `scope` works unattended,
- * as the backend gives them: none on a Group Hidden from Agents, and none on a Group inside
- * another that gets one, since only the nearest approval counts. */
+/** The Groups a Standing approval goes on when a tool connected with `scope` is Unattended, as
+ * the backend's `unattended_scope` gives them: its own subgroup and the Groups of `scope`, none
+ * Hidden from Agents, and none inside another that gets one, since only the nearest approval
+ * counts. Its own subgroup, new, is in the Agent group, so it is inside a chosen Agent group or
+ * one above it, and hidden with it. */
 export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): string {
   const hidden = hiddenGroups(settings);
   const paths = scopePaths(
@@ -176,8 +178,20 @@ export function unattendedText(settings: AgentSettingsView, scope: GroupId[]): s
   );
   if (paths === null) return "A Standing approval on the Whole Vault";
   const outermost = paths.filter((path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)));
-  if (outermost.length === 0) return "A Standing approval on its own subgroup";
-  return `A Standing approval on ${outermost.join(", ")}`;
+  const agents = settings.groups.find((group) => group.id === settings.agentGroup);
+  const ownHidden = agents !== undefined && hidden.has(agents.id);
+  const ownInside = agents !== undefined && outermost.some((path) => agents.path === path || agents.path.startsWith(`${path}/`));
+  if (outermost.length === 0) return ownHidden ? NO_APPROVAL : "A Standing approval on its own subgroup";
+  if (ownHidden || ownInside) return `A Standing approval on ${outermost.join(", ")}`;
+  return `A Standing approval on its own subgroup and on ${outermost.join(", ")}`;
+}
+
+const NO_APPROVAL = "No Standing approval, as its own subgroup is Hidden from Agents";
+
+/** What the dialog says of Unattended on: where its Standing approvals go, and what they do. */
+function unattendedOnHint(settings: AgentSettingsView, scope: GroupId[]): string {
+  const groups = unattendedText(settings, scope);
+  return groups === NO_APPROVAL ? `${groups}, and nothing else is chosen.` : `${groups}${unattendedOnText(settings.defaultAgentPolicy)}`;
 }
 
 /** What a tool just connected with `scope` reaches. Its own subgroup may be new, so it isn't
@@ -292,10 +306,10 @@ export function ConnectDialog({
               {unattended && wholeVault ? (
                 <div className="set-note warn rounded-md" role="note">
                   <TriangleAlert />
-                  <span>{`${unattendedText(settings, scope)}${unattendedOnText(settings.defaultAgentPolicy)}`}</span>
+                  <span>{unattendedOnHint(settings, scope)}</span>
                 </div>
               ) : (
-                <div className="hint">{unattended ? `${unattendedText(settings, scope)}${unattendedOnText(settings.defaultAgentPolicy)}` : unattendedOffText(settings.defaultAgentPolicy)}</div>
+                <div className="hint">{unattended ? unattendedOnHint(settings, scope) : unattendedOffText(settings.defaultAgentPolicy)}</div>
               )}
             </div>
           </>

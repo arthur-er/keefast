@@ -16,7 +16,7 @@ use keefast_agent::http::HttpRequest;
 use keefast_agent::{
     AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession, AgentSettingsError,
     AgentSettingsExt, AgentUse, Approval, AuditOutcome, DecidingRule, StandingApproval,
-    StandingApprovalItem, StandingApprovalsExt, UseSecrets, unattended_groups,
+    StandingApprovalItem, StandingApprovalsExt, UseSecrets, unattended_scope,
 };
 use keefast_core::{EntryFields, EntryId, GroupId, Timestamp};
 use keefast_workspace::{VaultId, Workspace};
@@ -121,22 +121,30 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Gives `claude` unattended work on `scope` as Connect's Unattended does: a Standing
-    /// approval, with no end date and shells covered if `shells`, on each Group of it that
-    /// [`unattended_groups`] keeps. Returns those Groups.
+    /// Gives `claude` the Pairing scope `scope` and unattended work on it as Connect's
+    /// Unattended does: a Standing approval, with no end date and shells covered if `shells`, on
+    /// each Group [`unattended_scope`] keeps of its own subgroup and `scope`. Returns those
+    /// Groups.
     fn unattended(&self, scope: &[GroupId], shells: bool) -> Vec<GroupId> {
+        self.give(scope.to_vec());
         let pairing = self.pairing();
         let groups = {
             let workspace = self.workspace();
             let settings = workspace.agent_settings(self.vault).unwrap();
             let vault = workspace.readable_vault(self.vault).unwrap().vault();
             let paired = settings.pairing(&pairing).unwrap();
-            unattended_groups(vault, &settings, paired, scope)
+            unattended_scope(vault, &settings, paired)
         };
         for group in &groups {
             self.approve(*group, None, shells);
         }
         groups
+    }
+
+    /// `claude`'s own subgroup of the Agent group.
+    fn own(&self) -> GroupId {
+        let settings = self.workspace().agent_settings(self.vault).unwrap();
+        settings.pairing(&self.pairing()).unwrap().group()
     }
 
     fn remove(&self, group: GroupId) {
@@ -524,19 +532,56 @@ fn unattended_on_the_whole_vault_never_reaches_what_is_hidden_and_shells_ask_unl
 }
 
 #[test]
-fn unattended_on_groups_one_inside_another_approves_the_outer_one_only() {
+fn unattended_on_groups_one_inside_another_approves_the_outer_one_and_its_own_subgroup() {
     let fixture = Fixture::new();
-    fixture.give(vec![fixture.dev, fixture.ci]);
 
     let given = fixture.unattended(&[fixture.ci, fixture.dev], false);
 
-    assert_eq!(given, [fixture.dev]);
+    assert_eq!(given, [fixture.own(), fixture.dev]);
     let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
     let approved: Vec<GroupId> = settings
         .standing_approvals(&fixture.pairing())
         .map(StandingApprovalItem::group)
         .collect();
-    assert_eq!(approved, [fixture.dev]);
+    assert_eq!(approved.len(), 2, "{approved:?}");
+    assert!(approved.contains(&fixture.own()) && approved.contains(&fixture.dev));
+}
+
+#[test]
+fn unattended_on_chosen_groups_uses_its_own_entries_without_asking_too() {
+    let fixture = Fixture::new();
+
+    let given = fixture.unattended(&[fixture.dev], false);
+    let own = fixture
+        .run("gh", &["Agents/claude/token#password"])
+        .unwrap();
+    let chosen = fixture.run("gh", &[GITHUB]).unwrap();
+
+    assert_eq!(given, [fixture.own(), fixture.dev]);
+    assert_eq!(own, ["token-value"]);
+    assert_eq!(chosen, ["GitHub-value"]);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [
+            by_standing_approval("token"),
+            by_standing_approval("GitHub")
+        ]
+    );
+}
+
+#[test]
+fn unattended_gives_no_approval_on_its_own_subgroup_while_that_is_hidden_from_agents() {
+    let fixture = Fixture::new();
+    let own = fixture.own();
+    fixture
+        .workspace()
+        .set_group_hidden_from_agents(fixture.vault, own, true)
+        .unwrap();
+
+    let given = fixture.unattended(&[fixture.dev], false);
+
+    assert_eq!(given, [fixture.dev]);
 }
 
 #[test]

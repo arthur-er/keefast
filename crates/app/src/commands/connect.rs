@@ -326,8 +326,8 @@ pub struct Choice {
     /// subgroup alone; the root Group for the Whole Vault.
     pub scope: Vec<keefast_core::GroupId>,
     /// Whether it is Unattended: a Standing approval, with no end date and the shells box
-    /// unticked, on the Groups of its scope that [`keefast_agent::unattended_groups`] keeps, or
-    /// on its own subgroup when it has none.
+    /// unticked, on its own subgroup and the Groups of its scope, as
+    /// [`keefast_agent::unattended_scope`] keeps them.
     pub unattended: bool,
 }
 
@@ -372,13 +372,7 @@ pub fn connect(
         };
         let created = workspace.create_agent_pairing(vault, &name, choice.scope.clone(), false)?;
         if choice.unattended
-            && let Err(error) = give_standing_approvals(
-                workspace,
-                vault,
-                created.pairing.id(),
-                created.pairing.group(),
-                &choice.scope,
-            )
+            && let Err(error) = give_standing_approvals(workspace, vault, created.pairing.id())
         {
             let _ = workspace.revoke_agent_pairing(vault, created.pairing.id());
             return Err(ApiError::from(error));
@@ -479,7 +473,7 @@ fn reconnect(
             workspace.remove_standing_approval(vault, paired.id(), group)?;
         }
         if choice.unattended {
-            give_standing_approvals(workspace, vault, paired.id(), paired.group(), &choice.scope)?;
+            give_standing_approvals(workspace, vault, paired.id())?;
         }
         let settings = workspace
             .agent_settings(vault)
@@ -529,22 +523,15 @@ fn written(
     }
 }
 
-/// Gives `pairing` a Standing approval, with no end date and the shells box unticked, on each
-/// Group of `scope`, or on its own subgroup `own` when `scope` has none, as
-/// [`keefast_agent::unattended_groups`] keeps them: none on a Group Hidden from Agents, and none
-/// on a Group inside another that gets one, since only the nearest approval counts.
+/// Gives `pairing` a Standing approval, with no end date and the shells box unticked, on the
+/// Groups Unattended covers, [`keefast_agent::unattended_scope`]: its own subgroup and the Groups
+/// of its Pairing scope, none Hidden from Agents and none inside another that gets one, since
+/// only the nearest approval counts. The pairing's scope must be set first.
 fn give_standing_approvals(
     workspace: &mut Workspace,
     vault: keefast_workspace::VaultId,
     pairing: &keefast_agent::AgentPairingId,
-    own: keefast_core::GroupId,
-    scope: &[keefast_core::GroupId],
 ) -> Result<(), keefast_agent::AgentSettingsError> {
-    let candidates = if scope.is_empty() {
-        vec![own]
-    } else {
-        scope.to_vec()
-    };
     let groups = {
         let settings = workspace
             .agent_settings(vault)
@@ -555,7 +542,7 @@ fn give_standing_approvals(
         let open = workspace
             .readable_vault(vault)
             .ok_or(keefast_workspace::EditVaultError::VaultNotOpen)?;
-        keefast_agent::unattended_groups(open.vault(), &settings, paired, &candidates)
+        keefast_agent::unattended_scope(open.vault(), &settings, paired)
     };
     for group in groups {
         workspace.set_standing_approval(
@@ -1084,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn unattended_with_chosen_groups_puts_a_standing_approval_on_each() {
+    fn unattended_with_chosen_groups_puts_a_standing_approval_on_each_and_on_its_own_subgroup() {
         let app = app();
         let dev = app.group("Dev");
         let vault = app.vault_id();
@@ -1096,7 +1083,7 @@ mod tests {
         app.connect(AiTool::Codex, vec![dev, general], true)
             .unwrap();
 
-        assert_eq!(app.approvals("Codex"), ["Dev", "Ops"]);
+        assert_eq!(app.approvals("Codex"), ["Agents/Codex", "Dev", "Ops"]);
     }
 
     #[test]
@@ -1179,6 +1166,49 @@ mod tests {
     }
 
     #[test]
+    fn unattended_with_chosen_groups_uses_an_entry_of_its_own_subgroup_without_asking() {
+        let app = app();
+        let dev = app.group("Dev");
+        let connected = app.connect(AiTool::ClaudeCode, vec![dev], true).unwrap();
+        let vault = app.vault_id();
+        let own = connected.pairing.group.resolve().unwrap();
+        app.core.update(|workspace| {
+            let fields = EntryFields {
+                title: "minted".to_owned(),
+                password: SecretString::from("minted-s3cr3t-value"),
+                ..EntryFields::default()
+            };
+            workspace.create_entry(vault, own, &fields).unwrap();
+        });
+
+        let token = app.claude_code_token();
+        let minted = finished(using_with(
+            &app,
+            &token,
+            "Agents/Claude Code/minted#password",
+            "gh",
+        ));
+
+        assert_eq!(minted.unwrap(), "minted-s3cr3t-value");
+        assert_eq!(app.approvals("Claude Code"), ["Agents/Claude Code", "Dev"]);
+    }
+
+    #[test]
+    fn unattended_gives_no_approval_on_its_own_subgroup_while_the_agent_group_is_hidden() {
+        let app = app();
+        let dev = app.group("Dev");
+        let agents = app.group("Agents");
+        let vault = app.vault_id();
+        app.core
+            .update(|workspace| workspace.set_group_hidden_from_agents(vault, agents, true))
+            .unwrap();
+
+        app.connect(AiTool::ClaudeCode, vec![dev], true).unwrap();
+
+        assert_eq!(app.approvals("Claude Code"), ["Dev"]);
+    }
+
+    #[test]
     fn an_always_ask_entry_still_asks_a_tool_connected_unattended_on_the_whole_vault() {
         let app = app();
         let root = app.group("");
@@ -1204,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn unattended_on_groups_one_inside_another_approves_the_outer_one_only() {
+    fn unattended_on_groups_one_inside_another_approves_the_outer_one_and_its_own_subgroup() {
         let app = app();
         let dev = app.group("Dev");
         let vault = app.vault_id();
@@ -1215,7 +1245,7 @@ mod tests {
 
         app.connect(AiTool::Codex, vec![ci, dev], true).unwrap();
 
-        assert_eq!(app.approvals("Codex"), ["Dev"]);
+        assert_eq!(app.approvals("Codex"), ["Agents/Codex", "Dev"]);
     }
 
     #[test]

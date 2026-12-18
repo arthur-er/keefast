@@ -238,6 +238,21 @@ pub fn unattended_groups(
         .collect()
 }
 
+/// The Groups Unattended gives `pairing` a Standing approval on: its whole Pairing scope, its
+/// own subgroup and the Groups it was given, as [`unattended_groups`] keeps them. Connect's
+/// Unattended and the migration of always allow both give exactly these (a coordinator decision
+/// of 2026-12-18), so a pairing given Groups still uses the Entries it stores in its own subgroup
+/// without asking.
+pub fn unattended_scope(
+    vault: &Vault,
+    settings: &AgentSettings,
+    pairing: &AgentPairing,
+) -> Vec<GroupId> {
+    let mut groups = vec![pairing.group()];
+    groups.extend(pairing.scope().iter().copied());
+    unattended_groups(vault, settings, pairing, &groups)
+}
+
 /// The rule of [`crate::decision`] for Standing approvals: `Allow`, by
 /// [`DecidingRule::StandingApproval`], when the nearest Group at or above `entry`, within what
 /// the pairing reaches, that carries an approval for it carries one in force at `now` that

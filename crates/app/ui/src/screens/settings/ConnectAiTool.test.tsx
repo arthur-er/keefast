@@ -249,11 +249,15 @@ describe("the AI tools rows", () => {
 describe("Unattended's Standing approvals", () => {
   it("go on its own subgroup, each chosen Group, or the Whole Vault", () => {
     expect(unattendedText(settings, [])).toBe("A Standing approval on its own subgroup");
-    expect(unattendedText(settings, ["dev", "ops"])).toBe("A Standing approval on Dev, Ops");
+    expect(unattendedText(settings, ["dev", "ops"])).toBe("A Standing approval on its own subgroup and on Dev, Ops");
     expect(unattendedText(settings, ["dev", "root"])).toBe("A Standing approval on the Whole Vault");
     // As the backend gives them: the outer of two Groups one inside the other, none hidden.
-    expect(unattendedText(settings, ["github", "dev"])).toBe("A Standing approval on Dev");
-    expect(unattendedText({ ...settings, hiddenGroups: ["ops"] }, ["dev", "ops"])).toBe("A Standing approval on Dev");
+    expect(unattendedText(settings, ["github", "dev"])).toBe("A Standing approval on its own subgroup and on Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["ops"] }, ["dev", "ops"])).toBe("A Standing approval on its own subgroup and on Dev");
+    // Its own subgroup is in the Agent group: inside a chosen Agents, or hidden with it.
+    expect(unattendedText(settings, ["agents", "dev"])).toBe("A Standing approval on Agents, Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["agents"] }, ["dev"])).toBe("A Standing approval on Dev");
+    expect(unattendedText({ ...settings, hiddenGroups: ["agents"] }, [])).toBe("No Standing approval, as its own subgroup is Hidden from Agents");
   });
 
   it("match what the tool reaches", () => {
