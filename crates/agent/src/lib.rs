@@ -70,8 +70,8 @@ pub mod store;
 pub mod trust;
 
 pub use approver::{
-    AgentPrompt, Approval, Approver, ApproverCredentials, ApproverHub, ConsentAnswer,
-    ConsentPrompt, NoApprover,
+    AgentPrompt, Approval, Approver, ApproverCredentials, ApproverHub, Ask, Asked, CallOff,
+    CallOffOnDrop, ConsentAnswer, ConsentPrompt, NoApprover,
 };
 pub use audit::{
     AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, ClaimedFor,

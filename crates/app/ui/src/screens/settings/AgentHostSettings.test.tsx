@@ -167,7 +167,7 @@ describe("an Agent host's Activity", () => {
     const [row] = within(list).getAllByRole("listitem");
     expect(row!.textContent).toContain("Resolve the value of “GitHub”");
     expect(row!.textContent).toContain("agentes (Gateway)");
-    expect(row!.textContent).toContain("For agent researcher, person ana (claimed, unverified)");
+    expect(row!.textContent).toContain("Claimed, unverified: for agent researcher, person ana");
   });
 
   it("says why the host's Activity can't be read", async () => {

@@ -2842,7 +2842,8 @@ export function createMockBackend(): Backend & {
   }
 
   /** A prompt from the build server, denied by itself after a minute as the host would. A
-   * Gateway's resolve, `["resolve", reference]`, comes from agentes-chat, for whom it claims. */
+   * Gateway's resolve, `["resolve", reference]`, comes from agentes-chat, for whom it claims,
+   * and waits 45 seconds, as a gateway's resolve does. */
   function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
@@ -2862,14 +2863,17 @@ export function createMockBackend(): Backend & {
       reveal,
       alwaysAsk: alwaysAsk || resolve,
       resolve,
-      claimedFor: resolve ? { agent: "accountant", person: "arthur", run: "run_8f30" } : null,
-      expires: Date.now() / 1000 + 60,
+      claimedFor: resolve ? { agent: "accountant (agt_5d1e)", person: "Arthur (usr_0c4a)", run: "run_8f30" } : null,
+      expires: Date.now() / 1000 + (resolve ? 45 : 60),
     };
     state.agentPrompts.push(prompt);
-    setTimeout(() => {
-      state.agentPrompts = state.agentPrompts.filter((p) => p.id !== prompt.id);
-      changed();
-    }, 60_000);
+    setTimeout(
+      () => {
+        state.agentPrompts = state.agentPrompts.filter((p) => p.id !== prompt.id);
+        changed();
+      },
+      resolve ? 45_000 : 60_000,
+    );
   }
 
   /** An MCP client asking the build server to pair by OAuth, forgotten after ten minutes. */

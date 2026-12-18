@@ -26,8 +26,9 @@
 //! program, and it is taken away with its Group, by narrowing the scope or revoking the
 //! pairing, which leaves nothing behind to Merge. So every Gateway pairing, one made before
 //! Standing approvals included, resolves what it reaches without a prompt, on every copy of
-//! the Vault, and the only rule that asks about its resolve is Always ask. Items stored for a
-//! Gateway pairing, which this version never writes, are not read.
+//! the Vault, and the only rule that asks about its resolve is Always ask
+//! ([`crate::decision::decide_resolve`]). Items stored for a Gateway pairing, which this version
+//! never writes, are never read: [`decide`] answers only an Agent pairing's uses.
 
 use keefast_core::{EntryId, Group, GroupId, Timestamp, Vault};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
@@ -265,8 +266,7 @@ pub fn unattended_scope(
 /// The rule of [`crate::decision`] for Standing approvals: `Allow`, by
 /// [`DecidingRule::StandingApproval`], when the nearest Group at or above `entry`, within what
 /// the pairing reaches, that carries an approval for it carries one in force at `now` that
-/// covers `used`; otherwise it doesn't answer. For a gateway's resolve, that is any Group it
-/// reaches, each of which carries its Standing approval.
+/// covers `used`; otherwise it doesn't answer.
 pub(crate) fn decide(
     scope: &PairingScope<'_>,
     entry: EntryId,
@@ -277,16 +277,6 @@ pub(crate) fn decide(
     let settings = scope.settings();
     let groups = groups_above_entry(scope.vault(), entry)?;
     let reached = reached(scope.vault(), pairing, settings.agent_group(), &groups);
-    if matches!(used, Use::Resolve) {
-        // A Gateway pairing's Groups each carry its Standing approval, with no end and no
-        // shells box: reaching the Entry is being covered by one.
-        return (pairing.kind() == PairingKind::Gateway && !reached.is_empty()).then_some(
-            Decision {
-                verdict: Verdict::Allow,
-                by: DecidingRule::StandingApproval,
-            },
-        );
-    }
     let nearest = reached
         .iter()
         .rev()

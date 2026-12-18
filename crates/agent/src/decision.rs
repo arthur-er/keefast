@@ -3,9 +3,10 @@
 //! other").
 //!
 //! [`AgentSession`](crate::AgentSession) decides each Entry a `run` or an `http_request` uses
-//! here, and [`GatewaySession`](crate::gateway::GatewaySession) each resolve, so that one order
-//! of rules answers for both kinds of pairing, and the audit log can say which rule it was. The
-//! rules are tried in turn, and the first that answers decides:
+//! here ([`decide`]), and [`GatewaySession`](crate::gateway::GatewaySession) each resolve
+//! ([`decide_resolve`]), so that one order of rules answers for both kinds of pairing, and the
+//! audit log can say which rule it was. The rules are tried in turn, and the first that answers
+//! decides:
 //!
 //! 1. Always ask, a mark on the Entry: the user is asked, every time, and their answer is never
 //!    remembered. It wins over everything after it, the Default agent policy included, and
@@ -16,10 +17,16 @@
 //!    shell or interpreter: its deny still holds, and its allow is ignored.
 //! 3. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
 //!    pairing, in force by the Workspace's clock ([`crate::standing`]). Every Group a Gateway
-//!    pairing is given carries one, so this answers every resolve of an Entry it reaches.
+//!    pairing is given carries one, which isn't stored: so this answers every resolve of an
+//!    Entry its scope reaches.
 //! 4. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
 //!    set to always allow reads as ask until it is migrated to Standing approvals
 //!    ([`crate::always_allow`]). A gateway's resolve never gets this far.
+//!
+//! Only rules 1 and 3 apply to a gateway (ADR 0016 "Gateways are pairings like any other"), and
+//! [`decide_resolve`] takes the Entry as its scope reached it, so a resolve can only be asked
+//! about by Always ask or allowed by the Standing approval: no rule is left that could deny it,
+//! or ask about it under the Default agent policy.
 //!
 //! This is ADR 0016's order whole: Always ask, a remembered Agent access decision, a Standing
 //! approval, the Default agent policy. Since Always ask answers first, a remembered deny, a
@@ -34,16 +41,14 @@ use keefast_core::{EntryId, Timestamp};
 
 use crate::audit::DecidingRule;
 use crate::programs::is_shell_or_interpreter;
-use crate::scope::PairingScope;
+use crate::scope::{PairingScope, Readable};
 use crate::standing;
 use crate::{AgentDecision, AgentUse, DefaultAgentPolicy};
 
-/// A use of an Entry, as the decision sees it.
+/// An Agent pairing's use of an Entry, as the decision sees it: with a program (`run`) or at a
+/// host (`http_request`).
 pub(crate) enum Use<'a> {
-    /// An Agent pairing's use with a program (`run`) or at a host (`http_request`).
     Agent(&'a AgentUse),
-    /// A Gateway pairing's resolve, which names no program.
-    Resolve,
 }
 
 impl Use<'_> {
@@ -86,6 +91,28 @@ pub(crate) fn decide(
         .unwrap_or_else(|| default_agent_policy(scope, used))
 }
 
+/// How a Gateway pairing's resolve is decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolveDecision {
+    /// Allowed without a prompt, by [`DecidingRule::StandingApproval`]: the one each of the
+    /// pairing's Groups carries.
+    StandingApproval,
+    /// Asked about, by [`DecidingRule::AlwaysAsk`]: the user decides at a prompt, which can't
+    /// remember their answer.
+    AlwaysAsk,
+}
+
+/// Decides a Gateway pairing's resolve of `entry`, an Entry its scope reached: Always ask first,
+/// then the Standing approval of the pairing's Groups. That the scope reached the Entry is what
+/// puts it under one of them, so nothing further is consulted, and stored Standing approvals,
+/// which a Gateway pairing doesn't have, are never read.
+pub(crate) fn decide_resolve(scope: &PairingScope<'_>, entry: &Readable<'_>) -> ResolveDecision {
+    match always_ask(scope, entry.entry.id()) {
+        Some(_) => ResolveDecision::AlwaysAsk,
+        None => ResolveDecision::StandingApproval,
+    }
+}
+
 /// Always ask, for an Entry marked so: the user is asked, and the prompt doesn't offer to
 /// remember the answer, since the next use must ask again.
 fn always_ask(scope: &PairingScope<'_>, entry: EntryId) -> Option<Decision> {
@@ -103,9 +130,7 @@ fn remembered_decision(
     entry: EntryId,
     used: &Use<'_>,
 ) -> Option<Decision> {
-    let Use::Agent(agent_use) = used else {
-        return None;
-    };
+    let Use::Agent(agent_use) = used;
     let verdict = match scope
         .settings()
         .decision(entry, scope.pairing().id(), agent_use)?

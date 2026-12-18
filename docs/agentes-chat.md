@@ -199,20 +199,41 @@ back from it entirely, mark the Entry **Hidden from Agents**.
 
 Mark an Entry **Always ask** in the desktop app (open it, **Agents → Always ask**) to have every
 resolve of it ask you. agentes-chat still lists it. When one of its agents uses it, keefast shows
-the prompt on your [Approvers](headless-host.md#approvers): the Gateway pairing, the Entry, and
-whom agentes-chat says it is for (its claim, unverified), and waits up to a minute for your
-answer, while serving everything else. Allow hands the value to agentes-chat for that one use;
-the prompt never offers to remember it, so the next resolve asks again. Deny, no answer within
-the minute, or no Approver online (answered at once, without waiting) refuses it as
-`403 not_approved`:
+the prompt on your [Approvers](headless-host.md#approvers): the Gateway pairing, the Entry, and,
+under a label that says so first, whom agentes-chat claims it is for (unverified). It waits up to
+45 seconds for your answer, less than the minute agentes-chat waits for keefast, while serving
+everything else; the prompt's countdown is what is left. Allow hands agentes-chat the value the
+Entry holds once you answer, for that one use; the prompt never offers to remember it, so the
+next resolve asks again. Anything else refuses it as `not_approved`, with a `reason`:
 
-> keefast's user denied this resolve: the Entry is marked Always ask, so each resolve asks them
-> on an Approver
+| Status | `reason` | When |
+|---|---|---|
+| 403 | `denied` | You denied it |
+| 429 | `unanswered` | Nobody answered within the 45 seconds |
+| 429 | `no_approver` | No Approver was online to ask, answered at once |
+| 429 | `too_many_waiting` | 4 of the pairing's resolves already waited for you: it was refused at once, and you weren't shown it |
 
-which agentes-chat tells apart from `not_found` (the item is gone) and `locked` (keefast is
-locked): the item is still there, and the next use asks you again. If the host is locked, or the
-pairing revoked, while you are asked, an allow answers `locked` or `unauthorized` instead, and no
-value is handed out.
+`no_approver` is answered at once only if no Approver is connected when the resolve asks. If the
+last one disconnects while it waits, as a desktop going to sleep does, the resolve waits out its
+45 seconds and is `unanswered`: a desktop that reconnects within them is shown the prompt again.
+If agentes-chat hangs up while you are asked, keefast withdraws the prompt from every Approver,
+reads nothing, and logs it; answering it then does nothing. If the host is locked, the pairing
+revoked, or the Entry hidden, moved, recycled or taken out of the scope while you are asked, an
+allow answers `locked`, `unauthorized` or `not_found` instead, and no value is handed out.
+
+A refusal is about that one use, not the connection: the item is still there, and the next use
+asks you again. **agentes-chat needs a change to say so.** Its keefast source, as of the checkout
+this was written against (`packages/vault-keefast/src/source.ts`), doesn't know `not_approved`.
+It reads a `403` it doesn't know as a refused token, so a `denied` tells the agent "keefast at
+&lt;host&gt; didn't accept this token. It may have been revoked: make a new Gateway pairing and connect
+again", which is wrong, though the connection keeps working; and it reads a `429` as "keefast
+asked us to wait before trying again", which is right enough for the other three. Until it maps
+`not_approved` by its `reason`, tell your agents that a "token" error on resolving an Always ask
+Entry means you denied it. Its deadlines, 60 seconds per request (`TIMEOUT_MS`) and per source
+call (the engine's `VAULT_SOURCE_DEADLINE_MS`), are longer than keefast's 45 seconds, so keefast's
+answer arrives first; keep them so, and keep any reverse proxy in front of the host from cutting a
+request off sooner (nginx's default `proxy_read_timeout`, 60 seconds, doesn't; Caddy's
+`reverse_proxy` has no read timeout by default).
 
 ## What is logged
 
@@ -240,8 +261,11 @@ check. A record without it names only the pairing and the Entry; agentes-chat's 
 doesn't send a claim yet. A resolve denied as not found asked for an Entry outside the pairing's
 scope, or one that is no longer a login or key. A resolve of an Entry marked
 [Always ask](#always-ask) is logged with your answer: allowed or denied by Always ask, once at a
-prompt, nobody answered in time, or no Approver to ask. A resolve an older host logged as allowed
-by the gateway's Groups reads as allowed by Standing approval.
+prompt, nobody answered in time, no Approver to ask, not asked because too many of the pairing's
+resolves were waiting, or withdrawn because agentes-chat went away. An allow that handed out
+nothing, because the host locked, the pairing was revoked, the Entry left the pairing's reach or
+agentes-chat went away first, is logged as denied, saying so, at the time it happened. A resolve
+an older host logged as allowed by the gateway's Groups reads as allowed by Standing approval.
 
 In keefast on a desktop paired as an [Approver](headless-host.md#approvers), the same log is
 under Settings → Agent hosts → **Activity…**, where Gateway pairings show as `<name> (Gateway)`,

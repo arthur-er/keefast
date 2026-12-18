@@ -134,17 +134,22 @@ impl ClaimedFor {
     /// The longest each part is logged, in characters; the rest is cut off.
     pub const MAX_CHARS: usize = 256;
 
-    /// This claim as the log keeps it: each part cut to [`Self::MAX_CHARS`], on one line, and
-    /// `None` when it names nothing. A control character, such as a line break, reads as a
-    /// space, so that a claim can't pass for another line of the log.
+    /// This claim as the log keeps it and an Approver is shown it: each part cut to
+    /// [`Self::MAX_CHARS`], on one line, and `None` when it names nothing. A control character,
+    /// such as a line break, reads as a space, so that a claim can't pass for another line of
+    /// the log; a character that shows as nothing or reorders what follows, such as a
+    /// bidirectional override or a zero-width space, is dropped, so that a claim can't hide or
+    /// turn around what an Approver reads after it.
     pub fn capped(&self) -> Option<Self> {
         let cap = |part: &Option<String>| {
-            part.as_deref().filter(|text| !text.is_empty()).map(|text| {
-                text.chars()
-                    .take(Self::MAX_CHARS)
-                    .map(|c| if c.is_control() { ' ' } else { c })
-                    .collect::<String>()
-            })
+            let text: String = part
+                .as_deref()?
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .filter(|&c| !crate::pairing_request::hidden(c))
+                .take(Self::MAX_CHARS)
+                .collect();
+            (!text.is_empty()).then_some(text)
         };
         let capped = Self {
             agent: cap(&self.agent),

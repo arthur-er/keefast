@@ -40,7 +40,7 @@ import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
 import { vaultIcon } from "@/shell/vaultStatus";
 
-import { claimText } from "@/screens/settings/activity";
+import { claimParts } from "@/screens/settings/activity";
 
 import { DialogFrame, Kicker, Tile } from "./DialogFrame";
 import {
@@ -449,7 +449,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
  * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
  * so its prompt says so, in place of a command, and its button says Reveal. A resolve names no
  * program: its prompt says that the value goes to the gateway, and for whom the gateway claims it
- * is. Escape denies; nothing
+ * is, under a label that says it is an unverified claim ahead of it, outside the box that scrolls
+ * a long claim, so the gateway's own text can't push the label out of sight. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
 function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
@@ -458,7 +459,7 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
   const armed = useArmed();
   const now = useNow(1000);
   const left = secondsLeft(prompt.expires, now);
-  const claim = claimText(prompt);
+  const claim = claimParts(prompt);
   const answer = (allow: boolean) => {
     if ((allow && !armed) || busy) return;
     setBusy(true);
@@ -550,11 +551,14 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
       ) : prompt.resolve ? (
         <>
           {claim && (
-            <div className="dg-command" aria-label="Claimed for">
-              <span className="prompt" aria-hidden>
-                →
-              </span>
-              <code>{claim}</code>
+            <div className="field">
+              <label id="resolve-claim">Claimed for, unverified: the gateway says so, keefast can't check it</label>
+              <div className="dg-command" aria-labelledby="resolve-claim">
+                <span className="prompt" aria-hidden>
+                  →
+                </span>
+                <code>{claim}</code>
+              </div>
             </div>
           )}
           <p className="dialog-desc m-0">

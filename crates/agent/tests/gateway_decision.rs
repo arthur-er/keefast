@@ -8,8 +8,12 @@
 //! of its scope stops resolving at once; a resolve of an Entry marked Always ask asks the
 //! Approver every time, hands out the value only on an allow, and is refused as `not_approved` on
 //! a deny, an unanswered prompt or no Approver online, at once in that last case; it lets go of
-//! the Workspace while it waits, and a lock, a revoke or the Entry leaving its reach meanwhile is
-//! answered as such; an Entry hidden or out of scope is not found and never asked about.
+//! the Workspace while it waits, and a lock, a revoke, the Entry leaving its reach or the gateway
+//! going away meanwhile is answered as such and logged as an allow nobody got, when it happened;
+//! an Entry hidden or out of scope is not found and never asked about. Standing approval items
+//! stored for a gateway, which keefast never writes, change nothing. At most a few of one
+//! gateway's resolves wait at once, and another gateway's still ask. The prompt shows the Entry
+//! and the gateway's claim on one short line, without characters that hide or reorder text.
 //!
 //! Through the Vault (spec Seam 2): a gateway made before Standing approvals keeps resolving after
 //! its Vault's always allow is migrated, on every copy and whichever Merges first, since nothing
@@ -18,14 +22,18 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use keefast_agent::gateway::{GatewayError, GatewaySession, Resolve, Unapproved, reference};
+use keefast_agent::approver::{ApproverAnswer, ApproverEvent};
+use keefast_agent::gateway::{
+    GATEWAY_APPROVAL_TIMEOUT, GatewayError, GatewaySession, MAX_WAITING_RESOLVES, Resolve,
+    Unapproved, reference,
+};
 use keefast_agent::{
     AgentPairingId, AgentPrompt, AgentSettingsExt, Approval, ApproverHub, AuditAction,
-    AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule, DefaultAgentPolicy,
+    AuditOutcome, AuditRecord, AuditSink, CallOff, ClaimedFor, DecidingRule, DefaultAgentPolicy,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::{Clipboard, UnsavedLock, VaultId, Workspace};
@@ -100,6 +108,7 @@ fn lay_out(workspace: &mut Workspace, vault: VaultId) -> Layout {
 /// A [`Layout`] behind a [`SharedVault`], with a scripted Approver and an in-memory audit log.
 struct Fixture {
     shared: Arc<SharedVault>,
+    clock: Arc<FakeClock>,
     layout: Layout,
     audit: Arc<MemoryAudit>,
     approver: Arc<FakeApprover>,
@@ -109,10 +118,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
-        let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(START));
+        let clock = FakeClock::at_unix_seconds(START);
+        let (mut workspace, vault) = file.open(&clock);
         let layout = lay_out(&mut workspace, vault);
         Self {
             shared: SharedVault::new(workspace, vault),
+            clock,
             layout,
             audit: Arc::new(MemoryAudit::default()),
             approver: FakeApprover::answering([]),
@@ -523,30 +534,376 @@ fn a_revoke_while_the_user_is_asked_answers_unauthorized_and_hands_out_nothing()
 }
 
 #[test]
-fn an_entry_hidden_or_taken_out_of_scope_while_the_user_is_asked_is_not_found() {
-    for take_out in [false, true] {
+fn an_entry_leaving_the_gateways_reach_while_the_user_is_asked_is_not_found_and_logged_as_allowed_for_nobody()
+ {
+    const LEFT: &str = "allowed once at a prompt, but the Entry had left the pairing's reach (hidden, \
+                        moved, recycled or out of its scope) before the value was handed out";
+    for how in ["hidden", "taken out of scope", "moved", "recycled"] {
         let fixture = Fixture::new();
         fixture.mark(fixture.layout.github);
         fixture.approver.answer(Approval::Allow { remember: false });
-        let (github, agentes) = (fixture.layout.github, fixture.layout.agentes.clone());
+        let (github, agentes, root) = (
+            fixture.layout.github,
+            fixture.layout.agentes.clone(),
+            fixture.layout.root,
+        );
+        let clock = Arc::clone(&fixture.clock);
         fixture.while_asked(move |workspace, vault| {
-            if take_out {
-                workspace
-                    .set_agent_pairing_access(vault, &agentes, vec![], false)
-                    .unwrap();
-            } else {
-                workspace
+            clock.advance(MINUTE);
+            match how {
+                "hidden" => workspace
                     .set_entry_hidden_from_agents(vault, github, true)
-                    .unwrap();
+                    .unwrap(),
+                "taken out of scope" => workspace
+                    .set_agent_pairing_access(vault, &agentes, vec![], false)
+                    .unwrap(),
+                "moved" => workspace.move_entry(vault, github, root).unwrap(),
+                _ => workspace.delete_entry(vault, github).unwrap(),
             }
         });
 
         assert_eq!(
             fixture.resolve(fixture.layout.github),
-            Err(GatewayError::NotFound)
+            Err(GatewayError::NotFound),
+            "{how}"
         );
-        assert_eq!(fixture.decided(), [refused(None, "not found")]);
+        assert_eq!(
+            fixture.decided(),
+            [refused(Some(DecidingRule::AlwaysAsk), LEFT)],
+            "{how}"
+        );
+        let record = &fixture.records()[0];
+        assert_eq!(
+            record.time,
+            START as i64 + 60,
+            "{how}: logged when it happened"
+        );
+        assert_eq!(
+            record.entry.as_ref().map(|entry| entry.uuid.clone()),
+            Some(github.to_hex()),
+            "{how}"
+        );
     }
+}
+
+#[test]
+fn a_revoke_while_the_user_is_asked_is_logged_when_it_happened() {
+    let fixture = Fixture::new();
+    fixture.mark(fixture.layout.github);
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let agentes = fixture.layout.agentes.clone();
+    let clock = Arc::clone(&fixture.clock);
+    fixture.while_asked(move |workspace, vault| {
+        clock.advance(MINUTE);
+        workspace.revoke_agent_pairing(vault, &agentes).unwrap();
+    });
+
+    assert_eq!(
+        fixture.resolve(fixture.layout.github),
+        Err(GatewayError::Unauthorized)
+    );
+    assert_eq!(fixture.records()[0].time, START as i64 + 60);
+}
+
+#[test]
+fn a_password_changed_while_the_user_is_asked_hands_out_the_new_one() {
+    // The user allows the Entry, not a value: the allow hands out what the Entry holds once
+    // they have answered, as a use of it would.
+    let fixture = Fixture::new();
+    fixture.mark(fixture.layout.github);
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let github = fixture.layout.github;
+    fixture.while_asked(move |workspace, vault| {
+        let fields = EntryFields {
+            title: "GitHub".to_owned(),
+            username: "bot".to_owned(),
+            password: SecretString::from("rotated-while-asked".to_owned()),
+            url: "https://github.example.com".to_owned(),
+            ..EntryFields::default()
+        };
+        workspace.update_entry(vault, github, &fields).unwrap();
+    });
+
+    assert_eq!(
+        fixture.resolve(fixture.layout.github),
+        Ok("rotated-while-asked".to_owned())
+    );
+}
+
+#[test]
+fn a_gateway_that_goes_away_as_the_user_allows_gets_nothing_and_the_allow_is_logged_as_for_nobody()
+{
+    let fixture = Fixture::new();
+    fixture.mark(fixture.layout.github);
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let call_off = CallOff::new();
+    let hung_up = call_off.clone();
+    // The gateway's connection closes as the user answers.
+    fixture.approver.while_asked(move || hung_up.call_off());
+
+    let refusal = fixture
+        .gateway()
+        .resolve_until(
+            &*fixture.shared,
+            &reference(fixture.layout.github),
+            &password(),
+            &call_off,
+        )
+        .unwrap_err();
+
+    assert_eq!(refusal, GatewayError::NotApproved(Unapproved::Withdrawn));
+    assert_eq!(
+        fixture.decided(),
+        [refused(
+            Some(DecidingRule::AlwaysAsk),
+            "allowed once at a prompt, but the gateway went away before the value was handed out"
+        )]
+    );
+}
+
+#[test]
+fn a_gateway_that_went_away_before_it_was_asked_shows_nobody_a_prompt() {
+    let fixture = Fixture::new();
+    fixture.mark(fixture.layout.github);
+    fixture.approver.answer(Approval::Allow { remember: false });
+    let call_off = CallOff::new();
+    call_off.call_off();
+
+    let refusal = fixture
+        .gateway()
+        .resolve_until(
+            &*fixture.shared,
+            &reference(fixture.layout.github),
+            &password(),
+            &call_off,
+        )
+        .unwrap_err();
+
+    assert_eq!(refusal, GatewayError::NotApproved(Unapproved::Withdrawn));
+    assert!(fixture.prompts().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [refused(
+            Some(DecidingRule::AlwaysAsk),
+            "the gateway went away before anyone answered: the prompt was withdrawn"
+        )]
+    );
+}
+
+#[test]
+fn standing_approval_items_stored_for_a_gateway_change_nothing() {
+    // keefast never stores a gateway's Standing approvals; items another program or a damaged
+    // copy left for one are not read, whether ended, with the shells box, unreadable or empty.
+    let stored = [
+        serde_json::json!({ "ends_at": START as i64 - 60, "shells": false }).to_string(),
+        serde_json::json!({ "ends_at": null, "shells": true }).to_string(),
+        "not json".to_owned(),
+        String::new(),
+    ];
+    for value in stored {
+        let fixture = Fixture::new();
+        let layout = &fixture.layout;
+        fixture.with_workspace(|workspace, vault| {
+            let own = workspace
+                .agent_settings(vault)
+                .unwrap()
+                .pairing(&layout.agentes)
+                .unwrap()
+                .group();
+            let items: Vec<(String, String)> = [layout.root, layout.logins, own]
+                .iter()
+                .map(|group| {
+                    (
+                        format!(
+                            "keefast_AGENT_STANDING_{}_{}",
+                            layout.agentes.as_str(),
+                            group.to_hex()
+                        ),
+                        value.clone(),
+                    )
+                })
+                .collect();
+            workspace.set_vault_custom_data(vault, &items).unwrap();
+        });
+
+        for (entry, title) in [
+            (layout.github, "GitHub"),
+            (layout.store, "Store"),
+            (layout.chat, "Chat"),
+        ] {
+            assert_eq!(fixture.resolve(entry), Ok(value_of(title)), "{value}");
+        }
+        assert_eq!(fixture.resolve(layout.bank), Err(GatewayError::NotFound));
+        assert!(fixture.prompts().is_empty());
+        assert_eq!(
+            fixture.decided()[..3],
+            vec![resolved(DecidingRule::StandingApproval, None); 3][..],
+            "{value}"
+        );
+    }
+}
+
+/// An Approver connected to a hub, as a desktop keefast is: the prompts it was shown, by id.
+fn connected(
+    hub: &Arc<ApproverHub>,
+) -> (
+    keefast_agent::approver::ApproverConnection,
+    mpsc::Receiver<(String, AgentPrompt, u32)>,
+) {
+    let (send, shown) = mpsc::channel();
+    let send = std::sync::Mutex::new(send);
+    let connection = hub.connect(move |event| {
+        if let ApproverEvent::Prompt {
+            id,
+            seconds_left,
+            prompt,
+        } = event
+        {
+            let _ = send
+                .lock()
+                .unwrap()
+                .send((id.clone(), prompt.clone(), *seconds_left));
+        }
+    });
+    (connection, shown)
+}
+
+#[test]
+fn only_a_few_of_one_gateways_resolves_wait_at_once_and_another_gateways_still_ask() {
+    let fixture = Fixture::new();
+    fixture.mark(fixture.layout.github);
+    let logins = fixture.layout.logins;
+    let other = fixture
+        .with_workspace(|workspace, vault| {
+            workspace.create_gateway_pairing(vault, "other", vec![logins], false)
+        })
+        .unwrap();
+    let hub = ApproverHub::with_timeout(Duration::from_secs(24 * 60 * 60));
+    let (_laptop, shown) = connected(&hub);
+    let session = |pairing: &AgentPairingId| {
+        let audit: Arc<dyn AuditSink> = fixture.audit.clone();
+        GatewaySession::new(pairing.clone(), audit).with_approver(hub.clone())
+    };
+    let resolving = |gateway: GatewaySession| {
+        let shared = Arc::clone(&fixture.shared);
+        let github = reference(fixture.layout.github);
+        std::thread::spawn(move || {
+            gateway
+                .resolve(&*shared, &github, &password())
+                .map(|value| value.expose_secret().to_owned())
+        })
+    };
+
+    let waiting: Vec<_> = (0..MAX_WAITING_RESOLVES)
+        .map(|_| resolving(session(&fixture.layout.agentes)))
+        .collect();
+    let mut prompts: Vec<_> = (0..MAX_WAITING_RESOLVES)
+        .map(|_| shown.recv_timeout(Duration::from_secs(10)).unwrap())
+        .collect();
+    // Past the cap, a resolve that would ask is refused at once, and nobody is shown it.
+    for _ in 0..2 {
+        let asked = Instant::now();
+        assert_eq!(
+            resolving(session(&fixture.layout.agentes)).join().unwrap(),
+            Err(GatewayError::NotApproved(Unapproved::TooManyWaiting))
+        );
+        assert!(asked.elapsed() < Duration::from_secs(5));
+    }
+    // Another gateway's resolve still asks, and the first's unmarked Entries still resolve.
+    let others = resolving(session(other.pairing.id()));
+    prompts.push(shown.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert_eq!(fixture.resolve(fixture.layout.store), Ok(value_of("Store")));
+    assert!(
+        shown.try_recv().is_err(),
+        "only the waiting resolves were shown"
+    );
+
+    for (id, prompt, seconds_left) in &prompts {
+        assert!(*seconds_left <= GATEWAY_APPROVAL_TIMEOUT.as_secs() as u32);
+        let allow = prompt.pairing == "agentes";
+        hub.answer(
+            id,
+            ApproverAnswer {
+                allow,
+                remember: false,
+            },
+        )
+        .unwrap();
+    }
+    for resolve in waiting {
+        assert_eq!(resolve.join().unwrap(), Ok(value_of("GitHub")));
+    }
+    assert_eq!(
+        others.join().unwrap(),
+        Err(GatewayError::NotApproved(Unapproved::Denied))
+    );
+    let too_many = fixture
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.reason.as_deref()
+                == Some("not asked: too many of the pairing's resolves were waiting for an answer")
+        })
+        .count();
+    assert_eq!(too_many, 2);
+}
+
+#[test]
+fn a_resolves_prompt_shows_the_entry_and_the_claim_on_one_short_line_without_hidden_characters() {
+    let fixture = Fixture::new();
+    let logins = fixture.layout.logins;
+    let title = format!("Pay\u{202e}lap\nnext\u{200b} line {}", "x".repeat(200));
+    let fields = EntryFields {
+        title: title.clone(),
+        password: SecretString::from(value_of("Pay")),
+        url: "https://pay.example.com".to_owned(),
+        ..EntryFields::default()
+    };
+    let entry = fixture
+        .with_workspace(|workspace, vault| workspace.create_entry(vault, logins, &fields))
+        .unwrap();
+    fixture.mark(entry);
+    fixture.approver.answer(Approval::Deny { remember: false });
+    let padded = format!("{}\u{202e}\u{2066}deployer\u{200b}", " ".repeat(10));
+    let request: Resolve = serde_json::from_value(serde_json::json!({
+        "field": "password",
+        "for": { "agent": padded, "person": "ana\u{202e}\nmallory", "run": "r\u{feff}-7" },
+    }))
+    .unwrap();
+
+    let refusal = fixture.resolve_with(entry, &request);
+    assert_eq!(refusal, Err(GatewayError::NotApproved(Unapproved::Denied)));
+
+    let prompt = &fixture.prompts()[0];
+    let shown = [
+        prompt.entry_title.as_str(),
+        prompt.reference.as_str(),
+        prompt.command[1].as_str(),
+    ];
+    for text in shown {
+        assert!(!text.contains(['\n', '\u{202e}', '\u{200b}']), "{text:?}");
+    }
+    assert!(
+        prompt.entry_title.starts_with("Paylap next line xx"),
+        "{:?}",
+        prompt.entry_title
+    );
+    assert_eq!(prompt.entry_title.chars().count(), 64);
+    assert!(prompt.entry_title.ends_with('…'));
+    assert!(prompt.reference.chars().count() <= 128);
+    assert!(
+        prompt.reference.starts_with("Logins/Paylap next line"),
+        "{:?}",
+        prompt.reference
+    );
+    let claim = prompt.claimed_for.as_ref().unwrap();
+    assert_eq!(claim.agent.as_deref(), Some("          deployer"));
+    assert_eq!(claim.person.as_deref(), Some("ana mallory"));
+    assert_eq!(claim.run.as_deref(), Some("r-7"));
+    // The log names the Entry by its whole title, and the claim as it was shown.
+    let record = &fixture.records()[0];
+    assert_eq!(record.entry.as_ref().unwrap().title, title);
+    assert_eq!(record.claimed_for.as_ref(), Some(claim));
 }
 
 /// A Vault file laid out as [`Layout`], saved, and the clock its copies are opened with.

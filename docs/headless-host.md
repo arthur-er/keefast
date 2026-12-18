@@ -359,12 +359,17 @@ its own rule ([below](#revealing-a-secret)), which the mark doesn't loosen, and 
 also Hidden from Agents is unknown to every pairing, so nothing is asked about it.
 
 A [Gateway pairing](#gateway-pairings)'s resolve of an Entry marked Always ask asks too, whatever
-the Standing approval its Groups carry: the prompt names the gateway, the Entry and whom the gateway
-says it is for, and the resolve waits for the answer, up to 60 seconds, without holding the Vault.
-An allow hands it the value once; a deny, no answer, or no Approver online (at once) answers it
-`403 not_approved`, a refusal of its own that the gateway tells apart from not found, not writable
-and locked (see [Connecting agentes-chat](agentes-chat.md#always-ask)). The gateway still lists the
-Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
+the Standing approval its Groups carry: the prompt names the gateway, the Entry and, marked as its
+unverified claim, whom the gateway says it is for. The resolve waits for the answer without
+holding the Vault, for 45 seconds rather than a minute, so the refusal reaches a gateway that
+gives up after a minute before it does. An allow hands it the value once; anything else answers it
+`not_approved`, a refusal of its own that the gateway tells apart from not found, not writable and
+locked, with a `reason`: `denied` (`403`), `unanswered`, `no_approver` or `too_many_waiting`
+(`429`). At most 4 of one Gateway pairing's resolves wait at once; the next is refused at once,
+logged, and shown to nobody. A gateway that hangs up withdraws its prompt from every Approver. See
+[Connecting agentes-chat](agentes-chat.md#always-ask). The gateway still lists the Entry. A reverse
+proxy in front of the host needs a read timeout longer than those 45 seconds: nginx's default
+`proxy_read_timeout`, 60 seconds, is; Caddy's `reverse_proxy` has none by default. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
 settings.
 
 ## Working unattended
@@ -485,8 +490,12 @@ remembered answer is saved in the Vault as an Agent access decision, so it reach
 serving it, and the prompt doesn't come back. Shells and interpreters ask every time, and so does
 an Entry marked [Always ask](#always-ask), whose prompt says so and offers no remembering; a
 Gateway pairing's resolve of one shows as a Gateway request, with whom it says it is for. A prompt
-nobody answers within 60 seconds is denied. With several Approvers, the first answer wins and
-the others dismiss the prompt.
+nobody answers within 60 seconds is denied, a Gateway's resolve's within 45; the countdown shows
+what is left. With several Approvers, the first answer wins and the others dismiss the prompt.
+"With no Approver online" means none connected when the prompt is asked: one asked while an
+Approver was connected keeps waiting if it disconnects, since a desktop that reconnects, as one
+waking from sleep does, is shown the prompts still waiting, and with none back it ends as
+unanswered when its time runs out.
 
 The first Approver is paired on the host, since there is no Approver yet to approve it. Pairing
 works while the Vault is locked:

@@ -2,9 +2,11 @@
 //! reached with a plain HTTP client, as agentes-chat's keefast source reaches it (spec "Testing
 //! Decisions"): `whoami`, the list with its `ETag` and `304`, `423` while locked, tokens refused
 //! across kinds both ways, errors as `{ code, message }`, and one audit record per list. A resolve
-//! of an Entry marked Always ask waits for a connected Approver's answer (ADR 0016): an allow
-//! returns the value, and a deny, no answer in time or no Approver online answers `403
-//! not_approved`.
+//! of an Entry marked Always ask waits for a connected Approver's answer (ADR 0016), for less
+//! than a gateway's own minute, without holding the Workspace: an allow returns the value; a deny
+//! answers `403 not_approved` and no answer in time, no Approver online or too many of the
+//! pairing's resolves waiting `429 not_approved`, each with its `reason`; a gateway that hangs
+//! up withdraws its prompt.
 
 mod support;
 
@@ -1037,11 +1039,22 @@ async fn a_resolve_of_an_always_ask_entry_waits_for_the_approvers_allow_and_retu
 
     let resolve = served.resolve_later(&github);
     let (event, prompt) = stream.next().await;
+    // While it waits, the Workspace is free: the gateway lists and resolves other items at once.
+    let listed = std::time::Instant::now();
+    let (listing, _) = json_of(served.get("items", Some(&served.gateway), &[]).await).await;
+    let openai = served.ref_of("OPENAI_API_KEY").await;
+    let other = served.resolve_later(&openai).await.unwrap().0;
+    let free_for = listed.elapsed();
     let answered = served.answer(&laptop, &prompt["id"], true).await;
     let (status, body) = resolve.await.unwrap();
 
+    assert_eq!(listing, StatusCode::OK);
+    assert_eq!(other, StatusCode::OK);
+    assert!(free_for < std::time::Duration::from_secs(5), "{free_for:?}");
+
     assert_eq!(event, "prompt");
-    assert_eq!(prompt["seconds_left"], 60);
+    // A gateway's resolve waits 45 s, not the hub's minute, and the Approver is told so.
+    assert_eq!(prompt["seconds_left"], 45);
     let asked = &prompt["prompt"];
     assert_eq!(asked["pairing"], "agentes");
     assert_eq!(asked["entry_title"], "GitHub");
@@ -1072,11 +1085,14 @@ async fn a_resolve_of_an_always_ask_entry_waits_for_the_approvers_allow_and_retu
     let (event, prompt) = stream.next().await;
     served.answer(&laptop, &prompt["id"], false).await;
     assert_eq!(event, "prompt");
-    assert_eq!(again.await.unwrap().0, StatusCode::FORBIDDEN);
+    let (status, body) = again.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["reason"], "denied", "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resolve_of_an_always_ask_entry_denied_or_unanswered_answers_403_not_approved() {
+async fn a_resolve_of_an_always_ask_entry_denied_or_unanswered_answers_not_approved_with_its_reason()
+ {
     for deny in [true, false] {
         let served = Served::unlocked_asking(keefast_agent::ApproverHub::with_timeout(
             std::time::Duration::from_secs(3),
@@ -1092,11 +1108,16 @@ async fn a_resolve_of_an_always_ask_entry_denied_or_unanswered_answers_403_not_a
         }
         let (status, body) = resolve.await.unwrap();
 
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // A client that doesn't know `not_approved` hears a refusal for a deny, and "try again
+        // later" for a prompt nobody answered.
+        let (expected, reason) = if deny {
+            (StatusCode::FORBIDDEN, "denied")
+        } else {
+            (StatusCode::TOO_MANY_REQUESTS, "unanswered")
+        };
+        assert_eq!(status, expected, "{body}");
         assert_eq!(body["code"], "not_approved", "{body}");
-        let message = body["message"].as_str().unwrap();
-        let why = if deny { "denied" } else { "in time" };
-        assert!(message.contains(why), "{message}");
+        assert_eq!(body["reason"], reason, "{body}");
         assert!(!body.to_string().contains("secret-value"), "{body}");
         assert_eq!(stream.next().await.0, "dismissed");
         let reason = if deny {
@@ -1125,16 +1146,178 @@ async fn with_no_approver_online_a_resolve_of_an_always_ask_entry_answers_not_ap
 
     // The hub's timeout is a minute: nothing waited for it.
     assert!(asked.elapsed() < std::time::Duration::from_secs(10));
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert_eq!(body["code"], "not_approved", "{body}");
-    assert!(
-        body["message"].as_str().unwrap().contains("no Approver"),
-        "{body}"
-    );
+    assert_eq!(body["reason"], "no_approver", "{body}");
     // Unmarked Entries still resolve, unasked.
     let openai = served.ref_of("OPENAI_API_KEY").await;
     assert_eq!(
         served.resolve_later(&openai).await.unwrap().0,
         StatusCode::OK
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_prompts_and_stalls_nothing()
+ {
+    use keefast_agent::gateway::MAX_WAITING_RESOLVES;
+    const FLOOD: usize = 40;
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+    let openai = served.ref_of("OPENAI_API_KEY").await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    let flood: Vec<_> = (0..FLOOD).map(|_| served.resolve_later(&github)).collect();
+    let mut prompts = Vec::new();
+    for _ in 0..MAX_WAITING_RESOLVES {
+        let (event, prompt) = stream.next().await;
+        assert_eq!(event, "prompt");
+        prompts.push(prompt["id"].clone());
+    }
+    // Every resolve past the cap is refused at once, while the others wait.
+    let flooded = std::time::Instant::now();
+    while flood.iter().filter(|resolve| resolve.is_finished()).count()
+        < FLOOD - MAX_WAITING_RESOLVES
+        && flooded.elapsed() < std::time::Duration::from_secs(10)
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let (finished, waiting): (Vec<_>, Vec<_>) =
+        flood.into_iter().partition(|resolve| resolve.is_finished());
+    let mut refused = Vec::new();
+    for resolve in finished {
+        refused.push(resolve.await.unwrap());
+    }
+    let refused_in = flooded.elapsed();
+    // An unrelated resolve, and the list, answer at once meanwhile.
+    let unrelated = std::time::Instant::now();
+    let (status, _) = served.resolve_later(&openai).await.unwrap();
+    let (listed, _) = json_of(served.get("items", Some(&served.gateway), &[]).await).await;
+    let unrelated = unrelated.elapsed();
+    for id in &prompts {
+        assert_eq!(
+            served.answer(&laptop, id, false).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let mut answered = Vec::new();
+    for resolve in waiting {
+        answered.push(resolve.await.unwrap());
+    }
+    answered.extend(refused);
+
+    assert!(
+        refused_in < std::time::Duration::from_secs(10),
+        "{refused_in:?}"
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed, StatusCode::OK);
+    assert!(
+        unrelated < std::time::Duration::from_secs(2),
+        "{unrelated:?}"
+    );
+    let reasons = |reason: &str| {
+        answered
+            .iter()
+            .filter(|(_, body)| body["reason"] == reason)
+            .count()
+    };
+    assert_eq!(reasons("denied"), MAX_WAITING_RESOLVES);
+    assert_eq!(reasons("too_many_waiting"), FLOOD - MAX_WAITING_RESOLVES);
+    for (status, body) in &answered {
+        let expected = if body["reason"] == "denied" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(*status, expected, "{body}");
+    }
+    // The Approver was shown only the waiting ones: the next events are their dismissals.
+    for _ in 0..MAX_WAITING_RESOLVES {
+        assert_eq!(stream.next().await.0, "dismissed");
+    }
+    let too_many = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            record.decided_by == Some(keefast_agent::DecidingRule::AlwaysAsk)
+                && record.reason.as_deref()
+                    == Some(
+                        "not asked: too many of the pairing's resolves were waiting for an answer",
+                    )
+        })
+        .count();
+    assert_eq!(too_many, FLOOD - MAX_WAITING_RESOLVES);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_hangs_up_withdraws_its_prompt_and_a_late_answer_is_gone() {
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    // agentes-chat gives up after a second.
+    let impatient = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap()
+        .post(served.url(&format!("/gateway/v1/items/{github}/resolve")))
+        .bearer_auth(&served.gateway)
+        .header("content-type", "application/json")
+        .body(r#"{"field":"password"}"#)
+        .send();
+    let (gave_up, (event, prompt)) = tokio::join!(impatient, stream.next());
+    assert!(gave_up.is_err(), "the client gave up");
+    assert_eq!(event, "prompt");
+
+    let (event, dismissed) = stream.next().await;
+    assert_eq!(event, "dismissed");
+    assert_eq!(dismissed["id"], prompt["id"]);
+    assert_eq!(
+        served.answer(&laptop, &prompt["id"], true).await,
+        StatusCode::CONFLICT
+    );
+    // The record is written as the waiting resolve ends, on its own thread.
+    let mut logged = None;
+    for _ in 0..100 {
+        let withdrawn = served.audit().into_iter().any(|record| {
+            record.action == AuditAction::Resolve
+                && record.outcome == keefast_agent::AuditOutcome::Denied
+        });
+        if withdrawn {
+            logged = Some(served.last_resolve());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        logged.unwrap(),
+        (
+            Some(keefast_agent::DecidingRule::AlwaysAsk),
+            "Denied".to_owned(),
+            Some(
+                "the gateway went away before anyone answered: the prompt was withdrawn".to_owned()
+            )
+        )
+    );
+
+    // Its retry is the one prompt waiting, and resolves.
+    let retry = served.resolve_later(&github);
+    let (event, again) = stream.next().await;
+    assert_eq!(event, "prompt");
+    assert_ne!(again["id"], prompt["id"]);
+    assert_eq!(
+        served.answer(&laptop, &again["id"], true).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(retry.await.unwrap().0, StatusCode::OK);
+    let allowed = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            record.action == AuditAction::Resolve
+                && record.outcome == keefast_agent::AuditOutcome::Allowed
+        })
+        .count();
+    assert_eq!(allowed, 1, "only the retry handed out a value");
 }

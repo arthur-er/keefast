@@ -207,7 +207,7 @@ The hosts an Entry's secrets may be sent to by `http_request`: host names, IP ad
 _Avoid_: Allow-list, whitelist, domains
 
 **Standing approval**:
-A pairing's approval, given by the user ahead of time, to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking, until the user removes it or until a date they chose. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it. A pairing with one in force is Unattended there.
+A pairing's approval to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking. An Agent pairing's is given by the user ahead of time and lasts until they remove it or until a date they chose; a Gateway pairing's isn't given or stored, as every Group of its scope, and its own subgroup, carries one for as long as it is in the scope, with no end date. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it. A pairing with one in force is Unattended there.
 _Avoid_: Auto-allow, trusted subgroup, pre-authorization
 
 **Unattended**:
