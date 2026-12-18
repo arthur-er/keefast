@@ -870,6 +870,8 @@ fn write_prompt(
             fields,
             new_in,
         }),
+        resolve: false,
+        claimed_for: None,
     }
 }
 

@@ -93,6 +93,8 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       reveal: false,
       alwaysAsk: false,
       write: null,
+      resolve: false,
+      claimedFor: null,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -429,6 +431,62 @@ describe("an Agent host's prompt", () => {
 
     expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
   });
+
+  it("asks whether a Gateway may resolve an Always ask Entry, saying the value goes to the gateway and for whom it claims", () => {
+    show(
+      agent({
+        pairing: "agentes-chat",
+        entryTitle: "Bank",
+        reference: "Finance/Bank#password",
+        program: "resolve",
+        command: ["resolve", "Finance/Bank#password"],
+        canRemember: false,
+        alwaysAsk: true,
+        resolve: true,
+        claimedFor: { agent: "accountant", person: null, run: "run_8f30" },
+      }),
+    );
+
+    expect(screen.getByRole("alertdialog", { name: "Let agentes-chat resolve “Bank”?" })).toBeTruthy();
+    expect(screen.getByText("Gateway request")).toBeTruthy();
+    const claimed = screen.getByLabelText(/^Claimed for, unverified/);
+    expect(claimed.textContent).toContain("agent accountant, run run_8f30");
+    expect(screen.getByText(/the value goes to the gateway/)).toBeTruthy();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByLabelText("Command")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+  it("says a Gateway's claim is unverified ahead of it, outside the box a long claim scrolls in", () => {
+    const padded = `${" ".repeat(256)}trusted-admin`;
+    show(
+      agent({
+        pairing: "agentes-chat",
+        entryTitle: "Bank",
+        reference: "Finance/Bank#password",
+        program: "resolve",
+        command: ["resolve", "Finance/Bank#password"],
+        canRemember: false,
+        alwaysAsk: true,
+        resolve: true,
+        claimedFor: { agent: padded, person: "x".repeat(256), run: "y".repeat(256) },
+      }),
+    );
+
+    const label = screen.getByText(/^Claimed for, unverified/);
+    const box = screen.getByLabelText(/^Claimed for, unverified/);
+    expect(label.tagName).toBe("LABEL");
+    // The label comes first, and isn't inside the box that scrolls.
+    expect(label.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.contains(label)).toBe(false);
+    expect(box.className).toContain("dg-command");
+    expect(box.textContent).toContain("trusted-admin");
+  });
+
 
   it("counts down to when the host denies it", () => {
     show(agent());

@@ -68,6 +68,8 @@ const agent = {
   reveal: false,
   alwaysAsk: false,
   write: null,
+  resolve: false,
+  claimedFor: null,
   expires: 1_900_000_060,
   more: 0,
 };

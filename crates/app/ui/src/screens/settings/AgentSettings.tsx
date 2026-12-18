@@ -5,9 +5,11 @@
 // Pairing an Agent shows its bearer token once; the Vault keeps only its hash. Gateway pairings
 // (ADR 0015), another program's vault such as agentes-chat's, are listed apart in their own
 // section: made by hand only, never by OAuth, with the same scopes and a write right that lets
-// them create and change logins in their own subgroup. An Agent pairing's Standing approvals,
-// which let it work unattended, open from its row (./StandingApprovals.tsx). Connect, which pairs
-// an AI tool and writes its MCP config, lists the tools in a card of its own (./ConnectAiTool.tsx).
+// them create and change logins in their own subgroup. Each Group a Gateway is given carries a
+// Standing approval, so it resolves their values unattended, except an Entry marked Always ask.
+// An Agent pairing's Standing approvals, which let it work unattended, open from its row
+// (./StandingApprovals.tsx). Connect, which pairs an AI tool and writes its MCP config, lists the
+// tools in a card of its own (./ConnectAiTool.tsx).
 
 import { type ReactNode, useState } from "react";
 import { Bot, Copy, EyeOff, History, Plug, Plus, Waypoints } from "lucide-react";
@@ -39,9 +41,10 @@ const POLICIES: readonly { value: AgentPolicy; label: string }[] = [
 const CREATE_LABEL = "Creates Entries in its own subgroup";
 const CREATE_NOTE = "It can save secrets it mints, and set their fields. It never deletes, and its changes stay in each Entry's history.";
 const GATEWAYS_NOTE =
-  "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Groups you give it. It gets a value each time it uses one, without asking, and every use is logged. A Headless host serving this Vault answers it.";
+  "Another program's vault, such as agentes-chat's, reading this Vault's logins and keys from the Groups you give it. Each of them carries a Standing approval, so it gets a value each time it uses one without asking you, except from an Entry marked Always ask, which asks every time. Every use is logged. A Headless host serving this Vault answers it.";
 const SCOPE_NOTE = "Besides its own subgroup. A Group brings its subgroups with it.";
 const AGENT_SCOPE_NOTE = `${SCOPE_NOTE} Taking a Group out removes its Standing approvals on the Groups it no longer reaches.`;
+const GATEWAY_SCOPE_NOTE = `${SCOPE_NOTE} Each Group carries a Standing approval while it is in the scope: the Gateway resolves its values without asking, except an Entry marked Always ask.`;
 const WRITE_LABEL = "Creates and changes logins in its own subgroup";
 const WRITE_NOTE = "It can save logins its agents make and change their passwords. It never deletes, and its changes stay in each Entry's history.";
 
@@ -419,7 +422,7 @@ export function PairGatewayDialog({ vault, settings, onClose }: { vault: VaultId
         <Field label="Name" htmlFor="gateway-name" error={error}>
           <Input id="gateway-name" autoFocus value={name} placeholder="agentes-chat" invalid={error !== null} onChange={(event) => setName(event.target.value)} />
         </Field>
-        <Field label="Scope" hint={SCOPE_NOTE}>
+        <Field label="Scope" hint={GATEWAY_SCOPE_NOTE}>
           <ScopePicker settings={settings} own={own} scope={scope} onChange={setScope} />
         </Field>
         <WriteCheck checked={canWrite} onChange={setCanWrite} />
@@ -470,7 +473,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
           </PopoverTrigger>
           <RowPop onClose={() => setReading(false)}>
             <h4>What “{pairing.name}” reaches</h4>
-            <p>{SCOPE_NOTE}</p>
+            <p>{GATEWAY_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
               own={pairing.group}

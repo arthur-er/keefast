@@ -1058,6 +1058,8 @@ pub(crate) mod tests {
             can_remember: true,
             always_ask: false,
             write: None,
+            resolve: false,
+            claimed_for: None,
         }
     }
 

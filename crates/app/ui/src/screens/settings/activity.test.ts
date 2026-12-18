@@ -81,12 +81,16 @@ describe("the Activity view", () => {
     expect(describeActivity(counted)).toBe("Pairing requests nobody approved");
   });
 
-  it("marks whom a Gateway said it was for as its unverified claim", () => {
+  it("marks whom a Gateway said it was for as its unverified claim, ahead of the claim", () => {
     expect(claimText(record({ claimedFor: { agent: "researcher", person: "ana", run: "r-42" } }))).toBe(
-      "For agent researcher, person ana, run r-42 (claimed, unverified)",
+      "Claimed, unverified: for agent researcher, person ana, run r-42",
     );
-    expect(claimText(record({ claimedFor: { agent: null, person: "ana", run: null } }))).toBe("For person ana (claimed, unverified)");
+    expect(claimText(record({ claimedFor: { agent: null, person: "ana", run: null } }))).toBe("Claimed, unverified: for person ana");
     expect(claimText(record({}))).toBeNull();
+    // However long the claim, the mark comes first.
+    expect(claimText(record({ claimedFor: { agent: " ".repeat(256), person: null, run: "x".repeat(256) } }))).toMatch(
+      /^Claimed, unverified: /,
+    );
   });
 
   it("filters by pairing, Entry and outcome together", () => {

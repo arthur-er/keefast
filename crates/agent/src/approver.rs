@@ -3,14 +3,21 @@
 //! An [`AgentSession`](crate::AgentSession) asks its [`Approver`] when no Agent access decision
 //! and no Default agent policy answers a use, for every use by a shell or interpreter, and for
 //! every use of an Entry marked Always ask (ADR 0016), and about a write that no Standing
-//! approval covers outside a pairing's own subgroup, or to an Entry marked Always ask. The
-//! ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
+//! approval covers outside a pairing's own subgroup, or to an Entry marked Always ask; a
+//! [`GatewaySession`](crate::gateway::GatewaySession), for every resolve, and every write, of an
+//! Entry marked so. The ask blocks the calling thread until someone answers or
+//! [`APPROVAL_TIMEOUT`] passes, so the
 //! session lets go of the Workspace first: a Headless host keeps serving while its user decides.
 //!
 //! On a Headless host the Approver is an [`ApproverHub`]: the desktop keefasts paired with the
 //! host as Approvers, each holding a stream of its prompts open. The first answer from any of
 //! them wins, and the others are told to dismiss the prompt. With none connected, a use that
 //! would ask is refused at once, so an Agent fails fast instead of hanging.
+//!
+//! [`Approver::ask_as`] asks for one asker, such as a Gateway pairing: at most so many of its
+//! prompts wait at once, each for as long as it says (never longer than the hub's timeout, which
+//! is what an Approver's countdown shows), and it can [`CallOff`] its prompt when it goes away,
+//! which withdraws it from every Approver.
 //!
 //! This module has no async runtime of its own, as the Workspace has none: the hub tells each
 //! connected Approver through a callback, which the HTTP endpoint turns into an event stream.
@@ -22,6 +29,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audit::ClaimedFor;
 use crate::pairing_request::PairingRequestPrompt;
 
 /// Where a connected Approver's prompts stream from, as server-sent events: `prompt` and
@@ -45,10 +53,11 @@ pub const MAX_ACTIVITY_LINES: usize = 10_000;
 /// How long a prompt waits for an answer before the use is denied.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What an Approver is asked: may this pairing use this Entry's secret for this command?
+/// What an Approver is asked: may this pairing use this Entry's secret for this command, or,
+/// for a Gateway pairing, resolve its value?
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPrompt {
-    /// The Agent pairing's name.
+    /// The pairing's name: an Agent pairing's, or a Gateway pairing's for a resolve.
     pub pairing: String,
     pub entry_uuid: String,
     pub entry_title: String,
@@ -78,6 +87,17 @@ pub struct AgentPrompt {
     /// the Secret reference, for Approvers that don't know `write`, and it can't be remembered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<WritePrompt>,
+    /// For a Gateway pairing's resolve, true: allowing it hands the value to the gateway, such
+    /// as agentes-chat, which keeps it from its models. Only Always ask asks about a resolve,
+    /// so `always_ask` is true too. It names no program: its `program` is then
+    /// [`RESOLVE`], its `command` that and the Entry's Secret reference, for Approvers that
+    /// don't know `resolve`, and it can't be remembered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolve: bool,
+    /// For a resolve, whom the gateway says the value is for: its own claim, which keefast
+    /// can't verify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_for: Option<ClaimedFor>,
 }
 
 /// What a write's prompt shows of it, besides the Entry: never a value or any part of one.
@@ -92,6 +112,35 @@ pub struct WritePrompt {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_in: Option<String>,
+}
+
+/// What a resolve is called where a prompt would name a program.
+pub const RESOLVE: &str = "resolve";
+
+/// The longest an Entry's title is shown to an Approver in a resolve's prompt, in characters.
+pub const MAX_SHOWN_TITLE: usize = 64;
+/// The longest a resolve's Secret reference is shown to an Approver, in characters.
+pub const MAX_SHOWN_REFERENCE: usize = 128;
+
+/// `text` as an Approver is shown it, on one short line: line breaks and tabs as spaces, a run
+/// of spaces as one, without the characters that show as nothing or reorder what follows
+/// (bidirectional controls, zero-width characters…), and cut to `max` characters, ending in `…`
+/// when it was cut.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
+    let visible: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|&c| !crate::pairing_request::hidden(c))
+        .collect();
+    let words: Vec<&str> = visible.split_whitespace().collect();
+    let line = words.join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
 }
 
 /// What an Approver is asked when an MCP client pairs by OAuth: approve the code its consent
@@ -145,6 +194,106 @@ pub enum Approval {
 /// Asks the user about a use. It may block until they answer.
 pub trait Approver: Send + Sync {
     fn ask(&self, prompt: &AgentPrompt) -> Approval;
+
+    /// Asks as [`Ask`] says: on behalf of an asker with a cap on its prompts waiting, for a
+    /// wait of its own, until it calls the prompt off. An Approver that keeps no prompts
+    /// waiting asks as [`Self::ask`] does.
+    fn ask_as(&self, ask: &Ask<'_>) -> Asked {
+        if ask.call_off.is_called_off() {
+            return Asked::Withdrawn;
+        }
+        Asked::Answered(self.ask(ask.prompt))
+    }
+}
+
+/// A prompt asked on behalf of one asker, such as a Gateway pairing, by [`Approver::ask_as`].
+pub struct Ask<'a> {
+    pub prompt: &'a AgentPrompt,
+    /// Who asks, such as a pairing's id: at most [`Self::waiting_at_most`] of its prompts wait
+    /// at once.
+    pub asker: &'a str,
+    pub waiting_at_most: usize,
+    /// How long the prompt waits for an answer: no longer than the Approver's own timeout.
+    pub wait: Duration,
+    /// Called off when the asker goes away: the prompt is withdrawn.
+    pub call_off: &'a CallOff,
+}
+
+/// What came of an [`Ask`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Answered(Approval),
+    /// The asker had [`Ask::waiting_at_most`] prompts waiting already: nobody was asked.
+    TooManyWaiting,
+    /// The asker called it off: every Approver was told to dismiss it, and an answer that comes
+    /// later is [`AnswerError::Gone`].
+    Withdrawn,
+}
+
+/// What an asker uses to call off its prompt once it goes away, such as when a gateway's HTTP
+/// connection closes. Clones call off the same prompt.
+#[derive(Clone, Default)]
+pub struct CallOff(Arc<Mutex<CallingOff>>);
+
+#[derive(Default)]
+struct CallingOff {
+    called_off: bool,
+    /// What withdraws the prompt that is waiting, if one is.
+    withdraw: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl CallOff {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Calls the prompt off: it is withdrawn if it waits, and never shown if it doesn't yet.
+    pub fn call_off(&self) {
+        let withdraw = {
+            let mut calling = self.calling();
+            calling.called_off = true;
+            calling.withdraw.take()
+        };
+        if let Some(withdraw) = withdraw {
+            withdraw();
+        }
+    }
+
+    pub fn is_called_off(&self) -> bool {
+        self.calling().called_off
+    }
+
+    /// Runs `withdraw` once the prompt is called off: now, if it was already.
+    fn on_call_off(&self, withdraw: Box<dyn FnOnce() + Send>) {
+        let now = {
+            let mut calling = self.calling();
+            if calling.called_off {
+                Some(withdraw)
+            } else {
+                calling.withdraw = Some(withdraw);
+                None
+            }
+        };
+        if let Some(withdraw) = now {
+            withdraw();
+        }
+    }
+
+    fn calling(&self) -> MutexGuard<'_, CallingOff> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Calls off its [`CallOff`] when dropped: held by whatever goes away with the asker, such as
+/// the future answering a gateway's request, which the server drops when its client hangs up.
+pub struct CallOffOnDrop(pub CallOff);
+
+impl Drop for CallOffOnDrop {
+    fn drop(&mut self) {
+        self.0.call_off();
+    }
 }
 
 /// Nobody to ask: every use that would ask is denied.
@@ -215,7 +364,8 @@ pub enum AnswerError {
 /// The Approvers connected to a Headless host, and the prompts waiting for them.
 pub struct ApproverHub {
     timeout: Duration,
-    state: Mutex<HubState>,
+    /// Shared with each waiting prompt's [`CallOff`], which withdraws it.
+    state: Arc<Mutex<HubState>>,
 }
 
 /// How the hub tells one connected Approver of an event.
@@ -271,7 +421,11 @@ impl Offered {
 
 struct Waiting {
     prompt: AgentPrompt,
-    asked: std::time::Instant,
+    /// Who asked it, for [`Ask::waiting_at_most`]: `None` for [`Approver::ask`].
+    asker: Option<String>,
+    /// When it stops waiting: what an Approver's countdown shows.
+    until: std::time::Instant,
+    /// Dropped without a send when the prompt is withdrawn.
     answer: mpsc::Sender<ApproverAnswer>,
 }
 
@@ -296,7 +450,7 @@ impl ApproverHub {
     pub fn with_timeout(timeout: Duration) -> Arc<Self> {
         Arc::new(Self {
             timeout,
-            state: Mutex::new(HubState::default()),
+            state: Arc::new(Mutex::new(HubState::default())),
         })
     }
 
@@ -415,7 +569,9 @@ impl ApproverHub {
     }
 
     fn prompt_event(&self, id: &str, waiting: &Waiting) -> ApproverEvent {
-        let left = self.timeout.saturating_sub(waiting.asked.elapsed());
+        let left = waiting
+            .until
+            .saturating_duration_since(std::time::Instant::now());
         ApproverEvent::Prompt {
             id: id.to_owned(),
             seconds_left: whole_seconds(left),
@@ -424,24 +580,43 @@ impl ApproverHub {
     }
 
     fn state(&self) -> MutexGuard<'_, HubState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.state)
     }
-}
 
-impl Approver for ApproverHub {
-    fn ask(&self, prompt: &AgentPrompt) -> Approval {
+    /// Shows every Approver `prompt` and waits up to `wait` for the first answer: asked for
+    /// `asker`, if it has fewer than `waiting_at_most` prompts waiting, until `call_off`.
+    fn wait_for_answer(
+        &self,
+        prompt: &AgentPrompt,
+        asker: Option<(&str, usize)>,
+        wait: Duration,
+        call_off: Option<&CallOff>,
+    ) -> Asked {
         let (send, answered) = mpsc::channel();
+        let wait = wait.min(self.timeout);
         let id = {
             let mut state = self.state();
+            if call_off.is_some_and(CallOff::is_called_off) {
+                return Asked::Withdrawn;
+            }
             if state.approvers.is_empty() {
-                return Approval::NoApprover;
+                return Asked::Answered(Approval::NoApprover);
+            }
+            if let Some((asker, at_most)) = asker {
+                let waiting = state
+                    .waiting
+                    .values()
+                    .filter(|waiting| waiting.asker.as_deref() == Some(asker))
+                    .count();
+                if waiting >= at_most {
+                    return Asked::TooManyWaiting;
+                }
             }
             let id = random_id();
             let waiting = Waiting {
                 prompt: prompt.clone(),
-                asked: std::time::Instant::now(),
+                asker: asker.map(|(asker, _)| asker.to_owned()),
+                until: std::time::Instant::now() + wait,
                 answer: send,
             };
             let event = self.prompt_event(&id, &waiting);
@@ -449,20 +624,61 @@ impl Approver for ApproverHub {
             broadcast(&state, &event);
             id
         };
-        match answered.recv_timeout(self.timeout) {
-            Ok(answer) => answer.into(),
-            Err(_) => {
+        if let Some(call_off) = call_off {
+            let state = Arc::clone(&self.state);
+            let id = id.clone();
+            // Taken out of `waiting` under the hub's lock, as an answer is, so whichever comes
+            // first wins and the other is gone.
+            call_off.on_call_off(Box::new(move || {
+                let mut state = lock(&state);
+                if state.waiting.remove(&id).is_some() {
+                    broadcast(&state, &ApproverEvent::Dismissed { id });
+                }
+            }));
+        }
+        match answered.recv_timeout(wait) {
+            Ok(answer) => Asked::Answered(answer.into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Asked::Withdrawn,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 let mut state = self.state();
-                // An answer that came in as the wait ended still counts.
-                if let Ok(answer) = answered.try_recv() {
-                    return answer.into();
+                // An answer that came in as the wait ended still counts, and a prompt called off
+                // as it ended is withdrawn.
+                match answered.try_recv() {
+                    Ok(answer) => return Asked::Answered(answer.into()),
+                    Err(mpsc::TryRecvError::Disconnected) => return Asked::Withdrawn,
+                    Err(mpsc::TryRecvError::Empty) => {}
                 }
                 state.waiting.remove(&id);
                 broadcast(&state, &ApproverEvent::Dismissed { id });
-                Approval::Unanswered
+                Asked::Answered(Approval::Unanswered)
             }
         }
     }
+}
+
+impl Approver for ApproverHub {
+    fn ask(&self, prompt: &AgentPrompt) -> Approval {
+        match self.wait_for_answer(prompt, None, self.timeout, None) {
+            Asked::Answered(approval) => approval,
+            // Neither happens without an asker or a way to call it off.
+            Asked::TooManyWaiting | Asked::Withdrawn => Approval::Unanswered,
+        }
+    }
+
+    fn ask_as(&self, ask: &Ask<'_>) -> Asked {
+        self.wait_for_answer(
+            ask.prompt,
+            Some((ask.asker, ask.waiting_at_most)),
+            ask.wait,
+            Some(ask.call_off),
+        )
+    }
+}
+
+fn lock(state: &Mutex<HubState>) -> MutexGuard<'_, HubState> {
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Rounded up: a prompt just asked has the whole minute.

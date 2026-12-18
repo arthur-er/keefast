@@ -744,7 +744,7 @@ pub fn shown_name(name: &str) -> Option<String> {
 /// code point (variation selectors, fillers), a letter that shows as blank (the Hangul fillers,
 /// the blank Braille pattern), a line or paragraph separator, a private-use character or a
 /// noncharacter. These can make a name read as something else, or as nothing.
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     let code = u32::from(c);
     c.is_control()
         || matches!(
