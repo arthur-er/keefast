@@ -965,8 +965,11 @@ impl AgentSession {
     }
 
     /// Once the user was asked (`write.answered`), refuses `target` unless it is the Entry the
-    /// prompt showed, by the same title and Group path, or a new one at that path, checked before
-    /// anything else of the write so that a rename meanwhile answers as one.
+    /// prompt showed, by the same title and Group path, or a new one at that path. It runs once
+    /// the target is found, after the writer's checks and, for `create_entry`, every check of
+    /// the request itself, but before the rule for a new title, and for `store` before every
+    /// check of its field and value, so that a rename meanwhile answers as one rather than as a
+    /// title already taken.
     fn still_as_shown(
         &self,
         workspace: &Workspace,

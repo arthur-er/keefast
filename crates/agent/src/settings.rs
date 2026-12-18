@@ -1127,10 +1127,11 @@ impl AgentSettingsExt for Workspace {
             items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         }
         // Without the create right, "may write in its scope" does nothing: it is turned off with
-        // it. Giving the right writes it off again then, later than any copy of the Vault could
-        // have turned it on meanwhile, so the user turns it on knowingly, never a Merge.
-        // Giving it is stamped now even over an item that reads off already, whose older time
-        // would lose a Merge to a copy that turned the switch on since.
+        // it. Giving the right writes it off again then, stamped now even over an item that
+        // reads off already, whose older time would lose a Merge to a copy that turned the
+        // switch on since; so the user turns it on knowingly, never a Merge. That holds against
+        // copies whose clocks agree with this one, as for every timed item: one whose clock runs
+        // ahead, or that changed the switch within a second or two, can still win the Merge.
         let switch = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
         let given = can_create && !pairing.stored.create;
         if (!can_create && pairing.writes_in_scope) || given {

@@ -1989,6 +1989,13 @@ fn a_pairings_own_subgroup_nested_in_anothers_is_written_only_by_the_pairing_it_
                     .create_entry(fixture.vault, agentes_own, &login("GwLogin"))
                     .unwrap(),
             );
+            // A plain Group in each one's own subgroup, which goes where its subgroup goes.
+            for (own, title) in [(claude_own, "ClaudeSub"), (agentes_own, "GwSub")] {
+                let sub = workspace.create_group(fixture.vault, own, "Sub").unwrap();
+                workspace
+                    .create_entry(fixture.vault, sub, &login(title))
+                    .unwrap();
+            }
             match layout {
                 Nested::InClaudes => {
                     workspace
@@ -2073,6 +2080,35 @@ fn a_pairings_own_subgroup_nested_in_anothers_is_written_only_by_the_pairing_it_
             )
             .unwrap();
         assert_eq!(fixture.password_of(codex_entry), "Planted-value");
+
+        // And in a plain Group in its own subgroup, nested in another's or holding one.
+        fixture
+            .create_in(&format!("{claudes}/Sub"), "Made")
+            .unwrap();
+        fixture
+            .store(&format!("{claudes}/Sub/ClaudeSub#password"), "mine")
+            .unwrap();
+        let gw_sub = fixture
+            .create_login(serde_json::json!({ "title": "Made", "password": "p", "group": format!("{agentess}/Sub") }))
+            .unwrap();
+        fixture
+            .update_login(
+                EntryId::from_hex(&gw_sub).unwrap(),
+                serde_json::json!({ "password": "gw-mine" }),
+            )
+            .unwrap();
+        let listed = fixture.gateway.list(&*fixture.shared).unwrap();
+        let in_sub = listed
+            .items
+            .iter()
+            .find(|item| item.title == "GwSub")
+            .unwrap();
+        fixture
+            .update_login(
+                EntryId::from_hex(&in_sub.reference).unwrap(),
+                serde_json::json!({ "password": "gw-mine" }),
+            )
+            .unwrap();
     }
 }
 
