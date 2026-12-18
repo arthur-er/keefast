@@ -9,8 +9,9 @@
 //!
 //! Through `AgentSession` (spec Seam 1): what always allow let an Agent use unasked, the
 //! migration lets it use unasked too, logged as decided by a Standing approval, except shells
-//! and interpreters, which ask; a remembered deny and `reveal_secret` are untouched; and always
-//! allow not yet migrated allows nothing by itself.
+//! and interpreters, which ask, among them those keefast has listed since (an allow remembered
+//! for one is ignored, a deny still denies); a remembered deny and `reveal_secret` are
+//! untouched; and always allow not yet migrated allows nothing by itself.
 
 mod support;
 
@@ -518,6 +519,19 @@ impl Session {
         assert!(self.workspace().migrate_always_allow(self.vault).unwrap());
     }
 
+    /// Remembers `decision` (`allow` or `deny`) for `program` on `GitHub`, as a keefast that
+    /// didn't yet know the program as a shell or interpreter wrote it: this one refuses to.
+    fn remembered_before_it_was_listed(&self, program: &str, decision: &str) {
+        let key = format!(
+            "keefast_AGENT_DECISION_{}_{}_program:{program}",
+            self.github.to_hex(),
+            self.session.pairing().as_str()
+        );
+        self.workspace()
+            .set_vault_custom_data(self.vault, &[(key, decision.to_owned())])
+            .unwrap();
+    }
+
     fn run(&self, program: &str) -> Result<Vec<String>, AgentError> {
         self.session
             .handle(
@@ -609,6 +623,77 @@ fn after_the_migration_a_shell_or_an_interpreter_asks() {
     let prompts = fixture.approver.prompts();
     assert_eq!(prompts.len(), 3);
     assert!(prompts.iter().all(|prompt| !prompt.can_remember));
+}
+
+/// `cargo` runs what a project's files define, so keefast now knows it as a shell or
+/// interpreter; the keefast that stored always allow didn't, and let it run unasked.
+const NEWLY_LISTED: &str = "cargo";
+
+#[test]
+fn a_program_now_known_as_a_shell_or_interpreter_asks_after_the_migration() {
+    let fixture = Session::new();
+    fixture.migrate();
+
+    let refused = fixture.run(NEWLY_LISTED).unwrap_err();
+
+    assert!(
+        matches!(refused, AgentError::NotAllowed { shell: true, .. }),
+        "{refused:?}"
+    );
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+    assert_eq!(
+        fixture.decided(),
+        [(
+            AuditAction::Use,
+            AuditOutcome::Denied,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_listed_as_a_shell_asks_after_the_migration() {
+    let fixture = Session::new();
+    fixture.remembered_before_it_was_listed(NEWLY_LISTED, "allow");
+    fixture.migrate();
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    let values = fixture.run(NEWLY_LISTED).unwrap();
+
+    assert_eq!(values, ["ghp_token_value"]);
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+    assert_eq!(
+        fixture.decided(),
+        [(
+            AuditAction::Use,
+            AuditOutcome::Allowed,
+            Some(DecidingRule::Prompt)
+        )]
+    );
+}
+
+#[test]
+fn a_deny_remembered_before_its_program_was_listed_as_a_shell_still_denies_after_the_migration() {
+    let fixture = Session::new();
+    fixture.remembered_before_it_was_listed(NEWLY_LISTED, "deny");
+    fixture.migrate();
+
+    let refused = fixture.run(NEWLY_LISTED).unwrap_err();
+
+    assert!(matches!(refused, AgentError::Denied { .. }), "{refused:?}");
+    assert!(fixture.approver.prompts().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [(
+            AuditAction::Use,
+            AuditOutcome::Denied,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
 }
 
 #[test]
