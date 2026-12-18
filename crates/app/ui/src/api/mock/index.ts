@@ -56,6 +56,7 @@ import type {
   PendingAgentConsent,
   PendingAgentPairingRequest,
   PendingAgentPrompt,
+  PendingWrite,
   Location,
   LocationView,
   LoginOption,
@@ -471,6 +472,8 @@ export type MockScene =
   | "agentPrompt-http"
   | "agentPrompt-reveal"
   | "agentPrompt-alwaysAsk"
+  | "agentPrompt-write"
+  | "agentPrompt-create"
   | "agentPrompt-many"
   | "agentConsent"
   | "agentConsent-again"
@@ -2132,6 +2135,14 @@ export function createMockBackend(): Backend & {
       edited(v);
       return null;
     }),
+    setPairingWritesInScope: command((id, pairingId, on) => {
+      const v = vault(id);
+      const pairing = v.agentPairings?.find((p) => p.id === pairingId);
+      if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+      pairing.mayWriteInScope = on;
+      edited(v);
+      return null;
+    }),
     getStandingApprovals: command((id, pairingId) => {
       const v = vault(id);
       const pairing = agentPairing(v, pairingId);
@@ -2724,7 +2735,14 @@ export function createMockBackend(): Backend & {
 
   /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
   function pairingView(pairing: MockAgentPairing) {
-    return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
+    return {
+      id: pairing.id,
+      name: pairing.name,
+      group: pairing.group,
+      scope: [...pairing.scope],
+      canCreate: pairing.canCreate,
+      mayWriteInScope: pairing.mayWriteInScope ?? false,
+    };
   }
 
   /** Whether the Group `groupId`, or one above it, is marked Hidden from Agents. */
@@ -2840,7 +2858,14 @@ export function createMockBackend(): Backend & {
   }
 
   /** A prompt from the build server, denied by itself after a minute as the host would. */
-  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
+  function agentPrompt(
+    command: string[],
+    reference: string,
+    title: string,
+    httpHost: string | null = null,
+    alwaysAsk = false,
+    write: PendingWrite | null = null,
+  ) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
@@ -2853,10 +2878,11 @@ export function createMockBackend(): Backend & {
       reference,
       program,
       command,
-      canRemember: !alwaysAsk && !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
+      canRemember: !write && !alwaysAsk && !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
       alwaysAsk,
+      write,
       expires: Date.now() / 1000 + 60,
     };
     state.agentPrompts.push(prompt);
@@ -2986,6 +3012,22 @@ export function createMockBackend(): Backend & {
         break;
       case "agentPrompt-alwaysAsk":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/deploy token#password", "deploy token", null, true);
+        break;
+      case "agentPrompt-write":
+        // A change to an Entry outside the pairing's own subgroup, which only "May write in its
+        // scope" allows, and only at a prompt without a Standing approval on its Group.
+        agentPrompt(["store", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "store",
+          fields: ["password"],
+          newIn: null,
+        });
+        break;
+      case "agentPrompt-create":
+        agentPrompt(["create_entry", "Infrastructure/Fly.io deploy"], "Infrastructure/Fly.io deploy", "Fly.io deploy", null, false, {
+          action: "create",
+          fields: ["title", "username", "password", "url"],
+          newIn: "Infrastructure",
+        });
         break;
       case "agentPrompt-many":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/GitHub/deploy token#password", "deploy token");

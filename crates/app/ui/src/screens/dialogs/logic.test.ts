@@ -9,6 +9,7 @@ import {
   findGroup,
   formatCode,
   frontRequest,
+  oneLine,
   requestKey,
   sameTarget,
   secondsLeft,
@@ -66,6 +67,7 @@ const agent = {
   httpHost: null,
   reveal: false,
   alwaysAsk: false,
+  write: null,
   expires: 1_900_000_060,
   more: 0,
 };
@@ -228,6 +230,22 @@ describe("an Agent's prompt", () => {
     expect(secondsLeft(1_900_000_060, 1_900_000_000)).toBe(60);
     expect(secondsLeft(1_900_000_060, 1_900_000_059.2)).toBe(1);
     expect(secondsLeft(1_900_000_060, 1_900_000_070)).toBe(0);
+  });
+});
+
+describe("oneLine", () => {
+  it("keeps short printable text as it is", () => {
+    expect(oneLine("Infra/Cloudflare")).toBe("Infra/Cloudflare");
+  });
+
+  it("turns line breaks, control and bidi characters into single spaces", () => {
+    expect(oneLine("deploy\n\ttoken\u202e\u2028x")).toBe("deploy token x");
+    expect(oneLine("  a   b  ")).toBe("a b");
+  });
+
+  it("cuts long text with an ellipsis", () => {
+    expect(oneLine("x".repeat(100), 10)).toBe("x".repeat(9) + "…");
+    expect(oneLine("x".repeat(10), 10)).toBe("x".repeat(10));
   });
 });
 

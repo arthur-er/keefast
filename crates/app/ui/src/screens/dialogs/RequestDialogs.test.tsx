@@ -92,6 +92,7 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       httpHost: null,
       reveal: false,
       alwaysAsk: false,
+      write: null,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -436,6 +437,74 @@ describe("an Agent host's prompt", () => {
     act(() => vi.advanceTimersByTime(15_000));
 
     expect(screen.getByText(/Denied in 45 s/)).toBeTruthy();
+  });
+});
+
+describe("an Agent host's prompt to write", () => {
+  const change = { action: "store", fields: ["password"], newIn: null };
+
+  it("names the pairing, the Entry and the fields it changes, never a value, and keeps history", () => {
+    show(agent({ program: "store", command: ["store", "Infra/Cloudflare"], entryTitle: "Cloudflare", reference: "Infra/Cloudflare", canRemember: false, write: change }));
+
+    expect(screen.getByRole("alertdialog", { name: "Let claude change “Cloudflare”?" })).toBeTruthy();
+    expect(screen.getByText("Infra/Cloudflare")).toBeTruthy();
+    expect(screen.getByText("password")).toBeTruthy();
+    expect(screen.getByText(/keeps the version it replaces in the Entry's history/)).toBeTruthy();
+    expect(screen.getByText(/never remembers an answer about a write/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("names the Group a new Entry goes in and the fields it sets", () => {
+    show(
+      agent({
+        program: "create",
+        command: ["create", "Infra/Fly.io"],
+        entryTitle: "Fly.io",
+        reference: "Infra/Fly.io",
+        canRemember: false,
+        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra" },
+      }),
+    );
+
+    expect(screen.getByRole("alertdialog", { name: "Let claude create “Fly.io”?" })).toBeTruthy();
+    expect(screen.getByText("Infra")).toBeTruthy();
+    expect(screen.getByText("title, username, password")).toBeTruthy();
+    expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
+  });
+
+  it("cuts what the Agent wrote to one short printable line", () => {
+    show(agent({ entryTitle: "Cloud\nflare\u202e" + "x".repeat(200), canRemember: false, write: change }));
+
+    const name = screen.getByRole("alertdialog").getAttribute("aria-labelledby");
+    const title = document.getElementById(name!)!.textContent!;
+    expect(title).not.toMatch(/[\n\u202e]/);
+    expect(title).toContain("…");
+    expect(title.length).toBeLessThan(120);
+  });
+
+  it("says an Always ask Entry asks every time it is written", () => {
+    show(agent({ canRemember: false, alwaysAsk: true, write: change }));
+
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time it is written/)).toBeTruthy();
+  });
+
+  it("allows only once armed and never remembers; Escape denies", () => {
+    show(agent({ canRemember: false, write: change }));
+
+    fireEvent.click(button(/^Allow/));
+    expect(api.answerAgentPrompt).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(button(/^Allow/));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+
+  it("denies with Escape", () => {
+    show(agent({ canRemember: false, write: change }));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", false, false);
   });
 });
 

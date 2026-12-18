@@ -19,6 +19,7 @@ import {
   KeyRound,
   Link2,
   Lock,
+  PencilLine,
   LockOpen,
   LogOut,
   Shield,
@@ -47,6 +48,7 @@ import {
   type FrontRequest,
   frontRequest,
   normaliseCode,
+  oneLine,
   requestKey,
   sameTarget,
   secondsLeft,
@@ -83,7 +85,7 @@ function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: Vau
     case "login":
       return <LoginDialog login={request.login} />;
     case "agent":
-      return <AgentPromptDialog prompt={request.prompt} />;
+      return request.prompt.write ? <AgentWriteDialog prompt={request.prompt} /> : <AgentPromptDialog prompt={request.prompt} />;
     case "agentPairingRequest":
       return <AgentPairingRequestDialog request={request.request} />;
     case "agentConsent":
@@ -581,6 +583,119 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
           </span>
         </p>
       )}
+    </DialogFrame>
+  );
+}
+
+/** What a write's prompt calls its action. */
+function writeVerb(action: string): { verb: string; noun: string } {
+  switch (action) {
+    case "create":
+    case "create_login":
+      return { verb: "create", noun: action === "create" ? "this Entry" : "this login" };
+    default:
+      return { verb: "change", noun: action === "update_login" ? "this login" : "this Entry" };
+  }
+}
+
+/** An Agent host asks whether a pairing may write: change fields of an Entry, or create one in a
+ * Group, outside its own subgroup where no Standing approval covers it, or to an Entry marked
+ * Always ask. It names the Entry, or the Group and title of the new one, and the fields' names,
+ * never a value, each cut to one short line since the Agent wrote them. Allow or Deny, never
+ * remembered: a write names no program to remember it for. Escape denies; nothing on the keyboard
+ * allows. */
+function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
+  const [busy, setBusy] = useState(false);
+  const armed = useArmed();
+  const now = useNow(1000);
+  const left = secondsLeft(prompt.expires, now);
+  const write = prompt.write!;
+  const { verb, noun } = writeVerb(write.action);
+  const title = oneLine(prompt.entryTitle);
+  const pairing = oneLine(prompt.pairing, 40);
+  const fields = write.fields.map((field) => oneLine(field, 40)).join(", ");
+  const gateway = write.action === "create_login" || write.action === "update_login";
+  const answer = (allow: boolean) => {
+    if ((allow && !armed) || busy) return;
+    setBusy(true);
+    void api
+      .answerAgentPrompt(prompt.host, prompt.id, allow, false)
+      .then(() =>
+        toast(
+          <>
+            {allow ? "Allowed" : "Denied"} <b>{pairing}</b> to {verb} <b>{title}</b>
+          </>,
+          { icon: allow ? "check" : Shield },
+        ),
+      )
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={520}
+      autoFocus={false}
+      lead={
+        <Kicker icon={<Bot />}>
+          {[`${pairing} on ${prompt.hostName}`, gateway ? "Gateway write" : "Agent write", ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : [])]}
+        </Kicker>
+      }
+      title={`Let ${pairing} ${verb} “${title}”?`}
+      onEscape={() => answer(false)}
+      hint={
+        <>
+          <Timer />
+          Denied in {left} s
+        </>
+      }
+      actions={
+        <>
+          <Button disabled={busy} onClick={() => answer(false)} shortcut="Esc">
+            Deny
+          </Button>
+          <Button variant="primary" disabled={!armed || busy} onClick={() => answer(true)}>
+            Allow
+          </Button>
+        </>
+      }
+    >
+      <div className="dg-subject">
+        <span className="dg-gico">
+          <PencilLine />
+        </span>
+        <div className="min-w-0">
+          <div className="t truncate">{title}</div>
+          <div className="u truncate">{oneLine(prompt.reference, 120)}</div>
+        </div>
+      </div>
+      <p className="dialog-desc m-0">
+        {gateway ? "A gateway" : "An Agent"} paired as <b>{pairing}</b> asks <b>{prompt.hostName}</b> to {verb} {noun}
+        {write.newIn !== null && (
+          <>
+            {" "}
+            in <b>{oneLine(write.newIn, 120)}</b>
+          </>
+        )}
+        {fields && (
+          <>
+            , setting <b>{fields}</b>
+          </>
+        )}
+        . {verb === "change" ? "keefast keeps the version it replaces in the Entry's history. " : ""}Allow only if you expect it.
+      </p>
+      <p className="dg-note m-0">
+        <Info />
+        <span>
+          {prompt.alwaysAsk ? (
+            <>
+              <b>{title}</b> is marked Always ask, so keefast asks every time it is written and never remembers your answer.
+            </>
+          ) : (
+            "keefast never remembers an answer about a write. A Standing approval on the Group lets this pairing write there without asking."
+          )}
+        </span>
+      </p>
     </DialogFrame>
   );
 }

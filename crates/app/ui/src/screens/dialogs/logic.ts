@@ -130,6 +130,18 @@ export function commandLine(command: readonly string[]): string {
     .join(" ");
 }
 
+/** Text an Agent or a gateway wrote, such as an Entry's title, a path or a field's name, as one
+ * short line: control and formatting characters (line breaks and direction overrides among them)
+ * become spaces, runs of spaces one, and past `max` characters it ends in an ellipsis. */
+export function oneLine(text: string, max = 80): string {
+  const line = text
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = [...line];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : line;
+}
+
 /** A consent or pairing request code as typed: upper case, without dashes or spaces, at most 8 letters. */
 export function normaliseCode(typed: string): string {
   return typed
