@@ -7,7 +7,8 @@
 //! the shell commands its agent runs an environment variable. [`connect`] adds or replaces a
 //! server called `keefast`, [`disconnect`] removes it, and [`found`] reads which token it
 //! holds, which is how a connection is recognised later: keefast keeps no list of its own.
-//! [`snippet`] is the same entry as text, for a tool set up by hand.
+//! [`snippet`] is the same entry as text, to add by hand to a tool whose config keefast doesn't
+//! write.
 //!
 //! A server reaches one of two hosts ([`Target`]):
 //! - the **In-app host**, through `keefast-agent mcp`, run by the tool with the token in
