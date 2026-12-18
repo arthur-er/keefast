@@ -1,7 +1,8 @@
 //! The Headless host, `keefast-agent serve`, run in-process on a Vault file on disk, and driven
 //! over its admin socket as `keefast-agent unlock`, `lock` and `status` drive it: it starts
 //! locked, unlocks with the Master key, tells a wrong key from a damaged Vault file, unlocks
-//! unattended only when asked to, and Merges changes made to the Vault file elsewhere.
+//! unattended only when asked to, Merges changes made to the Vault file elsewhere, and calls off a
+//! lock still waiting to save when unlocked.
 
 #![cfg(unix)]
 
@@ -195,6 +196,55 @@ fn lock_locks_the_vault_again() {
     assert!(matches!(reply, AdminReply::Status(ref status) if status.state == HostState::Locked));
     assert_eq!(served.state(), HostState::Locked);
     assert!(served.host.agent_settings().is_none());
+}
+
+/// The Vault holds a change the host can't save, in a folder it can't write: `lock` fails and
+/// leaves it Locking, and `unlock` with the Master key calls the lock off (#254).
+#[test]
+fn unlock_calls_off_a_lock_waiting_to_save_into_a_read_only_folder() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_000));
+    // Migrated to ask on unlock: a change the host saves at once, or tries to.
+    workspace
+        .set_vault_custom_data(
+            vault,
+            &[(
+                "keefast_DEFAULT_AGENT_POLICY".to_owned(),
+                "allow".to_owned(),
+            )],
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let folder = file.path.parent().unwrap();
+    std::fs::write(folder.join("audit.log"), b"").unwrap();
+    let read_only = |read_only: bool| {
+        let mode = if read_only { 0o555 } else { 0o755 };
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    read_only(true);
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        // Run as root, which writes to a read-only folder anyway: nothing to test.
+        read_only(false);
+        return;
+    }
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+    assert_eq!(
+        error_kind(served.ask(&AdminRequest::Lock)),
+        AdminErrorKind::Save
+    );
+    assert_eq!(served.state(), HostState::Locking);
+
+    let reply = served.unlock(PASSWORD, None);
+
+    read_only(false);
+    assert!(
+        matches!(reply, AdminReply::Status(ref status) if status.state == HostState::Unlocked),
+        "{reply:?}"
+    );
+    assert_eq!(served.state(), HostState::Unlocked);
+    assert!(served.host.agent_settings().is_some());
 }
 
 #[test]
