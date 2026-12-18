@@ -1,7 +1,10 @@
 // An Agent pairing's Standing approvals (ADR 0016), from its row in Vault settings → Agents:
 // the Groups whose Entries its `run` and `http_request` use without asking, so its agents work
 // unattended, each with an end date and the "also shells and interpreters" box, unticked unless
-// the user ticks it. Added, changed and removed here; a removal holds from the next request.
+// the user ticks it. Added, changed and removed here; a removal holds from the next request. One
+// on a Group Hidden from Agents is labelled as the scope picker labels that Group, allows nothing
+// while it is, and can only be removed (a coordinator decision of 2026-12-18 where #218 and #219
+// meet).
 
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,6 +14,7 @@ import { api, errorMessage } from "@/api";
 import type { AgentPairingView, AgentSettingsView, GroupId, StandingApprovalView, VaultId } from "@/bindings";
 import { Badge, Button, Check, Dialog, Field, Select, toast } from "@/kit";
 
+import { hiddenGroups } from "./hidden";
 import {
   type Draft, approvableGroups, dayIn, draftEnd, draftError, editDraft, endText, groupLabel, holdsBack, keepsEnd, newDraft, startsADay,
   unattendedText,
@@ -44,12 +48,13 @@ function useNow(approvals: readonly StandingApprovalView[]): number {
   return now;
 }
 
-/** What the pairing's row says of its Standing approvals, if any is in force. */
-export function UnattendedLine({ vault, pairing }: { vault: VaultId; pairing: string }) {
+/** What the pairing's row says of its Standing approvals, if any is in force. One on a Group in
+ * `hidden`, Hidden from Agents, isn't. */
+export function UnattendedLine({ vault, pairing, hidden }: { vault: VaultId; pairing: string; hidden?: ReadonlySet<GroupId> }) {
   const approvals = useStandingApprovals(vault, pairing);
   const given = approvals.data ?? [];
   const now = useNow(given);
-  const text = unattendedText(given, now);
+  const text = unattendedText(given, now, hidden);
   return text ? <div className="desc pair-meta truncate">{text}</div> : null;
 }
 
@@ -71,6 +76,7 @@ export function StandingApprovalsDialog({
   const [busy, setBusy] = useState(false);
   const given = approvals.data ?? [];
   const now = useNow(given);
+  const hidden = hiddenGroups(settings);
   const free = approvableGroups(settings, pairing).filter((group) => !given.some((approval) => approval.group === group.id));
   const refresh = () => client.invalidateQueries({ queryKey: standingApprovalsKey(vault, pairing.id) });
 
@@ -152,16 +158,20 @@ export function StandingApprovalsDialog({
               {given.map((approval) => (
                 <li key={approval.group} className="set-row pair">
                   <div className="txt">
-                    <div className="lbl truncate">{groupLabel(approval.path)}</div>
+                    <div className="lbl truncate">
+                      {groupLabel(approval.path)}
+                      {hidden.has(approval.group) && <span className="hint"> · Hidden from Agents</span>}
+                    </div>
                     <div className="desc pair-meta flex flex-wrap items-center gap-1.5">
                       <span>{endText(approval, now)}</span>
                       {approval.shells && <Badge tone="warn">{SHELLS_LABEL}</Badge>}
                       {!approval.inScope && <Badge tone="danger">Not in its scope: allows nothing</Badge>}
+                      {hidden.has(approval.group) && <Badge tone="warn">Allows nothing while it is</Badge>}
                     </div>
-                    {holdsBack(approval, now) && <div className="desc pair-meta">{HELD_BACK_NOTE}</div>}
+                    {holdsBack(approval, now, hidden) && <div className="desc pair-meta">{HELD_BACK_NOTE}</div>}
                   </div>
                   <div className="ctl">
-                    {approval.readable && (
+                    {approval.readable && !hidden.has(approval.group) && (
                       <Button size="sm" variant="ghost" aria-label={`Change the Standing approval on ${groupLabel(approval.path)}`} onClick={() => startEditing(approval)}>
                         Change…
                       </Button>

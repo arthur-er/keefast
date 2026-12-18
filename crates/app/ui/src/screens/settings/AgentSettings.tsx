@@ -490,7 +490,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
-        <UnattendedLine vault={vault} pairing={pairing.id} />
+        <UnattendedLine vault={vault} pairing={pairing.id} hidden={hiddenGroups(settings)} />
       </div>
       <div className="ctl">
         <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>

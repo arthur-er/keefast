@@ -47,6 +47,21 @@ describe("a pairing's Standing approvals", () => {
     expect(approvableGroups(settings, whole).map((group) => group.id)).toEqual(settings.groups.map((group) => group.id));
   });
 
+  it("never go on a Group Hidden from Agents, or one below it, as the scope picker never shows one as reached", () => {
+    const hidden = { ...settings, hiddenGroups: ["dev"] };
+    expect(approvableGroups(hidden, claude).map((group) => group.path)).toEqual(["Agents/claude"]);
+    const whole = { ...claude, scope: ["root"] };
+    expect(approvableGroups(hidden, whole).map((group) => group.path)).toEqual(["", "Agents", "Agents/claude", "Personal"]);
+  });
+
+  it("on a Group Hidden from Agents allow nothing, so the row never says the pairing works unattended there", () => {
+    const hidden = new Set(["ci"]);
+    const now = Date.now() / 1000;
+    expect(unattendedText([approval({ group: "ci", path: "Dev/CI" })], now, hidden)).toBeNull();
+    expect(unattendedText([approval({}), approval({ group: "ci", path: "Dev/CI" })], now, hidden)).toBe("Works unattended in Dev");
+    expect(unattendedText([approval({ group: "ci", path: "Dev/CI" })], now)).toBe("Works unattended in Dev/CI");
+  });
+
   it("name the root Group the Whole Vault, and a Group the Vault no longer has as such", () => {
     expect(groupLabel("")).toBe("Whole Vault");
     expect(groupLabel("Dev/CI")).toBe("Dev/CI");
