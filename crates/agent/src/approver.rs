@@ -112,10 +112,37 @@ pub struct WritePrompt {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_in: Option<String>,
-    /// For a change, true when keeping the version it replaces pushes the oldest one out of the
-    /// Entry's history, which the Vault keeps to a number of versions and a size.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub drops_history: bool,
+    /// For a change, what keeping the version it replaces costs the Entry's history, which the
+    /// Vault keeps to a number of versions and a size: nothing, unless the prompt says so.
+    #[serde(default, skip_serializing_if = "HistoryDrop::is_none")]
+    pub drops_history: HistoryDrop,
+}
+
+/// What a change pushes out of an Entry's history, as its prompt tells the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HistoryDrop {
+    /// How many of the versions already in it, oldest first.
+    #[serde(default)]
+    pub versions: u32,
+    /// Whether the version the change replaces goes too, the moment it is kept, so nothing in
+    /// the history undoes the change.
+    #[serde(default)]
+    pub replaced: bool,
+}
+
+impl HistoryDrop {
+    pub fn is_none(&self) -> bool {
+        self.versions == 0 && !self.replaced
+    }
+}
+
+impl From<keefast_core::HistoryLoss> for HistoryDrop {
+    fn from(loss: keefast_core::HistoryLoss) -> Self {
+        Self {
+            versions: u32::try_from(loss.dropped).unwrap_or(u32::MAX),
+            replaced: loss.replaced_lost,
+        }
+    }
 }
 
 /// What a resolve is called where a prompt would name a program.

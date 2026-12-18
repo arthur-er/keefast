@@ -397,9 +397,10 @@ impl AgentPairing {
 
     /// Its "may write in its scope" switch: whether, besides its own subgroup, it may create
     /// Entries in any Group of its Pairing scope and change fields of the Entries there, each
-    /// write decided as a use is. It writes nothing without the create right, switch or not.
+    /// write decided as a use is. It reads as on only with the create right: a switch a Merge
+    /// brought back on while the right was off stays off.
     pub fn may_write_in_scope(&self) -> bool {
-        self.writes_in_scope
+        self.writes_in_scope && self.can_create()
     }
 
     pub fn kind(&self) -> PairingKind {
@@ -1126,8 +1127,10 @@ impl AgentSettingsExt for Workspace {
             items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         }
         // Without the create right, "may write in its scope" does nothing: it is turned off with
-        // it, so giving the right back later doesn't bring it back unasked.
-        if !can_create && pairing.writes_in_scope {
+        // it. Giving the right writes it off again then, later than any copy of the Vault could
+        // have turned it on meanwhile, so the user turns it on knowingly, never a Merge.
+        let given = can_create && !pairing.stored.create;
+        if (!can_create && pairing.writes_in_scope) || given {
             items.push(item(
                 format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0),
                 false.to_string(),
@@ -1151,14 +1154,14 @@ impl AgentSettingsExt for Workspace {
         let pairing = settings
             .pairing(pairing)
             .ok_or(AgentSettingsError::PairingNotFound)?;
-        // Never turned on and still not: nothing to write.
-        if pairing.writes_in_scope == on {
-            return Ok(());
-        }
         // Turning it off is always taken, so a pairing that lost the create right can still be
         // cleared of it.
         if on && !pairing.can_create() {
             return Err(AgentSettingsError::NoCreateRight);
+        }
+        // Never turned on and still not: nothing to write.
+        if pairing.writes_in_scope == on {
+            return Ok(());
         }
         let key = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
         Ok(self.set_vault_custom_data(vault, &[item(key, on.to_string())])?)

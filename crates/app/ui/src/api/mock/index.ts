@@ -15,6 +15,7 @@
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-alwaysAsk" | "agentPrompt-resolve" (a Gateway's resolve of an Always ask Entry) | "agentPrompt-many"
 //     | "agentPrompt-write" | "agentPrompt-create" | "agentPrompt-write-history" (a Gateway's change that drops a version)
+//     | "agentPrompt-write-lost" (a change the history can't keep the replaced version of)
 //     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
 //     | "agentPairingRequest"   (Cursor on another machine asking the build server for a pairing;
 //       the code keefast-agent connect printed there is W4TN-8HRC)
@@ -476,6 +477,7 @@ export type MockScene =
   | "agentPrompt-write"
   | "agentPrompt-create"
   | "agentPrompt-write-history"
+  | "agentPrompt-write-lost"
   | "agentPrompt-resolve"
   | "agentPrompt-many"
   | "agentConsent"
@@ -3033,7 +3035,8 @@ export function createMockBackend(): Backend & {
           action: "store",
           fields: ["password"],
           newIn: null,
-          dropsHistory: false,
+          dropsVersions: 0,
+          losesReplaced: false,
         });
         break;
       case "agentPrompt-write-history":
@@ -3043,7 +3046,19 @@ export function createMockBackend(): Backend & {
           action: "update_login",
           fields: ["username", "password"],
           newIn: null,
-          dropsHistory: true,
+          dropsVersions: 1,
+          losesReplaced: false,
+        });
+        break;
+      case "agentPrompt-write-lost":
+        // A change to an Entry bigger than the Vault's history holds: the version it replaces
+        // can't be kept, so nothing in the history undoes it, and three earlier versions go too.
+        agentPrompt(["store", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "store",
+          fields: ["password"],
+          newIn: null,
+          dropsVersions: 3,
+          losesReplaced: true,
         });
         break;
       case "agentPrompt-create":
@@ -3051,7 +3066,8 @@ export function createMockBackend(): Backend & {
           action: "create",
           fields: ["title", "username", "password", "url", "Region", "Deploy hook"],
           newIn: "Infrastructure",
-          dropsHistory: false,
+          dropsVersions: 0,
+          losesReplaced: false,
         });
         break;
       case "agentPrompt-resolve":

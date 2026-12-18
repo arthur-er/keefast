@@ -1409,6 +1409,14 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
                 .unwrap()
                 .id()
                 .clone();
+            // A Group outside the Agent group, where a pairing writes only in its own subgroup.
+            let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+            let ops = workspace.create_group(vault, root, "Ops").unwrap();
+            let mut scope = settings.pairing(&claude).unwrap().scope().to_vec();
+            scope.push(ops);
+            workspace
+                .set_agent_pairing_access(vault, &claude, scope, true)
+                .unwrap();
             workspace
                 .set_may_write_in_scope(vault, &claude, true)
                 .unwrap();
@@ -1422,7 +1430,7 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
     let create = tokio::spawn(async move {
         let arguments = serde_json::json!({
             "title": "Fly.io",
-            "group": "Agents/shared",
+            "group": "Ops",
             "username": "fly-user-secret-value",
             "fields": { "Region": "fra-secret-value" },
             "generate_password": {},
@@ -1448,7 +1456,7 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
     assert_eq!(prompt["prompt"]["entry_title"], "Fly.io");
     assert_eq!(prompt["prompt"]["can_remember"], false);
     assert_eq!(prompt["prompt"]["write"]["action"], "create");
-    assert_eq!(prompt["prompt"]["write"]["new_in"], "Agents/shared");
+    assert_eq!(prompt["prompt"]["write"]["new_in"], "Ops");
     assert_eq!(
         prompt["prompt"]["write"]["fields"],
         serde_json::json!(["title", "username", "password", "Region"])
@@ -1460,7 +1468,7 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
     };
     assert_eq!(
         shown.write.map(|write| write.new_in),
-        Some(Some("Agents/shared".into()))
+        Some(Some("Ops".into()))
     );
     // A desktop keefast of v0.1.0, or of main before writes, reads an event it doesn't know as
     // not for it, and shows nothing: the write waits unanswered and writes nothing. Sent as a
@@ -1472,6 +1480,6 @@ async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group
     assert_eq!(answered, 204);
     let said = text(&result);
     assert_ne!(result.is_error, Some(true), "{said}");
-    assert!(said.contains("Agents/shared/Fly.io"), "{said}");
+    assert!(said.contains("Ops/Fly.io"), "{said}");
     assert!(served.entry("Fly.io").await.is_some());
 }

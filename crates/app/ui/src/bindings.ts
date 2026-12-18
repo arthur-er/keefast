@@ -2136,10 +2136,15 @@ export type PendingWrite = {
 	 */
 	newIn: string | null,
 	/**
-	 *  For a change, whether keeping the version it replaces pushes the oldest one out of the
-	 *  Entry's history.
+	 *  For a change, how many of the versions already in the Entry's history, oldest first,
+	 *  keeping the one it replaces pushes out.
 	 */
-	dropsHistory: boolean,
+	dropsVersions: number,
+	/**
+	 *  For a change, whether the version it replaces is dropped too, the moment it is kept, so
+	 *  nothing in the history undoes it.
+	 */
+	losesReplaced: boolean,
 };
 
 /**  Something a Plugin may do, granted when it is installed. Its Owned fields are listed apart. */

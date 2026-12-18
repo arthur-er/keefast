@@ -1659,7 +1659,7 @@ fn may_write_in_its_scope_set_on_either_copy_survives_a_merge_with_a_change_made
     let id = pairing.id().clone();
 
     // The switch turned on on the desktop, the create right taken back on the host later: both
-    // stay, and the pairing writes nowhere, its switch notwithstanding.
+    // stay, and the switch reads as off, as it does without the create right.
     let (mut desktop, desktop_vault) = file.open(&clock);
     let (mut host, host_vault) = file.open(&clock);
     clock.advance(Duration::from_secs(60));
@@ -1675,7 +1675,7 @@ fn may_write_in_its_scope_set_on_either_copy_survives_a_merge_with_a_change_made
     for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
         let settings = workspace.agent_settings(vault).unwrap();
         let pairing = settings.pairing(&id).unwrap();
-        assert!(pairing.may_write_in_scope());
+        assert!(!pairing.may_write_in_scope());
         assert!(!pairing.can_create());
     }
 
@@ -1756,6 +1756,55 @@ fn may_write_in_its_scope_set_cleared_and_set_again_within_one_second_merges_in_
 
     assert!(!cleared);
     assert!(set_again);
+}
+
+/// One copy takes the create right away, which turns the switch off; another turns the switch
+/// on later. Merged, the switch reads as off without the right, and giving the right back writes
+/// it off at that moment, so the user turns it on knowingly, never a Merge.
+#[test]
+fn giving_the_create_right_back_never_brings_back_a_switch_a_merge_turned_on() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let scope = pairing.scope().to_vec();
+    let (mut desktop, vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    host.set_agent_pairing_access(host_vault, &id, scope.clone(), false)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (mut merged, vault) = file.open(&clock);
+    let settings = merged.agent_settings(vault).unwrap();
+    assert!(!settings.pairing(&id).unwrap().can_create());
+    assert!(!writes_in_scope(&merged, vault, &id));
+    // Turning it on without the right is refused, whatever the item says.
+    assert_eq!(
+        merged.set_may_write_in_scope(vault, &id, true),
+        Err(AgentSettingsError::NoCreateRight)
+    );
+
+    clock.advance(Duration::from_secs(60));
+    merged
+        .set_agent_pairing_access(vault, &id, scope, true)
+        .unwrap();
+    assert!(!writes_in_scope(&merged, vault, &id));
+    merged.save_vault(vault).unwrap();
+    // A copy that saw only the switch turned on brings it back no more.
+    let (reopened, vault) = file.open(&clock);
+    assert!(!writes_in_scope(&reopened, vault, &id));
+    assert!(
+        reopened
+            .agent_settings(vault)
+            .unwrap()
+            .pairing(&id)
+            .unwrap()
+            .can_create()
+    );
 }
 
 #[test]

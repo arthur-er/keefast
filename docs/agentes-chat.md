@@ -133,9 +133,11 @@ reads, turn on **May write in its scope** in its row's **Access…** in Vault se
 run without a prompt, with two exceptions that ask you on an Approver, as a resolve of an Always
 ask login does, and wait up to 45 seconds: a write to a login marked **Always ask**, in the own
 subgroup too and with the switch off too, and a change outside its own subgroup that would push
-the oldest version out of the login's history. Unless you allow it, the write answers
-`not_approved` with its `reason` and changes nothing. It never writes in the Agent group itself
-or another pairing's own subgroup (`not_writable`). `POST /logins` then takes a `group`, the
+a version out of the login's history; the prompt says how many versions go, and says plainly
+when the change can't be undone from history. Unless you allow it, the write answers
+`not_approved` with its `reason` and changes nothing; `changed` means you allowed it, but by then
+the login's title or its Group's path was no longer what the prompt showed. Under the Agent group
+it writes only in its own subgroup (`not_writable` anywhere else there). `POST /logins` then takes a `group`, the
 Group's path from the root Group or its UUID; one the pairing doesn't reach answers `not_found`.
 `whoami`'s `canWriteInScope` says whether the switch is on. Groups and Entries Hidden from
 Agents are never written, and nothing is deleted.

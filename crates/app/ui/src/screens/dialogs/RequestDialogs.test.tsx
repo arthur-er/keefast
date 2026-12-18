@@ -499,7 +499,7 @@ describe("an Agent host's prompt", () => {
 });
 
 describe("an Agent host's prompt to write", () => {
-  const change = { action: "store", fields: ["password"], newIn: null, dropsHistory: false };
+  const change = { action: "store", fields: ["password"], newIn: null, dropsVersions: 0, losesReplaced: false };
 
   it("names the pairing, the Entry and the fields it changes, never a value, and keeps history", () => {
     show(agent({ program: "store", command: ["store", "Infra/Cloudflare"], entryTitle: "Cloudflare", reference: "Infra/Cloudflare", canRemember: false, write: change }));
@@ -520,7 +520,7 @@ describe("an Agent host's prompt to write", () => {
         entryTitle: "Fly.io",
         reference: "Infra/Fly.io",
         canRemember: false,
-        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra", dropsHistory: false },
+        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra", dropsVersions: 0, losesReplaced: false },
       }),
     );
 
@@ -557,7 +557,7 @@ describe("an Agent host's prompt to write", () => {
         reference: "Infra/\u200bFly\nio",
         entryTitle: "Fly.io",
         canRemember: false,
-        write: { action: "create", fields: ["tok\nen\u202e"], newIn: "In\nfra\u2066", dropsHistory: false },
+        write: { action: "create", fields: ["tok\nen\u202e"], newIn: "In\nfra\u2066", dropsVersions: 0, losesReplaced: false },
       }),
     );
 
@@ -569,12 +569,36 @@ describe("an Agent host's prompt to write", () => {
     expect(dialog.textContent).toContain("…");
   });
 
-  it("warns that a change which drops the oldest version of the history does so, and asks every time", () => {
-    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsHistory: true } }));
+  const warning = () => screen.getByText(/for good once the Vault is saved/).textContent;
 
-    expect(screen.getByText(/history is full: keeping the version this replaces drops its/)).toBeTruthy();
+  it("warns that a change which drops the oldest version of the history does so, and asks every time", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 1 } }));
+
+    expect(warning()).toBe("GitHub's history is full: keeping the version this replaces drops its oldest version, for good once the Vault is saved.");
     expect(screen.getByText(/asks about every change that would drop a version/)).toBeTruthy();
     expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
+  });
+
+  it("says how many versions a change drops when it drops more than one", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 6 } }));
+
+    expect(warning()).toBe("GitHub's history is full: keeping the version this replaces drops its 6 oldest versions, for good once the Vault is saved.");
+  });
+
+  it("says plainly that a change can't be undone from history when the version it replaces can't be kept", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, losesReplaced: true } }));
+
+    expect(warning()).toBe("This change can't be undone from GitHub's history: the Vault can't keep the version it replaces, for good once the Vault is saved.");
+    expect(screen.getByText(/asks about every change that would drop a version/)).toBeTruthy();
+    expect(screen.queryByText(/keeps the version it replaces in the Entry's history/)).toBeNull();
+  });
+
+  it("says which earlier versions go with a version that can't be kept", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 3, losesReplaced: true } }));
+
+    expect(warning()).toBe(
+      "This change can't be undone from GitHub's history: the Vault can't keep the version it replaces, and its 3 earlier versions go too, for good once the Vault is saved.",
+    );
   });
 
   it("shows whom a gateway says it writes for, as an unverified claim", () => {
@@ -582,7 +606,7 @@ describe("an Agent host's prompt to write", () => {
       agent({
         canRemember: false,
         claimedFor: { agent: null, person: "ana", run: null },
-        write: { action: "update_login", fields: ["password"], newIn: null, dropsHistory: false },
+        write: { action: "update_login", fields: ["password"], newIn: null, dropsVersions: 0, losesReplaced: false },
       }),
     );
 

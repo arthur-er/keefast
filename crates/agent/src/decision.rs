@@ -53,7 +53,7 @@
 //! 4. The Default agent policy: ask, or deny.
 //!
 //! What a pairing may write at all, before this order runs, is [`PairingScope::may_write`]'s
-//! (the Agent group itself and other pairings' own subgroups never) and the writer's (an
+//! (nothing under the Agent group but the pairing's own subgroup) and the writer's (an
 //! Entry's websites change only in the own subgroup; names are one printable line).
 //!
 //! A write's prompt never offers to remember the answer, since there is nothing to remember it

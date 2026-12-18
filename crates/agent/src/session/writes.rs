@@ -7,30 +7,35 @@
 //! subgroup, unasked, as it always did; with "may write in its scope" too, it also creates
 //! Entries in any Group of its Pairing scope and changes fields of any Entry it reads, never one
 //! Hidden from Agents, in the Recycle Bin or outside its scope, which it is told of as of one
-//! that doesn't exist, and never in the Agent group itself or another pairing's own subgroup,
-//! where only that pairing writes ([`PairingScope::may_write`]). Each write is decided by the
+//! that doesn't exist, and nowhere under the Agent group but its own subgroup, where only the
+//! pairing whose subgroup it is writes ([`PairingScope::may_write`]). Each write is decided by the
 //! write decision ([`crate::decision`]): Always ask asks, wherever the Entry is; a Standing
 //! approval lets a write outside the own subgroup run unattended, unless it would push a
 //! version out of the Entry's history; otherwise the Default agent policy asks or denies. A
 //! write that asks lets go of the Workspace while the Approver is asked, then looks at the
 //! Vault afresh, so a switch turned off, a lock or a revoke meanwhile writes nothing, and a
-//! write the user allowed is written as they were shown it or not at all.
+//! write the user allowed is written only while the Entry's title and Group path are what the
+//! prompt showed and it drops no more history than the prompt said; any other edit the user made
+//! meanwhile stays in the Entry's history beneath it.
 //!
 //! Agents never delete, move or rename. A changed Entry goes through the Workspace's ordinary
 //! edit, so its previous version stays in its history for the user to see and restore, and only
 //! the field asked for changes; nothing is written to an Entry's custom data, whose writes skip
 //! history. Outside its own subgroup, a pairing never changes where an Entry is for, its URL or
 //! another URL KeePassXC keeps for it, which browser filling and Gateways read to choose where
-//! its password goes (decided 2026-12-18 on #223). A title or a field's name it writes is one
-//! trimmed line of printable text ([`crate::names`]), and a value at most [`MAX_VALUE`] bytes.
+//! its password goes (decided 2026-12-18 on #223). A title or a new field's name it writes is
+//! one line of printable text ([`crate::names`]), and a value at most [`MAX_VALUE`] bytes;
+//! outside its own subgroup, a new name also may not read like one already there.
 //! Every write, and every refused one, is audited with the Entry, or what the pairing named
 //! when there is none, the field's name, why, and the rule that decided it, never its value.
 
 use std::collections::BTreeMap;
 
-use keefast_core::{CustomField, EntryFields, EntryId, GroupId, PasswordRecipe, names_a_website};
+use keefast_core::{
+    CustomField, EntryFields, EntryId, GroupId, HistoryLoss, PasswordRecipe, names_a_website,
+};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -118,9 +123,11 @@ enum Field {
 
 impl Field {
     /// The field `name` means, or why no field may be called that. Notes and the title aren't
-    /// fields a Secret reference reaches, so they can't be set either; KeePass's own names for
-    /// the standard fields, and names that read like them, would shadow them.
-    fn named(name: &str) -> Result<Self, String> {
+    /// fields a Secret reference reaches, so they can't be set either, and KeePass's own names
+    /// for the standard fields would shadow them. A new custom field's name must be one a
+    /// pairing may write ([`names::refusal`]); `new` is false for a custom field the Entry has
+    /// already, which is reached by its exact name, whatever it is.
+    fn named(name: &str, new: bool) -> Result<Self, String> {
         let lower = name.to_lowercase();
         match lower.as_str() {
             "notes" => Err("Agents can't set an Entry's notes".to_owned()),
@@ -135,13 +142,8 @@ impl Field {
             "username" => Ok(Self::Username),
             "url" => Ok(Self::Url),
             _ => {
-                if let Some(why) = names::refusal(name) {
+                if let Some(why) = names::refusal(name).filter(|_| new) {
                     return Err(format!("the field's name won't do: {why}"));
-                }
-                if let Some(own) = OWN_FIELDS.iter().find(|own| names::read_alike(name, own)) {
-                    return Err(format!(
-                        "the field's name reads like {own}, one of the Entry's own fields"
-                    ));
                 }
                 Ok(Self::Custom(name.to_owned()))
             }
@@ -264,6 +266,8 @@ struct Write<'a> {
     /// The Entry, or the Group and title, the pairing named: the log's name for a write that
     /// finds no Entry.
     named: &'a str,
+    /// What the pairing asked to write, as it wrote it: the Secret reference of a `store`.
+    reference: &'a str,
     answered: Option<&'a WriteAsking>,
 }
 
@@ -299,8 +303,10 @@ enum Step {
 struct WriteAsking {
     prompt: AgentPrompt,
     written: Written,
-    /// Whether the prompt said that it pushes a version out of the Entry's history.
-    drops_history: bool,
+    /// The path the prompt showed it at, whole: the Entry's, or the new one's in its Group.
+    path: String,
+    /// What the prompt said it pushes out of the Entry's history.
+    loss: HistoryLoss,
     /// The Entry as the log names it, by its title whole: the prompt shows it cut short.
     entry: AuditEntry,
     /// The rule the answer is logged under.
@@ -337,6 +343,7 @@ impl AgentSession {
             action: AuditAction::Create,
             field: None,
             named: &named,
+            reference: &named,
             answered: None,
         };
         self.write_in_steps(vault, &write, |workspace, id, write| {
@@ -357,6 +364,7 @@ impl AgentSession {
             action: AuditAction::Store,
             field: Some(field),
             named,
+            reference: &request.reference,
             answered: None,
         };
         self.write_in_steps(vault, &write, |workspace, id, write| {
@@ -435,7 +443,7 @@ impl AgentSession {
                 AgentError::WriteNeedsApprover {
                     reference,
                     always_ask: asking.by == DecidingRule::AlwaysAsk,
-                    drops_history: asking.drops_history,
+                    drops_history: asking.loss.drops(),
                 },
             ),
         };
@@ -460,7 +468,7 @@ impl AgentSession {
             program: None,
             method: None,
             host: None,
-            field: write.field.map(str::to_owned),
+            field: write.field.map(audited_field),
             outcome: AuditOutcome::Denied,
             reason: Some(reason.to_owned()),
             decided_by: Some(asking.by),
@@ -483,17 +491,19 @@ impl AgentSession {
             let pairing = scope.pairing();
             self.writer(workspace, &scope, write)?;
             let bad = |message: String| self.refuse_bad(workspace, pairing, write, None, message);
-            let title = request.title.as_str();
+            // Trimmed, as it always was, then held to what a pairing may write.
+            let title = request.title.trim();
             if title.is_empty() {
                 return Err(bad("the Entry needs a title".to_owned()));
             }
             if let Some(why) = names::refusal(title) {
                 return Err(bad(format!("the title won't do: {why}")));
             }
-            if title.contains('/') {
+            if names::has_slash(title) {
                 return Err(bad(
-                    "a title can't have / in it: / separates the steps of a Secret reference's \
-                     path. Name the Group the Entry goes in with group"
+                    "a title can't have / in it, nor a character that reads as one: / separates \
+                     the steps of a Secret reference's path. Name the Group the Entry goes in \
+                     with group"
                         .to_owned(),
                 ));
             }
@@ -502,18 +512,8 @@ impl AgentSession {
                     "an Entry an Agent creates has at most {MAX_FIELDS} custom fields"
                 )));
             }
-            for (at, name) in request.fields.keys().enumerate() {
+            for name in request.fields.keys() {
                 check_custom_field(name).map_err(&bad)?;
-                if let Some(twin) = request
-                    .fields
-                    .keys()
-                    .skip(at + 1)
-                    .find(|other| names::read_alike(name, other))
-                {
-                    return Err(bad(format!(
-                        "two of its custom fields' names, {name} and {twin}, read the same"
-                    )));
-                }
             }
             if request.tags.len() > MAX_FIELDS {
                 return Err(bad(format!(
@@ -528,6 +528,15 @@ impl AgentSession {
                 return Err(bad(too_long()));
             }
             let target = self.create_target(workspace, &scope, request, title, write)?;
+            // Outside its own subgroup, no name it makes reads like another there.
+            if !target.own() {
+                for (at, name) in request.fields.keys().enumerate() {
+                    let others = request.fields.keys().skip(at + 1).map(String::as_str);
+                    if let Some(why) = reads_like_another(name, others) {
+                        return Err(bad(why));
+                    }
+                }
+            }
             self.check_new_title(workspace, &scope, write, &target)?;
             // Generated before anything is asked, so a recipe that can't make one fails first.
             let password = match &request.password {
@@ -536,12 +545,21 @@ impl AgentSession {
                     .map_err(|error| bad(format!("the password can't be made: {error}")))?,
                 None => SecretString::from(String::new()),
             };
+            if password.expose_secret().len() > MAX_VALUE {
+                return Err(bad(too_long()));
+            }
             let fields = created_fields(request);
-            let allowed =
-                match self.decide_write(workspace, &scope, write, &target, false, fields)? {
-                    Decided::Ask(asking) => return Ok(Step::Ask(asking)),
-                    Decided::Write(allowed) => allowed,
-                };
+            let allowed = match self.decide_write(
+                workspace,
+                &scope,
+                write,
+                &target,
+                HistoryLoss::default(),
+                fields,
+            )? {
+                Decided::Ask(asking) => return Ok(Step::Ask(asking)),
+                Decided::Write(allowed) => allowed,
+            };
             (pairing.clone(), target, password, allowed)
         };
         let Target::New {
@@ -620,7 +638,8 @@ impl AgentSession {
                 own: true,
             });
         };
-        let outside = || refuse(OUTSIDE, AgentError::NotOwnEntry(format!("{name}/{title}")));
+        let shown = one_line(name, MAX_SHOWN_REFERENCE);
+        let outside = || refuse(OUTSIDE, AgentError::NotOwnEntry(format!("{shown}/{title}")));
         match scope.group(name) {
             Ok(group) if scope.may_write(group.own, group.others) => Ok(Target::New {
                 group: group.id,
@@ -637,18 +656,19 @@ impl AgentSession {
             Err(_) if !scope.writes_in_scope() => Err(outside()),
             Err(Lookup::Unknown) => Err(refuse(
                 "no such Group",
-                AgentError::UnknownGroup(name.to_owned()),
+                AgentError::UnknownGroup(shown.clone()),
             )),
             Err(Lookup::Ambiguous) => Err(refuse(
                 "more than one Group is at that path",
-                AgentError::AmbiguousGroup(name.to_owned()),
+                AgentError::AmbiguousGroup(shown.clone()),
             )),
         }
     }
 
-    /// Refuses a new Entry whose title an Entry the pairing reads in the same Group has
-    /// already, or reads like, told apart only by case, spaces or the width of its letters, as
-    /// [`EntryExists`](AgentError::EntryExists) at that Entry's path.
+    /// Refuses a new Entry whose path an Entry the pairing reads has already, as
+    /// [`EntryExists`](AgentError::EntryExists) at that Entry's path; outside its own subgroup,
+    /// also one whose title reads like that of an Entry it reads in the same Group
+    /// ([`names::read_alike`]).
     fn check_new_title(
         &self,
         workspace: &Workspace,
@@ -656,7 +676,10 @@ impl AgentSession {
         write: &Write<'_>,
         target: &Target,
     ) -> Result<(), AgentError> {
-        let Target::New { group, title, .. } = target else {
+        let Target::New {
+            group, title, own, ..
+        } = target
+        else {
             return Ok(());
         };
         let in_group = scope
@@ -664,7 +687,7 @@ impl AgentSession {
             .group(*group)
             .into_iter()
             .flat_map(|group| group.entries())
-            .filter(|entry| names::read_alike(entry.title(), title))
+            .filter(|entry| !own && names::read_alike(entry.title(), title))
             .find_map(|entry| scope.entry(entry.id()));
         let same_path = || {
             scope
@@ -713,7 +736,24 @@ impl AgentSession {
             let bad = |message: String| {
                 self.refuse_bad(workspace, pairing, write, target.audited(), message)
             };
-            let field = Field::named(field_name).map_err(&bad)?;
+            // A custom field the Entry has is reached by its exact name; a new one's name is one a
+            // pairing may write, and, outside its own subgroup, reads like none the Entry has.
+            let existing = match &target {
+                Target::Existing { fields, .. } => {
+                    let names = fields.custom_fields.iter().map(|f| f.name.as_str());
+                    names.collect::<Vec<_>>()
+                }
+                Target::New { .. } => Vec::new(),
+            };
+            let new = !existing.contains(&field_name);
+            let field = Field::named(field_name, new).map_err(&bad)?;
+            if new
+                && !target.own()
+                && matches!(field, Field::Custom(_))
+                && let Some(why) = reads_like_another(field_name, existing.iter().copied())
+            {
+                return Err(bad(why));
+            }
             let value = request.value();
             if value.is_empty() {
                 return Err(bad(
@@ -723,7 +763,7 @@ impl AgentSession {
             if value.len() > MAX_VALUE {
                 return Err(bad(too_long()));
             }
-            let (changed, drops_history) = match &target {
+            let (changed, loss) = match &target {
                 Target::Existing {
                     id: entry,
                     path,
@@ -734,43 +774,33 @@ impl AgentSession {
                         return Err(bad(format!(
                             "an Agent changes where an Entry is for, its url and the other URLs \
                              KeePassXC keeps in KP2A_URL fields, only in its own subgroup: the \
-                             user changes where {path} is for in keefast"
-                        )));
-                    }
-                    if let Some(twin) = fields
-                        .custom_fields
-                        .iter()
-                        .find(|f| f.name != field_name && names::read_alike(&f.name, field_name))
-                    {
-                        return Err(bad(format!(
-                            "the field's name reads like the Entry's field {}: name it exactly",
-                            twin.name
+                             user changes where {} is for in keefast",
+                            one_line(path, MAX_SHOWN_REFERENCE)
                         )));
                     }
                     let mut changed = fields.clone();
                     field.set(&mut changed, value);
                     // Only outside its own subgroup does a change ask before it drops a version.
-                    let drops = !own
-                        && scope
+                    let loss = match own {
+                        true => HistoryLoss::default(),
+                        false => scope
                             .vault()
-                            .update_drops_history(*entry, &changed)
-                            .unwrap_or(true);
-                    (Some(changed), drops)
+                            .update_history_loss(*entry, &changed)
+                            .unwrap_or(HistoryLoss {
+                                dropped: 0,
+                                replaced_lost: true,
+                            }),
+                    };
+                    (Some(changed), loss)
                 }
-                Target::New { .. } => (None, false),
+                Target::New { .. } => (None, HistoryLoss::default()),
             };
             let fields = vec![field_name.to_owned()];
-            let allowed = match self.decide_write(
-                workspace,
-                &scope,
-                write,
-                &target,
-                drops_history,
-                fields,
-            )? {
-                Decided::Ask(asking) => return Ok(Step::Ask(asking)),
-                Decided::Write(allowed) => allowed,
-            };
+            let allowed =
+                match self.decide_write(workspace, &scope, write, &target, loss, fields)? {
+                    Decided::Ask(asking) => return Ok(Step::Ask(asking)),
+                    Decided::Write(allowed) => allowed,
+                };
             (pairing.clone(), target, field, changed, allowed)
         };
         let (entry, title, path, created) = match (target, changed) {
@@ -862,15 +892,15 @@ impl AgentSession {
             Err(Lookup::Unknown) => {
                 if let Some(title) = scope.new_title(name) {
                     let own = scope.own_path().unwrap_or_default();
-                    return self.new_title(workspace, pairing, write, title).map(|()| {
-                        Target::New {
+                    return self
+                        .new_title(workspace, pairing, write, title, true)
+                        .map(|()| Target::New {
                             group: pairing.group(),
                             group_path: own.trim_end_matches('/').to_owned(),
                             title: title.to_owned(),
                             path: name.to_owned(),
                             own: true,
-                        }
-                    });
+                        });
                 }
                 if !scope.writes_in_scope() {
                     return Err(outside(None));
@@ -881,16 +911,15 @@ impl AgentSession {
                     Ok(group) if !scope.may_write(group.own, group.others) => {
                         Err(refuse(Refusal::of(OTHERS), others(&group.path)))
                     }
-                    Ok(group) => {
-                        self.new_title(workspace, pairing, write, title)
-                            .map(|()| Target::New {
-                                group: group.id,
-                                group_path: group.path.clone(),
-                                title: title.to_owned(),
-                                path: name.to_owned(),
-                                own: group.own,
-                            })
-                    }
+                    Ok(group) => self
+                        .new_title(workspace, pairing, write, title, group.own)
+                        .map(|()| Target::New {
+                            group: group.id,
+                            group_path: group.path.clone(),
+                            title: title.to_owned(),
+                            path: name.to_owned(),
+                            own: group.own,
+                        }),
                     Err(Lookup::Ambiguous) => Err(refuse(
                         Refusal::of("more than one Group is at that path"),
                         AgentError::AmbiguousReference(reference.to_owned()),
@@ -904,48 +933,75 @@ impl AgentSession {
         }
     }
 
-    /// Refuses the title of a new Entry a `store` creates, unless it is one a pairing may write.
+    /// Refuses the title of a new Entry a `store` creates, unless it is one a pairing may write:
+    /// in its own subgroup (`own`), one it could always write there, held only to one clean line
+    /// ([`names::unclean`]).
     fn new_title(
         &self,
         workspace: &Workspace,
         pairing: &AgentPairing,
         write: &Write<'_>,
         title: &str,
+        own: bool,
     ) -> Result<(), AgentError> {
+        let why = match own {
+            true => names::unclean(title),
+            false => names::refusal(title),
+        };
         let message = if title.is_empty() {
             "the Entry needs a title".to_owned()
-        } else if let Some(why) = names::refusal(title) {
+        } else if let Some(why) = why {
             format!("the title won't do: {why}")
+        } else if names::has_slash(title) {
+            "a title can't have a character that reads as /: / separates the steps of a Secret \
+             reference's path"
+                .to_owned()
         } else {
             return Ok(());
         };
         Err(self.refuse_bad(workspace, pairing, write, None, message))
     }
 
-    /// Decides a write of `target` that sets `fields`, by the write decision, `drops_history`
-    /// saying whether it pushes a version out of the Entry's history; or, once the user was
-    /// asked (`write.answered`), writes it if it is still what they were shown, never deciding
-    /// it afresh, so that an allowed change never turns into a create. A deny is logged and
-    /// refuses it; an ask returns the prompt.
+    /// Decides a write of `target` that sets `fields`, by the write decision, `loss` saying what
+    /// it pushes out of the Entry's history; or, once the user was asked (`write.answered`),
+    /// writes it if it is still what they were shown, never deciding it afresh, so that an
+    /// allowed change never turns into a create. A deny is logged and refuses it; an ask returns
+    /// the prompt.
     fn decide_write(
         &self,
         workspace: &Workspace,
         scope: &PairingScope<'_>,
         write: &Write<'_>,
         target: &Target,
-        drops_history: bool,
+        loss: HistoryLoss,
         fields: Vec<String>,
     ) -> Result<Decided, AgentError> {
         let written = target.written();
         let pairing = scope.pairing();
         let path = target.path().to_owned();
         if let Some(asked) = write.answered {
-            let changed = if asked.written != written {
-                "the Entry had left the pairing's reach (hidden, moved, recycled or out of its \
-                 scope), or another had taken its place"
-            } else if drops_history && !asked.drops_history {
-                "it would by then push a version out of the Entry's history, which the prompt \
-                 didn't say"
+            // The Entry it was to change has left the pairing's reach: told of as unknown, as any
+            // Entry it doesn't reach is.
+            if let Written::Entry(entry) = asked.written
+                && scope.entry(entry).is_none()
+            {
+                return Err(self.refuse(
+                    workspace,
+                    pairing,
+                    write,
+                    Refusal::of(NOT_REACHED),
+                    AgentError::UnknownReference(one_line(write.reference, MAX_SHOWN_REFERENCE)),
+                ));
+            }
+            let changed = if target.path() != asked.path
+                || matches!(written, Written::NewIn(_))
+                    != matches!(asked.written, Written::NewIn(_))
+            {
+                "the Entry's title or its Group's path was no longer what the prompt showed"
+            } else if asked.written != written {
+                "another Entry had taken its place"
+            } else if loss.exceeds(&asked.loss) {
+                "it would by then push more out of the Entry's history than the prompt said"
             } else {
                 return Ok(Decided::Write(Allowed {
                     by: Some(asked.by),
@@ -962,7 +1018,7 @@ impl AgentSession {
             ));
         }
         let decision =
-            decision::decide_write(scope, written, target.own(), drops_history, workspace.now());
+            decision::decide_write(scope, written, target.own(), loss.drops(), workspace.now());
         match decision.verdict {
             Verdict::Allow => Ok(Decided::Write(Allowed {
                 by: decision.by,
@@ -984,9 +1040,10 @@ impl AgentSession {
             Verdict::Ask { .. } => {
                 let by = decision.by.unwrap_or(DecidingRule::Prompt);
                 Ok(Decided::Ask(Box::new(WriteAsking {
-                    prompt: write_prompt(pairing, write, target, fields, by, drops_history),
+                    prompt: write_prompt(pairing, write, target, fields, by, loss),
                     written,
-                    drops_history,
+                    path,
+                    loss,
                     entry: target.audit_entry(),
                     by,
                     time: workspace.now().unix_seconds(),
@@ -1116,7 +1173,7 @@ impl AgentSession {
             }),
             None => AuditEntry::named(write.named),
         };
-        record.field = write.field.map(str::to_owned);
+        record.field = write.field.map(audited_field);
         record.decided_by = by;
         record
     }
@@ -1124,18 +1181,42 @@ impl AgentSession {
 
 /// Why a write outside the pairing's own subgroup is refused when it may write only there.
 const OUTSIDE: &str = "outside the pairing's own subgroup";
-/// Why a write is refused in the Agent group itself or another pairing's own subgroup.
-const OTHERS: &str = "in the Agent group or another pairing's own subgroup";
+/// Why a write is refused anywhere in the Agent group but the pairing's own subgroup.
+const OTHERS: &str = "in the Agent group, outside the pairing's own subgroup";
 /// Why a write names an Entry or a Group the pairing doesn't reach.
 const NOT_REACHED: &str = "no Entry or Group the pairing reaches is there";
 
-/// The refusal of a write to `path`, in the Agent group itself or another pairing's own
-/// subgroup: a pairing reads those, so it is told why.
+/// The refusal of a write to `path`, in the Agent group outside the pairing's own subgroup: a
+/// pairing may read there, so it is told why.
 fn others(path: &str) -> AgentError {
     AgentError::BadEntry(format!(
-        "{path} is the Agent group itself or in another Agent pairing's own subgroup, where only \
-         that pairing writes"
+        "{} is in the Agent group, where a pairing writes only in its own subgroup",
+        one_line(path, MAX_SHOWN_REFERENCE)
     ))
+}
+
+/// A field's name as the audit log records it: one clean line, as the Entry's name beside it.
+fn audited_field(name: &str) -> String {
+    one_line(name, MAX_SHOWN_TITLE)
+}
+
+/// Why `name`, a new custom field's, is refused outside a pairing's own subgroup: it reads like
+/// one of the Entry's own fields, or like one of `others`, told apart only as
+/// [`names::read_alike`] can't tell. `None` when it reads like none of them.
+fn reads_like_another<'n>(name: &str, mut others: impl Iterator<Item = &'n str>) -> Option<String> {
+    if let Some(own) = OWN_FIELDS.iter().find(|own| names::read_alike(name, own)) {
+        return Some(format!(
+            "the field's name reads like {own}, one of the Entry's own fields"
+        ));
+    }
+    others
+        .find(|other| names::read_alike(name, other))
+        .map(|other| {
+            format!(
+                "the field's name reads like that of another custom field, {}: name it apart",
+                one_line(other, MAX_SHOWN_TITLE)
+            )
+        })
 }
 
 /// Why a value is refused as too long.
@@ -1152,7 +1233,7 @@ fn write_prompt(
     target: &Target,
     fields: Vec<String>,
     by: DecidingRule,
-    drops_history: bool,
+    loss: HistoryLoss,
 ) -> AgentPrompt {
     let (entry_uuid, entry_title, new_in) = match target {
         Target::Existing { id, fields, .. } => (id.to_hex(), fields.title.as_str(), None),
@@ -1186,9 +1267,9 @@ fn write_prompt(
         always_ask: by == DecidingRule::AlwaysAsk,
         write: Some(WritePrompt {
             action: write.action,
-            fields,
+            fields: fields.iter().map(|name| audited_field(name)).collect(),
             new_in,
-            drops_history,
+            drops_history: loss.into(),
         }),
         resolve: false,
         claimed_for: None,
@@ -1217,10 +1298,11 @@ fn created_fields(request: &CreateEntry) -> Vec<String> {
 /// Why `create_entry` may not set a custom field called `name`, if it may not: one a Secret
 /// reference can't reach, or a standard field's name.
 fn check_custom_field(name: &str) -> Result<(), String> {
-    match Field::named(name)? {
+    match Field::named(name, true)? {
         Field::Custom(_) => Ok(()),
         _ => Err(format!(
-            "{name} is one of the Entry's own fields, not a custom field: set it by its own name"
+            "{} is one of the Entry's own fields, not a custom field: set it by its own name",
+            one_line(name, MAX_SHOWN_TITLE)
         )),
     }
 }

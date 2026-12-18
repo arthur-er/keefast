@@ -6,9 +6,9 @@
 //! Only a pairing with the create right writes; one without is refused as *read only*. Without
 //! "may write in its scope", a login it sees elsewhere, even in a subgroup it reads, is refused
 //! as *not writable*, so the Gateway can tell the two apart; with it, it also creates logins in
-//! any Group of its scope and changes any login it lists, except in the Agent group itself or
-//! another pairing's own subgroup, where only that pairing writes, also refused as *not
-//! writable*. A Group or an Entry it doesn't reach, Hidden from Agents, in the Recycle Bin or
+//! any Group of its scope and changes any login it lists, except anywhere under the Agent group
+//! but its own subgroup, where only the pairing whose subgroup it is writes, also refused as
+//! *not writable*. A Group or an Entry it doesn't reach, Hidden from Agents, in the Recycle Bin or
 //! outside its scope, is answered as one that doesn't exist. Each write is decided by the write
 //! decision ([`crate::decision`]): every Group a Gateway pairing is given carries a Standing
 //! approval, so a write runs unattended, except to an Entry marked Always ask, or a change
@@ -23,7 +23,7 @@
 
 use std::time::Instant;
 
-use keefast_core::{EntryFields, EntryId, GroupId};
+use keefast_core::{EntryFields, EntryId, GroupId, HistoryLoss};
 use keefast_workspace::{EditVaultError, VaultId, Workspace};
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -55,8 +55,8 @@ const UNREADABLE_BODY: &str = "the request's body can't be read";
 
 /// Why a write outside the pairing's own subgroup is refused when it may write only there.
 const OUTSIDE: &str = "outside the pairing's own subgroup";
-/// Why a write is refused in the Agent group itself or another pairing's own subgroup.
-const OTHERS: &str = "in the Agent group or another pairing's own subgroup";
+/// Why a write is refused anywhere in the Agent group but the pairing's own subgroup.
+const OTHERS: &str = "in the Agent group, outside the pairing's own subgroup";
 /// A login to create, as `POST /logins` takes it: `{ title, group?, username?, password,
 /// website?, notes?, for? }`. Its `Debug` hides the password.
 #[derive(Clone, Deserialize)]
@@ -125,8 +125,10 @@ enum Step {
 struct WriteAsking {
     asking: Asking,
     written: Written,
-    /// Whether the prompt said that it pushes a version out of the Entry's history.
-    drops_history: bool,
+    /// The path the prompt showed it at, whole: the Entry's, or the new login's in its Group.
+    path: String,
+    /// What the prompt said it pushes out of the Entry's history.
+    loss: HistoryLoss,
 }
 
 /// What the write decision, or the user's answer, says of a write.
@@ -144,7 +146,8 @@ struct Target<'t> {
     written: Written,
     /// Whether it is directly in the pairing's own subgroup.
     own: bool,
-    drops_history: bool,
+    /// What it pushes out of the Entry's history.
+    loss: HistoryLoss,
     /// The Entry it changes: none for a new one.
     entry: Option<(EntryId, &'t str)>,
     /// The Entry's title, or the new one's.
@@ -332,7 +335,7 @@ impl GatewaySession {
             let target = Target {
                 written: Written::NewIn(group),
                 own,
-                drops_history: false,
+                loss: HistoryLoss::default(),
                 entry: None,
                 title: &fields.title,
                 path: if group_path.is_empty() {
@@ -425,15 +428,20 @@ impl GatewaySession {
                 }
             }
             // Only outside its own subgroup does a change ask before it drops a version.
-            let drops_history = !readable.own
-                && scope
+            let loss = match readable.own {
+                true => HistoryLoss::default(),
+                false => scope
                     .vault()
-                    .update_drops_history(entry.id(), &changed)
-                    .unwrap_or(true);
+                    .update_history_loss(entry.id(), &changed)
+                    .unwrap_or(HistoryLoss {
+                        dropped: 0,
+                        replaced_lost: true,
+                    }),
+            };
             let target = Target {
                 written: Written::Entry(entry.id()),
                 own: readable.own,
-                drops_history,
+                loss,
                 entry: audited,
                 title: entry.title(),
                 path: readable.path.clone(),
@@ -521,9 +529,10 @@ impl GatewaySession {
         if let Some(asked) = asked {
             let changed = if asked.written != target.written {
                 "the Group had left the pairing's reach, or another had taken its place"
-            } else if target.drops_history && !asked.drops_history {
-                "it would by then push a version out of the Entry's history, which the prompt \
-                 didn't say"
+            } else if target.path != asked.path {
+                "the Entry's title or its Group's path was no longer what the prompt showed"
+            } else if target.loss.exceeds(&asked.loss) {
+                "it would by then push more out of the Entry's history than the prompt said"
             } else {
                 return Ok(Decided::Write {
                     by: Some(asked.asking.by),
@@ -537,7 +546,7 @@ impl GatewaySession {
             scope,
             target.written,
             target.own,
-            target.drops_history,
+            target.loss.drops(),
             workspace.now(),
         );
         match decision.verdict {
@@ -570,7 +579,8 @@ impl GatewaySession {
                         since: Instant::now(),
                     },
                     written: target.written,
-                    drops_history: target.drops_history,
+                    path: target.path,
+                    loss: target.loss,
                 })))
             }
         }
@@ -795,7 +805,7 @@ fn write_prompt(
                 .new_in
                 .as_deref()
                 .map(|at| one_line(at, MAX_SHOWN_REFERENCE)),
-            drops_history: target.drops_history,
+            drops_history: target.loss.into(),
         }),
         resolve: false,
         claimed_for: call.claimed_for.and_then(ClaimedFor::capped),

@@ -626,6 +626,27 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
   );
 }
 
+/** What a change pushes out of an Entry's history, as core counts it: how many of the versions already
+ * there go, oldest first, and the version it replaces when even that can't be kept, so the change
+ * can't be undone from the history. */
+function HistoryWarning({ title, versions, replaced }: { title: string; versions: number; replaced: boolean }) {
+  if (replaced) {
+    const earlier = versions === 1 ? "its 1 earlier version goes" : `its ${versions} earlier versions go`;
+    return (
+      <>
+        <b>This change can't be undone from {title}'s history</b>: the Vault can't keep the version it replaces
+        {versions > 0 ? `, and ${earlier} too` : ""}, for good once the Vault is saved.
+      </>
+    );
+  }
+  return (
+    <>
+      <b>{title}</b>'s history is full: keeping the version this replaces drops{" "}
+      <b>{versions === 1 ? "its oldest version" : `its ${versions} oldest versions`}</b>, for good once the Vault is saved.
+    </>
+  );
+}
+
 /** What a write's prompt calls its action. */
 function writeVerb(action: string): { verb: string; noun: string } {
   switch (action) {
@@ -657,6 +678,7 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
   const title = oneLine(prompt.entryTitle);
   const pairing = oneLine(prompt.pairing, 40);
   const shown = write.fields.slice(0, MAX_SHOWN_FIELDS).map((field) => oneLine(field, 40));
+  const dropsHistory = write.dropsVersions > 0 || write.losesReplaced;
   const unshown = write.fields.length - shown.length;
   const gateway = write.action === "create_login" || write.action === "update_login";
   const claim = claimParts(prompt);
@@ -734,7 +756,7 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
             {unshown > 0 && ` and ${unshown} more`}
           </>
         )}
-        . {verb === "change" && !write.dropsHistory ? "keefast keeps the version it replaces in the Entry's history. " : ""}
+        . {verb === "change" && !dropsHistory ? "keefast keeps the version it replaces in the Entry's history. " : ""}
         Allow only if you expect it.
       </p>
       {claim && (
@@ -748,12 +770,11 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
           </div>
         </div>
       )}
-      {write.dropsHistory && (
+      {dropsHistory && (
         <p className="dg-note dg-warn m-0">
           <TriangleAlert />
           <span>
-            <b>{title}</b>'s history is full: keeping the version this replaces drops its <b>oldest version</b>, for
-            good once the Vault is saved.
+            <HistoryWarning title={title} versions={write.dropsVersions} replaced={write.losesReplaced} />
           </span>
         </p>
       )}
@@ -764,7 +785,7 @@ function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["p
             <>
               <b>{title}</b> is marked Always ask, so keefast asks every time it is written and never remembers your answer.
             </>
-          ) : write.dropsHistory ? (
+          ) : dropsHistory ? (
             "keefast asks about every change that would drop a version, whatever the Standing approvals, and never remembers your answer."
           ) : (
             "keefast never remembers an answer about a write. A Standing approval on the Group lets this pairing write there without asking."

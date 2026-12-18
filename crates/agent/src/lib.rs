@@ -72,7 +72,7 @@ pub mod trust;
 
 pub use approver::{
     AgentPrompt, Approval, Approver, ApproverCredentials, ApproverHub, Ask, Asked, CallOff,
-    CallOffOnDrop, ConsentAnswer, ConsentPrompt, NoApprover, WritePrompt,
+    CallOffOnDrop, ConsentAnswer, ConsentPrompt, HistoryDrop, NoApprover, WritePrompt,
 };
 pub use audit::{
     AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, ClaimedFor,

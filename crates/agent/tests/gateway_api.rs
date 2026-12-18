@@ -1222,8 +1222,17 @@ impl Served {
     /// agentes-chat's resolve of `item`, on a task of its own, since it may wait for an
     /// Approver: the status and the body.
     fn resolve_later(&self, item: &str) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        self.resolve_later_as(&self.gateway, item)
+    }
+
+    /// The pairing of `token`'s resolve of `item`, as [`Self::resolve_later`] does.
+    fn resolve_later_as(
+        &self,
+        token: &str,
+        item: &str,
+    ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
         let url = self.url(&format!("/gateway/v1/items/{item}/resolve"));
-        let token = self.gateway.clone();
+        let token = token.to_owned();
         tokio::spawn(async move {
             let response = reqwest::Client::new()
                 .post(url)
@@ -1688,28 +1697,162 @@ async fn a_gateways_writes_and_resolves_share_its_cap_on_waiting_prompts() {
     let shop = served.always_ask_login().await;
     let (laptop, mut stream) = served.approver("laptop").await;
 
+    // Half resolves, half writes, all waiting: a cap of the writes' own would let the next
+    // write through, and one of the resolves' own the next resolve.
     let waiting: Vec<_> = (0..MAX_WAITING_RESOLVES)
-        .map(|_| served.patch_later(&shop))
+        .map(|n| match n % 2 {
+            0 => served.resolve_later_as(&served.writer, &shop),
+            _ => served.patch_later(&shop),
+        })
         .collect();
     let mut prompts = Vec::new();
     for _ in 0..MAX_WAITING_RESOLVES {
         prompts.push(stream.next().await.1["id"].clone());
     }
-    let (status, body) = served.patch_later(&shop).await.unwrap();
+    let (write, write_body) = served.patch_later(&shop).await.unwrap();
+    let (resolve, resolve_body) = served
+        .resolve_later_as(&served.writer, &shop)
+        .await
+        .unwrap();
     for id in &prompts {
         served.answer(&laptop, id, false).await;
     }
-    for change in waiting {
-        assert_eq!(change.await.unwrap().1["reason"], "denied");
+    for waited in waiting {
+        assert_eq!(waited.await.unwrap().1["reason"], "denied");
     }
 
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert_eq!(body["reason"], "too_many_waiting", "{body}");
+    for (status, body) in [(write, write_body), (resolve, resolve_body)] {
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["reason"], "too_many_waiting", "{body}");
+    }
     assert!(served.history_of(&shop).await.is_empty());
     assert!(served.audit().iter().any(|record| record.reason.as_deref()
         == Some(
             "not asked: too many of the pairing's resolves and writes were waiting for an answer"
         )));
+}
+
+impl Served {
+    /// Edits the Entry `reference` names as the user does in keefast.
+    async fn user_edits(
+        &self,
+        reference: &str,
+        edit: impl FnOnce(&mut EntryFields) + Send + 'static,
+    ) {
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&reference.replace('-', "")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                let mut fields = EntryFields::from(workspace.entry(vault, entry).unwrap());
+                edit(&mut fields);
+                workspace.update_entry(vault, entry, &fields).unwrap();
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The current password of the Entry `reference` names.
+    async fn password_now(&self, reference: &str) -> String {
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&reference.replace('-', "")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                workspace
+                    .entry(vault, entry)
+                    .unwrap()
+                    .password()
+                    .expose_secret()
+                    .to_owned()
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateways_write_whose_login_changed_while_asked_is_answered_changed_and_writes_nothing() {
+    let served = Served::unlocked().await;
+    let shop = served.always_ask_login().await;
+    let fly = served.ops_login().await;
+    served.writes_in_scope("builder", true).await;
+    // Fly, outside its own subgroup, marked Always ask, nine versions in its history.
+    let entry = keefast_core::EntryId::from_hex(&fly.replace('-', "")).unwrap();
+    let host = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        host.with_vault(|workspace, vault| workspace.set_always_ask(vault, entry, true))
+            .unwrap()
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    for edit in 0..9 {
+        served
+            .user_edits(&fly, move |fields| fields.notes = format!("edit {edit}"))
+            .await;
+    }
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    // Renamed while asked; and, for Fly, edited so that its history is full by the answer.
+    let cases = [
+        (
+            shop.clone(),
+            "shop-old-secret-value",
+            "the Entry's title or its Group's path was no longer what the prompt showed",
+        ),
+        (
+            fly.clone(),
+            "fly-old-secret-value",
+            "it would by then push more out of the Entry's history than the prompt said",
+        ),
+    ];
+    for (item, password, why) in cases {
+        let change = served.patch_later(&item);
+        let (event, prompt) = stream.next().await;
+        assert_eq!(event, "write_prompt");
+        assert!(
+            prompt["prompt"]["write"].get("drops_history").is_none(),
+            "{prompt}"
+        );
+        if item == shop {
+            served
+                .user_edits(&item, |fields| fields.title = "Shop (old)".to_owned())
+                .await;
+        } else {
+            served
+                .user_edits(&item, |fields| {
+                    fields.notes = "edited by the user".to_owned()
+                })
+                .await;
+        }
+        assert_eq!(
+            served.answer(&laptop, &prompt["id"], true).await,
+            StatusCode::NO_CONTENT
+        );
+        let (status, body) = change.await.unwrap();
+
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(
+            (&body["code"], &body["reason"]),
+            (&json!("not_approved"), &json!("changed"))
+        );
+        assert!(!body.to_string().contains("secret-value"), "{body}");
+        assert_eq!(served.password_now(&item).await, password);
+        assert_eq!(
+            served.last_update(),
+            (
+                Some(keefast_agent::DecidingRule::AlwaysAsk),
+                "Denied".to_owned(),
+                Some(format!(
+                    "allowed once at a prompt, but by the time it was written: {why}"
+                ))
+            )
+        );
+        assert_eq!(stream.next().await.0, "dismissed");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
