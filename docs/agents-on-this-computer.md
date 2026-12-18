@@ -6,7 +6,8 @@ on the network: `keefast-agent` talks to the app over a socket in your runtime d
 (`$XDG_RUNTIME_DIR/keefast/agent.sock`), or a named pipe on Windows, that only your user can
 open.
 
-1. In Vault settings → Agents, choose the Agent group and pair the Agent. Copy its token.
+1. In Vault settings → Agents, choose the Agent group and pair the Agent, choosing its scope:
+   the Groups it may read besides its own subgroup, or the Whole Vault. Copy its token.
 2. Add keefast to the Agent as an MCP server that runs `keefast-agent mcp` with the token:
 
    ```sh

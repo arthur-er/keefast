@@ -1,11 +1,12 @@
 //! `GatewaySession`: one Gateway pairing's requests, handled against a Workspace, as
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
-//! A Gateway sees what an Agent pairing would (the Entries in its own subgroup and the
-//! subgroups it reads, never their notes), through the same [`PairingScope`], and lists
-//! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
-//! revoked one stops at once, and a pairing of the other kind is refused as unknown. Every call
-//! but `whoami` goes to the audit log, never with a value.
+//! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
+//! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
+//! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
+//! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
+//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
+//! approval. Every call but `whoami` goes to the audit log, never with a value.
 
 use std::sync::Arc;
 
@@ -16,8 +17,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::items::{GatewayItem, gateway_item};
-use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor};
-use crate::scope::{PairingScope, ScopeError};
+use crate::audit::{
+    AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule,
+};
+use crate::decision::{self, Verdict};
+use crate::scope::{PairingScope, ScopeError, scope_group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
 /// The longest Vault name `whoami` answers with, in characters.
@@ -39,7 +43,7 @@ pub enum GatewayError {
     Locked,
     #[error(
         "keefast has no such item for this pairing: its Entry is gone, or no longer in the \
-         pairing's subgroups"
+         pairing's scope"
     )]
     NotFound,
     /// A body that isn't what the route takes. The message says what it takes, never what was
@@ -90,7 +94,9 @@ pub struct Whoami {
     /// The Vault's name, or its file's when it has none.
     pub vault: String,
     pub pairing: String,
-    /// The subgroups of the Agent group it reads, by name: its own first.
+    /// The Groups of its Pairing scope, by their paths from the root Group, `/` for the root
+    /// Group itself, the whole Vault: its own subgroup first. Called `subgroups` since it named
+    /// the Agent group's subgroups before a scope could be any Groups (ADR 0016).
     pub subgroups: Vec<String>,
     /// Whether it may create and change logins in its own subgroup.
     pub can_write: bool,
@@ -157,6 +163,19 @@ impl GatewaySession {
         entry: Option<(EntryId, &str)>,
         refusal: Option<&str>,
     ) {
+        self.audit_decided(workspace, pairing, call, entry, refusal, None);
+    }
+
+    /// As [`Self::audit`], for a call `decided_by` a rule of the one decision.
+    fn audit_decided(
+        &self,
+        workspace: &Workspace,
+        pairing: &AgentPairing,
+        call: &Call<'_>,
+        entry: Option<(EntryId, &str)>,
+        refusal: Option<&str>,
+        decided_by: Option<DecidingRule>,
+    ) {
         let outcome = match refusal {
             Some(_) => AuditOutcome::Denied,
             None => AuditOutcome::Allowed,
@@ -172,6 +191,7 @@ impl GatewaySession {
             title: title.to_owned(),
         });
         record.reason = refusal.map(str::to_owned);
+        record.decided_by = decided_by;
         record.claimed_for = call.claimed_for.and_then(ClaimedFor::capped);
         self.audit.record(record);
     }
@@ -180,13 +200,12 @@ impl GatewaySession {
         self.read(vault, |workspace, id, scope| {
             let open = workspace.readable_vault(id).ok_or(GatewayError::Locked)?;
             let pairing = scope.pairing();
-            let groups = std::iter::once(pairing.group()).chain(pairing.readable().iter().copied());
+            let groups = std::iter::once(pairing.group()).chain(pairing.scope().iter().copied());
             Ok(Whoami {
                 vault: vault_name(&open.vault().name(), open.location()),
                 pairing: pairing.name().to_owned(),
                 subgroups: groups
-                    .filter_map(|group| open.vault().group(group))
-                    .map(|group| group.name().to_owned())
+                    .filter_map(|group| scope_group_path(open.vault(), group))
                     .collect(),
                 can_write: pairing.can_create(),
             })
@@ -218,8 +237,8 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// Being in the pairing's subgroups is the approval: nothing is asked, and neither Agent
-    /// access decisions nor the Default agent policy apply.
+    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so nothing
+    /// is asked, and neither Agent access decisions nor the Default agent policy apply.
     pub fn resolve(
         &self,
         vault: &impl VaultAccess,
@@ -240,13 +259,26 @@ impl GatewaySession {
                 self.audit(workspace, pairing, &call, None, Some("not found"));
                 return Err(GatewayError::NotFound);
             };
-            self.audit(
+            let decision = decision::decide(scope, entry.id(), &decision::Use::Resolve);
+            let refusal = match decision.verdict {
+                Verdict::Allow => None,
+                // Unreachable today: no rule denies or asks about a gateway's resolve, because
+                // its Groups allow every one. `NotFound` below is a placeholder, not the
+                // intended answer to a denied resolve; it stands until gateways get a refusal
+                // of their own and an Approver to ask (#220).
+                Verdict::Deny | Verdict::Ask { .. } => Some("denied"),
+            };
+            self.audit_decided(
                 workspace,
                 pairing,
                 &call,
                 Some((entry.id(), entry.title())),
-                None,
+                refusal,
+                Some(decision.by),
             );
+            if refusal.is_some() {
+                return Err(GatewayError::NotFound);
+            }
             Ok(SecretString::from(
                 entry.password().expose_secret().to_owned(),
             ))

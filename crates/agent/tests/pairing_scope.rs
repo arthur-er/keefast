@@ -1,12 +1,15 @@
-//! `PairingScope`, what one pairing reaches in a Vault (ADR 0012, ADR 0015): the Entries in its
-//! own subgroup and the subgroups it reads, with their subgroups, never the Recycle Bin's; which
-//! of them it may write, known by its own subgroup's Group rather than by a name or path; and
-//! how a Secret reference names one of them and a value.
+//! `PairingScope`, what one pairing reaches in a Vault (ADR 0012, ADR 0015, ADR 0016): the
+//! Entries in its own subgroup and in the Groups it was given, anywhere in the Vault and up to
+//! the whole Vault, with their subgroups, never the Recycle Bin's; which of them it may write,
+//! known by its own subgroup's Group rather than by a name or path; how a Secret reference names
+//! one of them and a value by its path from the root Group; and how a Group is named by its
+//! path, as `pairing add` names one.
 
 mod support;
 
 use keefast_agent::{
-    AgentPairingId, AgentSettingsExt, Lookup, PairingKind, PairingScope, ReferenceError, ScopeError,
+    AgentPairingId, AgentSettingsExt, GroupPathError, Lookup, PairingKind, PairingScope,
+    ReferenceError, ScopeError, group_at_path, group_path,
 };
 use keefast_core::{CustomField, EntryFields, EntryId, GroupId};
 use keefast_workspace::{Clipboard, UnsavedLock, VaultId, Workspace};
@@ -19,6 +22,7 @@ use support::{FakeClock, KEEPASSXC_KDBX4, VaultFile};
 struct Fixture {
     workspace: Workspace,
     vault: VaultId,
+    root: GroupId,
     agents: GroupId,
     bot: AgentPairingId,
     own: GroupId,
@@ -51,6 +55,7 @@ impl Fixture {
         Self {
             workspace,
             vault,
+            root,
             agents,
             bot: bot.id().clone(),
             own: bot.group(),
@@ -80,6 +85,25 @@ impl Fixture {
 
     fn scope(&self) -> PairingScope<'_> {
         PairingScope::open(&self.workspace, self.vault, &self.bot, PairingKind::Agent).unwrap()
+    }
+
+    fn group(&mut self, parent: GroupId, name: &str) -> GroupId {
+        self.workspace
+            .create_group(self.vault, parent, name)
+            .unwrap()
+    }
+
+    /// Gives `bot` the Groups `scope` besides its own subgroup, in place of what it had.
+    fn give(&mut self, scope: Vec<GroupId>) {
+        self.workspace
+            .set_agent_pairing_access(self.vault, &self.bot, scope, true)
+            .unwrap();
+    }
+
+    fn deleted(&mut self, group: GroupId, title: &str) -> EntryId {
+        let entry = self.add_titled(group, title);
+        self.workspace.delete_entry(self.vault, entry).unwrap();
+        entry
     }
 }
 
@@ -112,17 +136,17 @@ fn only_entries_directly_in_the_own_subgroups_group_are_own_whatever_their_paths
     assert_eq!(
         seen(&scope),
         [
-            ("bot/a/b".to_owned(), true),
-            ("bot/below/deeper".to_owned(), false),
-            ("bot/mine".to_owned(), true),
-            ("bot/theirs".to_owned(), false),
-            ("shared/shared".to_owned(), false),
+            ("Agents/bot/a/b".to_owned(), true),
+            ("Agents/bot/below/deeper".to_owned(), false),
+            ("Agents/bot/mine".to_owned(), true),
+            ("Agents/bot/theirs".to_owned(), false),
+            ("Agents/shared/shared".to_owned(), false),
         ]
     );
-    assert_eq!(scope.own_path(), Some("bot/"));
+    assert_eq!(scope.own_path(), Some("Agents/bot/"));
     assert!(scope.entry(mine).unwrap().own);
     assert!(!scope.entry(theirs).unwrap().own);
-    assert!(!scope.find("bot/theirs").unwrap().own);
+    assert!(!scope.find("Agents/bot/theirs").unwrap().own);
 }
 
 #[test]
@@ -130,23 +154,24 @@ fn a_new_title_is_one_step_directly_below_the_own_subgroups_path() {
     let fixture = Fixture::new();
     let scope = fixture.scope();
 
-    assert_eq!(scope.new_title("bot/new"), Some("new"));
-    for path in ["bot/a/b", "bot/", "bot/  ", "shared/new", "new", "bots/new"] {
+    assert_eq!(scope.new_title("Agents/bot/new"), Some("new"));
+    for path in [
+        "Agents/bot/a/b",
+        "Agents/bot/",
+        "Agents/bot/  ",
+        "Agents/shared/new",
+        "new",
+        "bot/new",
+        "Agents/bots/new",
+    ] {
         assert_eq!(scope.new_title(path), None, "{path}");
     }
 }
 
 #[test]
-fn entries_outside_the_pairings_subgroups_are_out_of_scope() {
+fn entries_outside_the_pairings_scope_are_unknown_to_it() {
     let mut fixture = Fixture::new();
-    let root = fixture
-        .workspace
-        .readable_vault(fixture.vault)
-        .unwrap()
-        .vault()
-        .root()
-        .id();
-    let bank = fixture.add_titled(root, "bank");
+    let bank = fixture.add_titled(fixture.root, "bank");
     let loose = fixture.add_titled(fixture.agents, "loose");
     let gateway_group = fixture
         .workspace
@@ -173,13 +198,19 @@ fn a_path_two_entries_share_is_ambiguous_but_their_uuids_are_not() {
     fixture.add_titled(fixture.sibling, "token");
     let scope = fixture.scope();
 
-    assert_eq!(scope.find("bot/token").unwrap_err(), Lookup::Ambiguous);
     assert_eq!(
-        scope.resolve("bot/token#password").unwrap_err(),
-        ReferenceError::Ambiguous("bot/token#password".to_owned())
+        scope.find("Agents/bot/token").unwrap_err(),
+        Lookup::Ambiguous
+    );
+    assert_eq!(
+        scope.resolve("Agents/bot/token#password").unwrap_err(),
+        ReferenceError::Ambiguous("Agents/bot/token#password".to_owned())
     );
     assert_eq!(scope.find(&mine.to_hex()).unwrap().entry.id(), mine);
-    assert_eq!(scope.find("bot/nothing").unwrap_err(), Lookup::Unknown);
+    assert_eq!(
+        scope.find("Agents/bot/nothing").unwrap_err(),
+        Lookup::Unknown
+    );
 }
 
 #[test]
@@ -201,30 +232,37 @@ fn resolve_reads_a_field_by_uuid_or_path_and_says_why_it_cant() {
     );
     let scope = fixture.scope();
 
-    let (entry, value) = scope.resolve("bot/GitHub#password").unwrap();
+    let (entry, value) = scope.resolve("Agents/bot/GitHub#password").unwrap();
     assert_eq!((entry.id(), value.as_str()), (github, "ghp_value"));
     let (_, value) = scope
         .resolve(&format!("{}#token", github.to_hex()))
         .unwrap();
     assert_eq!(value.as_str(), "token-value");
-    let (_, value) = scope.resolve("bot/GitHub#username").unwrap();
+    let (_, value) = scope.resolve("Agents/bot/GitHub#username").unwrap();
     assert_eq!(value.as_str(), "octocat");
 
     let refused = |reference: &str| scope.resolve(reference).unwrap_err();
     assert_eq!(
-        refused("bot/GitHub"),
-        ReferenceError::NoField("bot/GitHub".to_owned())
+        refused("Agents/bot/GitHub"),
+        ReferenceError::NoField("Agents/bot/GitHub".to_owned())
     );
-    for empty_or_missing in ["bot/GitHub#url", "bot/GitHub#nope", "bot/GitHub#"] {
+    for empty_or_missing in [
+        "Agents/bot/GitHub#url",
+        "Agents/bot/GitHub#nope",
+        "Agents/bot/GitHub#",
+    ] {
         assert_eq!(
             refused(empty_or_missing),
             ReferenceError::UnknownField(empty_or_missing.to_owned())
         );
     }
-    assert_eq!(
-        refused("bot/Gitlab#password"),
-        ReferenceError::Unknown("bot/Gitlab#password".to_owned())
-    );
+    // A path relative to the Agent group, as references were before ADR 0016, names nothing.
+    for unknown in ["Agents/bot/Gitlab#password", "bot/GitHub#password"] {
+        assert_eq!(
+            refused(unknown),
+            ReferenceError::Unknown(unknown.to_owned())
+        );
+    }
 }
 
 #[test]
@@ -292,7 +330,7 @@ fn an_own_subgroup_gone_from_the_agent_group_or_into_the_recycle_bin_has_no_path
         .workspace
         .move_group(fixture.vault, fixture.own, fixture.agents)
         .unwrap();
-    assert_eq!(fixture.scope().own_path(), Some("bot/"));
+    assert_eq!(fixture.scope().own_path(), Some("Agents/bot/"));
     fixture
         .workspace
         .delete_group(fixture.vault, fixture.own)
@@ -351,6 +389,168 @@ fn a_pairing_gone_or_of_the_other_kind_is_not_paired() {
         .unwrap()
         .vault();
     assert!(PairingScope::of(vault, &fixture.bot, PairingKind::Agent).is_none());
+}
+
+#[test]
+fn a_group_given_outside_the_agent_group_reaches_its_entries_and_its_subgroups_entries() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let github = fixture.group(dev, "GitHub");
+    let personal = fixture.group(fixture.root, "Personal");
+    fixture.add_titled(dev, "staging");
+    let token = fixture.add_titled(github, "token");
+    let bank = fixture.add_titled(personal, "bank");
+    fixture.give(vec![dev]);
+
+    let scope = fixture.scope();
+
+    assert_eq!(
+        seen(&scope),
+        [
+            ("Dev/GitHub/token".to_owned(), false),
+            ("Dev/staging".to_owned(), false),
+        ]
+    );
+    assert_eq!(scope.find("Dev/GitHub/token").unwrap().entry.id(), token);
+    let (entry, value) = scope.resolve("Dev/GitHub/token#password").unwrap();
+    assert_eq!((entry.id(), value.as_str()), (token, "token-value"));
+    assert_eq!(scope.find(&bank.to_hex()).unwrap_err(), Lookup::Unknown);
+    // Writing still goes only to its own subgroup.
+    assert_eq!(scope.new_title("Dev/new"), None);
+    assert_eq!(scope.new_title("Agents/bot/new"), Some("new"));
+}
+
+#[test]
+fn the_whole_vault_reaches_every_entry_but_the_recycle_bins() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let bank = fixture.add_titled(fixture.root, "bank");
+    let deploy = fixture.add_titled(dev, "deploy");
+    let loose = fixture.add_titled(fixture.agents, "loose");
+    let gateway_group = fixture
+        .workspace
+        .agent_settings(fixture.vault)
+        .unwrap()
+        .pairing(&fixture.gateway)
+        .unwrap()
+        .group();
+    let gateways = fixture.add_titled(gateway_group, "gateways");
+    let deleted = fixture.deleted(dev, "old");
+    let root = fixture.root;
+    fixture.give(vec![root]);
+
+    let scope = fixture.scope();
+
+    let vault = fixture
+        .workspace
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault();
+    let bin = vault.group(vault.recycle_bin().unwrap()).unwrap();
+    let in_bin: Vec<EntryId> = bin.all_entries().map(|entry| entry.id()).collect();
+    let mut expected: Vec<String> = vault
+        .root()
+        .all_entries()
+        .map(|entry| entry.id())
+        .filter(|id| !in_bin.contains(id))
+        .map(|id| id.to_hex())
+        .collect();
+    let mut reached: Vec<String> = scope
+        .entries()
+        .iter()
+        .map(|readable| readable.entry.id().to_hex())
+        .collect();
+    reached.sort();
+    expected.sort();
+    assert_eq!(reached, expected);
+    assert!(in_bin.contains(&deleted));
+    for id in [bank, deploy, loose, gateways] {
+        assert!(scope.entry(id).is_some());
+    }
+    assert!(scope.entry(deleted).is_none());
+    assert_eq!(scope.find("bank").unwrap().entry.id(), bank);
+    assert_eq!(scope.find("Dev/deploy").unwrap().entry.id(), deploy);
+    assert_eq!(scope.find("Agents/loose").unwrap().entry.id(), loose);
+    assert_eq!(scope.own_path(), Some("Agents/bot/"));
+}
+
+#[test]
+fn a_path_shared_with_an_entry_outside_the_scope_is_not_ambiguous() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let other_dev = fixture.group(fixture.root, "Dev");
+    let mine = fixture.add_titled(dev, "token");
+    fixture.add_titled(other_dev, "token");
+    fixture.give(vec![dev]);
+
+    assert_eq!(fixture.scope().find("Dev/token").unwrap().entry.id(), mine);
+
+    fixture.give(vec![dev, other_dev]);
+    assert_eq!(
+        fixture.scope().find("Dev/token").unwrap_err(),
+        Lookup::Ambiguous
+    );
+}
+
+#[test]
+fn a_group_and_a_group_inside_it_both_given_reach_each_entry_once() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let github = fixture.group(dev, "GitHub");
+    fixture.add_titled(github, "token");
+    let root = fixture.root;
+    fixture.give(vec![github, dev, root]);
+
+    let scope = fixture.scope();
+
+    assert_eq!(
+        scope.find("Dev/GitHub/token").unwrap().path,
+        "Dev/GitHub/token"
+    );
+}
+
+#[test]
+fn a_group_is_named_by_its_path_from_the_root_group() {
+    let mut fixture = Fixture::new();
+    let dev = fixture.group(fixture.root, "Dev");
+    let github = fixture.group(dev, "GitHub");
+    fixture.group(fixture.root, "Twice");
+    fixture.group(fixture.root, "Twice");
+    let old = fixture.group(fixture.root, "Old");
+    fixture.workspace.delete_group(fixture.vault, old).unwrap();
+    let vault = fixture
+        .workspace
+        .readable_vault(fixture.vault)
+        .unwrap()
+        .vault();
+
+    assert_eq!(group_at_path(vault, "Dev/GitHub"), Ok(github));
+    assert_eq!(group_at_path(vault, " Dev / GitHub/ "), Ok(github));
+    assert_eq!(group_at_path(vault, "/"), Ok(fixture.root));
+    assert_eq!(group_path(vault, github).as_deref(), Some("Dev/GitHub"));
+    assert_eq!(group_path(vault, fixture.root).as_deref(), Some(""));
+    // Only `/` names the whole Vault: a path left empty, as an unset variable, names nothing.
+    for blank in ["", "  ", "//"] {
+        assert_eq!(group_at_path(vault, blank), Err(GroupPathError::Blank));
+    }
+    assert_eq!(
+        group_at_path(vault, "Dev/GitLab"),
+        Err(GroupPathError::Unknown("Dev/GitLab".to_owned()))
+    );
+    assert_eq!(
+        group_at_path(vault, "Twice"),
+        Err(GroupPathError::Ambiguous("Twice".to_owned()))
+    );
+    let bin = vault.recycle_bin().unwrap();
+    let bin_path = group_path(vault, bin).unwrap();
+    assert!(matches!(
+        group_at_path(vault, &bin_path),
+        Err(GroupPathError::InRecycleBin(_))
+    ));
+    assert!(matches!(
+        group_at_path(vault, &format!("{bin_path}/Old")),
+        Err(GroupPathError::InRecycleBin(_))
+    ));
 }
 
 struct NoClipboard;

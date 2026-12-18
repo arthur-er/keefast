@@ -2054,7 +2054,7 @@ export function createMockBackend(): Backend & {
       return {
         agentGroup: agentGroup?.id ?? null,
         agentGroupName: agentGroup?.name ?? null,
-        subgroups: agentGroup ? v.groups.filter((g) => g.parent === agentGroup.id).map((g) => ({ id: g.id, name: g.name })) : [],
+        groups: scopeGroups(v),
         pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
         gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
       };
@@ -2066,13 +2066,13 @@ export function createMockBackend(): Backend & {
       edited(v);
       return null;
     }),
-    createAgentPairing: command((id, name, reads, canCreate) => createPairing(id, name, reads, canCreate, false)),
-    createGatewayPairing: command((id, name, reads, canWrite) => createPairing(id, name, reads, canWrite, true)),
-    setAgentPairingAccess: command((id, pairingId, reads, canCreate) => {
+    createAgentPairing: command((id, name, scope, canCreate) => createPairing(id, name, scope, canCreate, false)),
+    createGatewayPairing: command((id, name, scope, canWrite) => createPairing(id, name, scope, canWrite, true)),
+    setAgentPairingAccess: command((id, pairingId, scope, canCreate) => {
       const v = vault(id);
       const pairing = v.agentPairings?.find((p) => p.id === pairingId);
       if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
-      pairing.reads = [...reads];
+      pairing.scope = [...new Set(scope)];
       pairing.canCreate = canCreate;
       edited(v);
       return null;
@@ -2087,7 +2087,9 @@ export function createMockBackend(): Backend & {
     getEntryAgentAccess: command((id, entryId) => {
       const [v, e] = entryOf(id, entryId);
       const pairings = (v.agentPairings ?? []).filter((p) =>
-        !p.gateway && [p.group, ...p.reads].some((g) => v.groups.some((x) => x.id === g) && descendants(v, g).has(e.group)),
+        !p.gateway &&
+        !inBin(v, e.group) &&
+        [p.group, ...p.scope].some((g) => v.groups.some((x) => x.id === g) && descendants(v, g).has(e.group)),
       );
       const decisions = (v.agentDecisions ?? [])
         .filter((d) => d.entry === e.id)
@@ -2392,7 +2394,7 @@ export function createMockBackend(): Backend & {
   ) as unknown as Events;
 
   /** Pairs an Agent, or a Gateway, with its own subgroup of the Agent group by its name. */
-  function createPairing(id: number, name: string, reads: string[], canCreate: boolean, gateway: boolean) {
+  function createPairing(id: number, name: string, scope: string[], canCreate: boolean, gateway: boolean) {
     const v = vault(id);
     const trimmed = name.trim();
     if (!trimmed) throw new MockError("invalid", "Give this Agent a name.");
@@ -2405,7 +2407,7 @@ export function createMockBackend(): Backend & {
       own = { id: `g${state.nextId++}`, name: trimmed, parent: v.agentGroup };
       v.groups.push(own);
     }
-    const pairing = { id: `ap${state.nextId++}`, name: trimmed, group: own.id, reads: [...reads], canCreate, ...(gateway ? { gateway } : {}) };
+    const pairing = { id: `ap${state.nextId++}`, name: trimmed, group: own.id, scope: [...new Set(scope)], canCreate, ...(gateway ? { gateway } : {}) };
     pairings.push(pairing);
     edited(v);
     const token = `kfa_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -2414,7 +2416,21 @@ export function createMockBackend(): Backend & {
 
   /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
   function pairingView(pairing: MockAgentPairing) {
-    return { id: pairing.id, name: pairing.name, group: pairing.group, reads: [...pairing.reads], canCreate: pairing.canCreate };
+    return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
+  }
+
+  /** Every Group outside the Recycle Bin, in tree order from the root Group, with its path from
+   * the root, as a Pairing scope picks them. */
+  function scopeGroups(v: MockVault) {
+    const out: { id: string; name: string; path: string; depth: number }[] = [];
+    const walk = (g: MockGroup, path: string, depth: number) => {
+      if (g.id === v.recycleBin) return;
+      out.push({ id: g.id, name: g.name, path, depth });
+      for (const child of v.groups.filter((c) => c.parent === g.id)) walk(child, path === "" ? child.name : `${path}/${child.name}`, depth + 1);
+    };
+    const root = v.groups.find((g) => g.parent === null);
+    if (root) walk(root, "", 0);
+    return out;
   }
 
   /** The build server's audit log, newest first: an Agent's run, http_request, create and denied
@@ -2465,7 +2481,7 @@ export function createMockBackend(): Backend & {
       hostName: "Build server",
       pairing: "claude",
       entryTitle: title,
-      reference: `claude/${reference}`,
+      reference,
       program,
       command,
       canRemember: !reveal && (httpHost !== null || !isShellOrInterpreter(program)),
@@ -2518,7 +2534,7 @@ export function createMockBackend(): Backend & {
         mockAgentHosts();
         break;
       case "agentPrompt":
-        agentPrompt(["gh", "pr", "create", "--title", "Fix the login redirect", "--body", "Closes #212"], "GitHub/deploy token#password", "deploy token");
+        agentPrompt(["gh", "pr", "create", "--title", "Fix the login redirect", "--body", "Closes #212"], "Agents/claude/GitHub/deploy token#password", "deploy token");
         break;
       case "agentPrompt-shell":
         agentPrompt(["bash", "-c", "curl -fsS -H \"Authorization: Bearer $NPM_TOKEN\" https://registry.npmjs.org/-/whoami"], "npm/publish#password", "publish");
@@ -2533,7 +2549,7 @@ export function createMockBackend(): Backend & {
         // Decisions remembered for Cloudflare by a keefast that didn't yet know `cargo` and `just`
         // as programs that run any program: the allow no longer applies, the deny still holds.
         const work = vault(1);
-        work.agentPairings?.find((p) => p.id === "ap-claude")?.reads.push("infra");
+        work.agentPairings?.find((p) => p.id === "ap-claude")?.scope.push("infra");
         work.agentDecisions = [
           { entry: "w2", pairing: "ap-claude", kind: "program", name: "cargo", allow: true },
           { entry: "w2", pairing: "ap-claude", kind: "program", name: "just", allow: false },
@@ -2545,16 +2561,16 @@ export function createMockBackend(): Backend & {
       case "agentPrompt-http":
         agentPrompt(
           ["POST", "https://api.github.com/repos/acme/web/issues/212/comments"],
-          "GitHub/deploy token#password",
+          "Agents/claude/GitHub/deploy token#password",
           "deploy token",
           "api.github.com",
         );
         break;
       case "agentPrompt-reveal":
-        agentPrompt(["reveal_secret", "claude/deploy/Wallet seed#password"], "deploy/Wallet seed#password", "Wallet seed");
+        agentPrompt(["reveal_secret", "Agents/claude/deploy/Wallet seed#password"], "Agents/claude/deploy/Wallet seed#password", "Wallet seed");
         break;
       case "agentPrompt-many":
-        agentPrompt(["gh", "release", "create", "v2.4.0"], "GitHub/deploy token#password", "deploy token");
+        agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/GitHub/deploy token#password", "deploy token");
         agentPrompt(["npm", "publish", "--access", "public"], "npm/publish#password", "publish");
         break;
       case "pairing":

@@ -135,6 +135,8 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 .check { width: 16px; height: 16px; flex: none; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--bg-1); display: inline-grid; place-items: center; }
 .check.is-on { background: var(--accent); border-color: var(--accent); }
 .check.is-on::after { content: ""; width: 8px; height: 4px; border: 2px solid #fff; border-top: 0; border-right: 0; transform: rotate(-45deg) translate(1px, -1px); }
+label.is-disabled { color: var(--fg-2); }
+label.is-disabled > .check { opacity: 0.55; }
 .radio { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--bg-1); display: inline-grid; place-items: center; }
 .radio.is-on { border-color: var(--accent); }
 .radio.is-on::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

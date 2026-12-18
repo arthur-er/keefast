@@ -27,24 +27,27 @@ export function Switch({
   );
 }
 
-/** `.check`, a checkbox, with its label. */
+/** `.check`, a checkbox, with its label. A disabled one shows its state and can't change it. */
 export function Check({
   checked,
   onCheckedChange,
+  disabled,
   children,
   className,
 }: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
   children?: React.ReactNode;
   className?: string;
 }) {
   return (
-    <label className={cn("hstack cursor-default", className)}>
+    <label className={cn("hstack cursor-default", disabled && "is-disabled", className)}>
       <button
         type="button"
         role="checkbox"
         aria-checked={checked}
+        disabled={disabled}
         className={cn("check", checked && "is-on")}
         onClick={() => onCheckedChange(!checked)}
       />
