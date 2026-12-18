@@ -94,7 +94,11 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     field: null,
     outcome: "allowed",
     reason: null,
+    decidedBy: null,
     claimedFor: null,
+    tool: null,
+    source: null,
+    approver: null,
     ...overrides,
   };
 }
@@ -136,6 +140,21 @@ describe("an Agent host's Activity", () => {
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
     fireEvent.change(screen.getByLabelText("Entry"), { target: { value: "github" } });
     expect(rows()).toHaveLength(2);
+  });
+
+  it("shows a use allowed by a Standing approval as such, apart from one answered at a prompt", async () => {
+    vi.mocked(api.getAgentActivity).mockResolvedValue([
+      record({ decidedBy: "standingApproval" }),
+      record({ reason: "allowed once at a prompt", decidedBy: "prompt" }),
+    ]);
+    showActivity();
+
+    const list = await screen.findByRole("list", { name: "Activity" });
+    const [unattended, answered] = within(list).getAllByRole("listitem").map((row) => row.textContent);
+    expect(unattended).toContain("Run gh with “GitHub”");
+    expect(unattended).toContain("by Standing approval");
+    expect(answered).toContain("allowed once at a prompt");
+    expect(answered).not.toContain("Standing approval");
   });
 
   it("shows a Gateway's resolve as a Gateway's, with whom it said it was for, unverified", async () => {

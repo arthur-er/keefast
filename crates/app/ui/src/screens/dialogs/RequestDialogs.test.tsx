@@ -10,6 +10,7 @@ vi.mock("@/api", () => ({
     answerAccess: vi.fn(() => new Promise(() => {})),
     answerAgentPrompt: vi.fn(() => new Promise(() => {})),
     answerAgentConsent: vi.fn(() => Promise.resolve(null)),
+    answerAgentPairingRequest: vi.fn(() => Promise.resolve(null)),
     answerLock: vi.fn(() => new Promise(() => {})),
     answerQuit: vi.fn(() => new Promise(() => {})),
     approvePairing: vi.fn(() => new Promise(() => {})),
@@ -20,7 +21,13 @@ vi.mock("@/api", () => ({
     saveLogin: vi.fn(() => new Promise(() => {})),
     cancelLogin: vi.fn(() => Promise.resolve(null)),
   },
-  errorMessage: String,
+  errorMessage: (error: unknown) =>
+    typeof error === "object" && error !== null && "message" in error ? String(error.message) : String(error),
+}));
+const toasts: unknown[] = [];
+vi.mock("@/kit", async (original) => ({
+  ...(await original<typeof import("@/kit")>()),
+  toast: (message: unknown) => toasts.push(message),
 }));
 vi.mock("@/shell/state", () => ({
   useShell: () => ({ state: { overlay: null }, actions: { closeOverlay: () => {} } }),
@@ -47,6 +54,7 @@ function snapshot(pending: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     pendingLogin: null,
     pendingAgentPrompt: null,
     pendingAgentConsent: null,
+    pendingAgentPairingRequest: null,
     clipboardClearsIn: null,
     dropboxAvailable: false,
     configError: null,
@@ -83,6 +91,7 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       canRemember: true,
       httpHost: null,
       reveal: false,
+      alwaysAsk: false,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -105,6 +114,30 @@ const consent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentCon
     },
   });
 
+const pairingRequest = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]>> = {}) =>
+  snapshot({
+    pendingAgentPairingRequest: {
+      id: "r1",
+      host: "h1",
+      hostName: "Build server",
+      tool: "cursor",
+      toolName: "Cursor",
+      name: "Cursor",
+      source: "192.0.2.7",
+      groups: [
+        { id: "root", name: "Vault", path: "", depth: 0 },
+        { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+        { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+      ],
+      agentGroup: "agents",
+      hiddenGroups: [],
+      expires: NOW / 1000 + 60,
+      more: 0,
+      startedHere: false,
+      ...changes,
+    },
+  });
+
 const pairing = snapshot({ pendingPairing: { id: 3, vault: 0, vaultName: "Personal" } });
 
 function show(shown: WorkspaceSnapshot) {
@@ -123,6 +156,7 @@ beforeEach(() => {
   vi.mocked(api.answerAccess).mockClear();
   vi.mocked(api.answerAgentPrompt).mockClear();
   vi.mocked(api.answerAgentConsent).mockClear();
+  vi.mocked(api.answerAgentPairingRequest).mockClear();
   vi.mocked(api.approvePairing).mockClear();
   vi.mocked(api.saveLogin).mockClear();
   vi.mocked(api.denyPairing).mockClear();
@@ -343,6 +377,19 @@ describe("an Agent host's prompt", () => {
     expect(screen.getByText(/can run anything, so keefast asks every time/)).toBeTruthy();
   });
 
+  it("offers only allow once or deny for an Entry marked Always ask, and says why", () => {
+    show(agent({ canRemember: false, alwaysAsk: true }));
+
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByText(/can run anything/)).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+
   it("shows an HTTP request's method and URL, and remembers the answer for its host", () => {
     show(
       agent({
@@ -477,6 +524,309 @@ describe("an MCP client pairing with an Agent host by OAuth", () => {
     expect(screen.getByRole("alertdialog", { name: "Let “Executor” in again?" })).toBeTruthy();
     expect(screen.queryByLabelText("Agent pairing name")).toBeNull();
     expect(screen.getByText(/paired already as/)).toBeTruthy();
+  });
+});
+
+describe("a tool on another machine asking an Agent host for a pairing", () => {
+  const code = () => screen.getByLabelText<HTMLInputElement>("Code keefast-agent connect printed");
+  const typeCode = () => fireEvent.change(code(), { target: { value: "abcd efgh" } });
+
+  const failing = (kind: string, message: string) =>
+    vi.mocked(api.answerAgentPairingRequest).mockRejectedValueOnce({ kind, message, detail: null });
+
+  it("asks a request it didn't start for the code connect printed, and shows none", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("alertdialog", { name: "Pair “Cursor” as an Agent?" })).toBeTruthy();
+    expect(screen.getByText(/Not started from this keefast/)).toBeTruthy();
+    expect(document.activeElement).toBe(code());
+    expect(code().value).toBe("");
+    const note = screen.getByRole("note").textContent;
+    expect(note).toMatch(/didn't ask for it: anyone who can reach Build server can ask\./);
+    expect(note).toMatch(/Type the code keefast-agent connect printed/);
+    expect(screen.getByText(/Says it is Cursor, from 192\.0\.2\.7/)).toBeTruthy();
+    expect(screen.queryByText(/compare|shows the same code/i)).toBeNull();
+  });
+
+  it("says to deny a request the user doesn't recognise, which takes no code", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("note").textContent).toMatch(/Don't recognise it\? Deny it: denying needs no code\./);
+  });
+
+  it("says when more wait that the code may be for one of them", () => {
+    show(pairingRequest({ more: 2 }));
+
+    expect(screen.getByText(/2 more waiting/)).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toMatch(/2 more requests wait: the code you have may be for one of them\./);
+  });
+
+  it("says, when one more waits, that the code may be for it", () => {
+    show(pairingRequest({ more: 1 }));
+
+    expect(screen.getByRole("note").textContent).toMatch(/1 more request waits: the code you have may be for it\./);
+  });
+
+  it("says nothing of other requests when none wait", () => {
+    show(pairingRequest());
+
+    expect(screen.getByRole("note").textContent).not.toMatch(/more requests? waits?/);
+  });
+
+  it("approves only with the whole code typed, once armed", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    fireEvent.change(code(), { target: { value: "abcd-efg" } });
+    expect(button(/^Approve/).disabled).toBe(true);
+    typeCode();
+    expect(code().value).toBe("ABCD-EFGH");
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "ABCDEFGH", "Cursor", [], false, false);
+  });
+
+  it("approves with Enter in the code field, and not from the name's", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    fireEvent.keyDown(screen.getByLabelText("Agent pairing name"), { key: "Enter" });
+    expect(api.answerAgentPairingRequest).not.toHaveBeenCalled();
+    fireEvent.keyDown(code(), { key: "Enter" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledTimes(1);
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "ABCDEFGH", "Cursor", [], false, false);
+  });
+
+  it("says a wrong code is wrong and keeps the dialog to try again", async () => {
+    failing("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    typeCode();
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    expect(screen.getByText("That isn't the code keefast-agent connect printed: type the code it printed.")).toBeTruthy();
+    expect(screen.queryByText(/other requests? waiting/)).toBeNull();
+    expect(code().getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(code());
+    fireEvent.change(code(), { target: { value: "abcd efgj" } });
+    expect(code().getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("says, when more wait, that a code refused may be another request's: deny this one if it isn't yours", async () => {
+    failing("wrongCode", "That isn't the code keefast-agent connect printed: type the code it printed.");
+    show(pairingRequest({ more: 1 }));
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    typeCode();
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    expect(screen.getByText(/It may be the code of the other request waiting: if this one isn't yours, deny it\./)).toBeTruthy();
+  });
+
+  it("shows any other failure as the dialog's, not as a wrong code", async () => {
+    for (const [kind, message] of [
+      ["unavailable", "The Agent host couldn't be reached. Try again."],
+      ["unavailable", "The Agent host couldn't take the answer: the Vault is locked. Try again."],
+      ["invalid", "The Vault has no Group 0123 outside the Recycle Bin."],
+    ]) {
+      failing(kind!, message!);
+      show(pairingRequest());
+      act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+      typeCode();
+      await act(async () => fireEvent.click(button(/^Approve/)));
+
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(code().getAttribute("aria-invalid")).toBe("false");
+      cleanup();
+    }
+  });
+
+  it("denies without the code typed", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Escape" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", false, "", "", [], false, false);
+  });
+
+  it("approves once while the answer is on its way, however often it is asked", () => {
+    vi.mocked(api.answerAgentPairingRequest).mockReturnValueOnce(new Promise(() => {}));
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Enter" });
+    fireEvent.keyDown(code(), { key: "Enter" });
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't approve with Enter before the dialog has shown for a moment", () => {
+    show(pairingRequest());
+    typeCode();
+
+    fireEvent.keyDown(code(), { key: "Enter" });
+    expect(api.answerAgentPairingRequest).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.keyDown(code(), { key: "Enter" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when too many wrong codes denied the request, as the dialog goes", async () => {
+    toasts.length = 0;
+    const denied = { kind: "conflict", message: "The code was typed wrong too many times, so keefast denied the request.", detail: null };
+    vi.mocked(api.answerAgentPairingRequest).mockRejectedValueOnce(denied);
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    typeCode();
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    expect(toasts).toHaveLength(1);
+  });
+
+  it("approves a request this keefast started with nothing to type, and never with Enter", () => {
+    show(pairingRequest({ startedHere: true }));
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    expect(screen.getByText(/Started from this keefast/)).toBeTruthy();
+    expect(screen.queryByLabelText("Code keefast-agent connect printed")).toBeNull();
+    expect(screen.queryByText(/didn't ask for it/)).toBeNull();
+    const name = screen.getByLabelText("Agent pairing name");
+    fireEvent.keyDown(name, { key: "Enter" });
+    fireEvent.submit(name);
+    expect(api.answerAgentPairingRequest).not.toHaveBeenCalled();
+    expect(button(/^Approve/).textContent).not.toContain("↵");
+
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "", "Cursor", [], false, false);
+  });
+
+  it("counts down to when it expires", () => {
+    show(pairingRequest());
+    expect(screen.getByText(/Expires in 1:00/)).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(5_000));
+
+    expect(screen.getByText(/Expires in 0:55/)).toBeTruthy();
+  });
+
+  it("says once approved that the pairing appears when the tool has collected it", async () => {
+    toasts.length = 0;
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    await act(async () => fireEvent.click(button(/^Approve/)));
+
+    const said = render(<>{toasts[0] as React.ReactNode}</>).container.textContent;
+    expect(said).toBe("Approved Cursor: the pairing Cursor appears on Build server once the tool has collected it");
+  });
+
+  it("approves with its own subgroup alone and Unattended off by default", () => {
+    show(pairingRequest({ startedHere: true }));
+    expect(button(/^Approve/).disabled).toBe(true);
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+
+    expect(screen.getByRole("checkbox", { name: "Unattended" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "", "Cursor", [], false, false);
+  });
+
+  it("offers the shells box only with Unattended, and approves with the scope, name and boxes chosen", () => {
+    show(pairingRequest());
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    expect(screen.queryByRole("checkbox", { name: /shells and interpreters/ })).toBeNull();
+
+    typeCode();
+    fireEvent.change(screen.getByLabelText("Agent pairing name"), { target: { value: "cursor on the laptop" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dev" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+    const shells = screen.getByRole("checkbox", { name: /shells and interpreters/ });
+    expect(shells.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(shells);
+    fireEvent.click(button(/^Approve/));
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", true, "ABCDEFGH", "cursor on the laptop", ["dev"], true, true);
+  });
+
+  it("offers a Group Hidden from Agents unticked and unpickable, and the Groups below it, as the scope picker does", () => {
+    show(
+      pairingRequest({
+        groups: [
+          { id: "root", name: "Vault", path: "", depth: 0 },
+          { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+          { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+          { id: "private", name: "Private", path: "Private", depth: 1 },
+          { id: "bank", name: "Bank", path: "Private/Bank", depth: 2 },
+        ],
+        hiddenGroups: ["private"],
+      }),
+    );
+
+    for (const name of ["Private", "Bank"]) {
+      const box = screen.getByRole("checkbox", { name: new RegExp(`^${name}.*Hidden from Agents`) });
+      expect(box.getAttribute("aria-checked")).toBe("false");
+      expect((box as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.getByText(/never the Recycle Bin or what is Hidden from Agents/)).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /^Dev/ }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("says what Unattended covers in Connect's words: its own subgroup and the outermost Groups ticked, none hidden", () => {
+    show(
+      pairingRequest({
+        groups: [
+          { id: "root", name: "Vault", path: "", depth: 0 },
+          { id: "agents", name: "Agents", path: "Agents", depth: 1 },
+          { id: "dev", name: "Dev", path: "Dev", depth: 1 },
+          { id: "ops", name: "Ops", path: "Ops", depth: 1 },
+        ],
+        hiddenGroups: ["ops"],
+      }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Dev/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+
+    expect(screen.getByText(/A Standing approval on its own subgroup and on Dev, with no end date/).textContent).toBe(
+      "A Standing approval on its own subgroup and on Dev, with no end date: it uses secrets there without asking you, except an Entry marked Always ask, and never reveals one. Shells and interpreters are left to the Default agent policy of Build server's Vault, which asks or denies: tick “Also shells and interpreters” to let them through.",
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /shells and interpreters/ }));
+    expect(screen.getByText(/A Standing approval on its own subgroup and on Dev, with no end date/).textContent).toMatch(/never reveals one\. Shells and interpreters too\.$/);
+  });
+
+  it("says no Standing approval goes on its own subgroup when the Agent group is Hidden from Agents", () => {
+    show(pairingRequest({ hiddenGroups: ["agents"] }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Unattended" }));
+
+    expect(screen.getByText(/^No Standing approval, as its own subgroup is Hidden from Agents, and nothing else is chosen\.$/)).toBeTruthy();
+  });
+
+  it("denies with Escape, with no code", () => {
+    show(pairingRequest());
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAgentPairingRequest).toHaveBeenCalledWith("h1", "r1", false, "", "", [], false, false);
+  });
+
+  it("can't be approved on a host whose Vault has no Agent group", () => {
+    show(pairingRequest({ agentGroup: null }));
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    typeCode();
+
+    expect(button(/^Approve/).disabled).toBe(true);
+    expect(screen.getByText(/has no Agent group/)).toBeTruthy();
   });
 });
 

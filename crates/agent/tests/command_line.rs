@@ -2,7 +2,8 @@
 //! serve starts locked, unlock reads the Master key from its input and opens the Vault, a wrong
 //! Master key says so, and lock locks it again; `pairing` pairs an Agent and prints its token
 //! once, lists the pairings and revokes one; and `run` uses a secret once the desktop app
-//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine); and
+//! allows it, is denied before, and `log` shows both (#156's "Done when", on one machine), or
+//! gets it unattended under a Standing approval, which `log` names; and
 //! `pairing approve` lets an MCP client in by the code its OAuth consent page shows (#158);
 //! and `store` saves a piped value no tool call returned, only in the pairing's own subgroup
 //! (#160's "Done when").
@@ -22,7 +23,9 @@ use keefast_agent::approver::ApproverAnswer;
 use keefast_agent::approver_client::{
     AgentHost, ApproverClient, ApproverClientEvent, answer_prompt,
 };
-use keefast_agent::{AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse};
+use keefast_agent::{
+    AgentDecision, AgentPrompt, AgentSettingsExt, AgentUse, StandingApproval, StandingApprovalsExt,
+};
 use keefast_core::EntryFields;
 use secrecy::SecretString;
 use support::{FakeClock, KEEPASSXC_KDBX4, PASSWORD, VaultFile};
@@ -49,6 +52,11 @@ impl Drop for Serve {
 }
 
 fn serve(file: &VaultFile) -> Serve {
+    serve_with_flags(file, &[])
+}
+
+/// `keefast-agent serve` with `flags` besides those every test gives it.
+fn serve_with_flags(file: &VaultFile, flags: &[&str]) -> Serve {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("admin.sock");
     let child = Command::new(AGENT)
@@ -59,6 +67,7 @@ fn serve(file: &VaultFile) -> Serve {
         .arg(&socket)
         .arg("--state-dir")
         .arg(dir.path().join("state"))
+        .args(flags)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -749,6 +758,84 @@ fn run_with_token(url: &str, token: &str) -> Output {
 }
 
 #[test]
+fn run_under_a_standing_approval_gets_its_value_unattended_and_the_log_says_so() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let unattended = run_with_token(&url, &token);
+
+    assert!(unattended.status.success(), "{}", text(&unattended));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  allowed by Standing approval"),
+        "{log}"
+    );
+}
+
+#[test]
+fn run_of_an_entry_marked_always_ask_is_denied_with_no_approver_even_under_a_standing_approval() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    let entry = workspace
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .group(github)
+        .unwrap()
+        .entries()[0]
+        .id();
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.set_always_ask(vault, entry, true).unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let refused = run_with_token(&url, &token);
+
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(!text(&refused).contains("ghp_the-real-token-value"));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  denied by Always ask: no Approver to ask"),
+        "{log}"
+    );
+}
+
+#[test]
 fn run_is_denied_until_the_desktop_app_allows_it_and_the_log_shows_both() {
     let (file, token) = vault_with_a_github_token();
     let served = serve(&file);
@@ -1127,4 +1214,63 @@ fn store_saves_a_piped_value_no_tool_call_returned_and_refuses_other_subgroups()
         secrecy::ExposeSecret::expose_secret(field("token").password()),
         "ghp_the-real-token-value"
     );
+}
+
+/// Asks the host Agents reach at `url` for a pairing, as `keefast-agent connect` does: the
+/// status it answers.
+fn ask_for_a_pairing(url: &str) -> u16 {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build(),
+    );
+    let challenge = keefast_agent::pairing_request::challenge_of("verifier");
+    agent
+        .post(url.replace("/mcp", "/connect/requests"))
+        .header("Content-Type", "application/json")
+        .send(format!(r#"{{"tool":"cursor","challenge":"{challenge}"}}"#))
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn serve_with_no_pairing_requests_takes_none() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let taking = serve(&file);
+    let not_taking = serve_with_flags(&file, &["--no-pairing-requests"]);
+    let url = |served: &Serve| served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Locked, a host that takes them refuses one for now; the other has no such address.
+    assert_eq!(ask_for_a_pairing(&url(&taking)), 503);
+    assert_eq!(ask_for_a_pairing(&url(&not_taking)), 404);
+}
+
+#[test]
+fn serve_writes_the_pairing_requests_it_counted_when_it_is_stopped() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let mut served = serve(&file);
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(ask_for_a_pairing(&url), 503);
+    }
+
+    let pid = i32::try_from(served.child.id()).unwrap();
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let status = served.child.wait().unwrap();
+
+    assert!(status.success(), "{status:?}");
+    let log = std::fs::read_to_string(served._dir.path().join("state/audit.log")).unwrap();
+    let counted: u64 = log
+        .lines()
+        .filter_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let reason = record["reason"].as_str()?;
+            let (count, rest) = reason.split_once(' ')?;
+            rest.contains("refused or left unanswered")
+                .then(|| count.parse::<u64>().unwrap())
+        })
+        .sum();
+    assert_eq!(counted, 3, "{log}");
 }

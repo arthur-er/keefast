@@ -5,9 +5,12 @@
 use serde::Serialize;
 use specta::Type;
 
-use super::agents::AgentPairingKind;
+use super::agents::{AgentPairingKind, ScopeGroup};
 use super::{Core, blocking};
-use crate::agent_hosts::{self, Connection, HostView, WaitingConsent, WaitingPrompt};
+use crate::agent_hosts::{
+    self, Connection, HostView, WaitingConsent, WaitingPairingRequest, WaitingPrompt,
+};
+use crate::dto::GroupId;
 use crate::error::ApiResult;
 
 /// How an Agent host's prompt stream stands.
@@ -76,6 +79,9 @@ pub struct PendingAgentPrompt {
     /// For a `reveal_secret`: allowing it hands the value to the Agent, and so to the model
     /// behind it. It can never be remembered.
     pub reveal: bool,
+    /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
+    /// remembered, whatever the program.
+    pub always_ask: bool,
     /// When the host denies it unanswered, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many prompts wait besides this one.
@@ -97,6 +103,7 @@ impl PendingAgentPrompt {
             can_remember: prompt.can_remember,
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
+            always_ask: prompt.always_ask,
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
@@ -139,6 +146,73 @@ impl PendingAgentConsent {
             paired_as: consent.paired_as.clone(),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
+/// connect`), which this Approver approves with the code the requester printed: the oldest one
+/// waiting, once no prompt does. The tool, the name and the address are what the
+/// requester and the host say, unverified.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAgentPairingRequest {
+    pub id: String,
+    /// The Agent host asking, by its id and the name the user gave it.
+    pub host: String,
+    pub host_name: String,
+    /// The tool, by its id and its name: the requester's claim.
+    pub tool: String,
+    pub tool_name: String,
+    /// The name the requester asked for: its claim, which the user may change.
+    pub name: String,
+    /// The address the request came from, as the host saw it.
+    pub source: Option<String>,
+    /// The Groups of the host's Vault a Pairing scope can hold, in tree order from the root
+    /// Group.
+    pub groups: Vec<ScopeGroup>,
+    /// The host's Agent group, if its Vault has one.
+    pub agent_group: Option<GroupId>,
+    /// The Groups of the host's Vault marked Hidden from Agents: no pairing reaches them or the
+    /// Groups below them, so the scope picker offers none of them.
+    pub hidden_groups: Vec<GroupId>,
+    /// When the host forgets it, in seconds since 1970 UTC.
+    pub expires: u32,
+    /// How many pairing requests wait besides this one.
+    pub more: u32,
+    /// Whether this desktop asked for it, connecting a tool on this computer: approving it sends
+    /// the code this desktop was given, with nothing to type. Any other came from another
+    /// machine, or from someone else: approving it takes the code `keefast-agent connect`
+    /// printed, typed, which no Approver is ever told.
+    pub started_here: bool,
+}
+
+impl PendingAgentPairingRequest {
+    pub fn of(waiting: &WaitingPairingRequest, more: usize, started_here: bool) -> Self {
+        let request = &waiting.request;
+        Self {
+            id: waiting.id.clone(),
+            host: waiting.host.clone(),
+            host_name: waiting.host_name.clone(),
+            tool: request.tool.clone(),
+            tool_name: request.tool_name.clone(),
+            name: request.name.clone(),
+            source: request.source.clone(),
+            groups: request
+                .groups
+                .iter()
+                .map(|group| ScopeGroup {
+                    id: GroupId(group.id.clone()),
+                    name: group.name.clone(),
+                    path: group.path.clone(),
+                    depth: group.depth,
+                })
+                .collect(),
+            agent_group: request.agent_group.clone().map(GroupId),
+            hidden_groups: request.hidden_groups.iter().cloned().map(GroupId).collect(),
+            expires: unix_seconds(waiting.expires),
+            more: u32::try_from(more).unwrap_or(u32::MAX),
+            started_here,
         }
     }
 }
@@ -226,6 +300,38 @@ pub async fn answer_agent_consent(
     blocking(move || agent_hosts::answer_agent_consent(&core, &host, &id, &answer)).await?
 }
 
+/// Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
+/// of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
+/// Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
+/// shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Approving
+/// takes the `code` `keefast-agent connect` printed, as typed, unless this desktop started the
+/// request: then it sends its own. Denying takes no code, and tells the requester so.
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn answer_agent_pairing_request(
+    core: Core<'_>,
+    host: String,
+    id: String,
+    approve: bool,
+    code: String,
+    name: String,
+    scope: Vec<GroupId>,
+    unattended: bool,
+    shells: bool,
+) -> ApiResult<()> {
+    let core = std::sync::Arc::clone(&core);
+    let answer = keefast_agent::pairing_request::PairingRequestAnswer {
+        approve,
+        code,
+        name,
+        scope: scope.into_iter().map(|group| group.0).collect(),
+        unattended,
+        shells: unattended && shells,
+    };
+    blocking(move || agent_hosts::answer_agent_pairing_request(&core, &host, &id, &answer)).await?
+}
+
 /// What an Agent did, or asked to do, as a Headless host's audit log names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -242,6 +348,13 @@ pub enum AgentActivityAction {
     CreateLogin,
     /// A Gateway pairing changing a login's username or password in its own subgroup.
     UpdateLogin,
+    /// An Approver's answer to a tool's pairing request (`keefast-agent connect`), or, with no
+    /// tool and no Approver, how many were refused at once or left unanswered since the last
+    /// such record.
+    PairingRequest,
+    /// The Agent pairing made for an approved request, once its requester confirmed it holds
+    /// the token.
+    Pair,
     /// One a later host logs and this keefast doesn't know.
     Other,
 }
@@ -259,6 +372,8 @@ impl From<keefast_agent::AuditAction> for AgentActivityAction {
             AuditAction::Resolve => Self::Resolve,
             AuditAction::CreateLogin => Self::CreateLogin,
             AuditAction::UpdateLogin => Self::UpdateLogin,
+            AuditAction::PairingRequest => Self::PairingRequest,
+            AuditAction::Pair => Self::Pair,
             AuditAction::Other => Self::Other,
         }
     }
@@ -270,6 +385,43 @@ impl From<keefast_agent::AuditAction> for AgentActivityAction {
 pub enum AgentActivityOutcome {
     Allowed,
     Denied,
+}
+
+/// The rule that allowed or denied a use (ADR 0016 "One order decides"), as the Activity view
+/// names it beside the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivityRule {
+    /// The Entry is marked Always ask: the user's answer at a prompt that never remembers it, or
+    /// the lack of one, which the record's reason says.
+    AlwaysAsk,
+    /// An Agent access decision remembered for the Entry and the program or host.
+    AgentAccessDecision,
+    /// A Gateway pairing's Groups.
+    GatewayGroups,
+    /// A Standing approval on the Entry's Group or one above it.
+    StandingApproval,
+    /// The Default agent policy.
+    DefaultAgentPolicy,
+    /// The user's answer at a prompt, or the lack of one.
+    Prompt,
+    /// One a later host logs and this keefast doesn't know.
+    Other,
+}
+
+impl From<keefast_agent::DecidingRule> for AgentActivityRule {
+    fn from(rule: keefast_agent::DecidingRule) -> Self {
+        use keefast_agent::DecidingRule;
+        match rule {
+            DecidingRule::AlwaysAsk => Self::AlwaysAsk,
+            DecidingRule::AgentAccessDecision => Self::AgentAccessDecision,
+            DecidingRule::GatewayGroups => Self::GatewayGroups,
+            DecidingRule::StandingApproval => Self::StandingApproval,
+            DecidingRule::DefaultAgentPolicy => Self::DefaultAgentPolicy,
+            DecidingRule::Prompt => Self::Prompt,
+            DecidingRule::Other => Self::Other,
+        }
+    }
 }
 
 /// Whom a Gateway said a call was for: its claim, which keefast can't verify, so the Activity
@@ -306,8 +458,16 @@ pub struct AgentActivityRecord {
     pub outcome: AgentActivityOutcome,
     /// What decided it, such as "allowed once at a prompt", when the host says.
     pub reason: Option<String>,
+    /// The rule that decided a use, when the host names one: none for a list or a write.
+    pub decided_by: Option<AgentActivityRule>,
     /// Whom a Gateway said it was for, unverified.
     pub claimed_for: Option<AgentActivityClaim>,
+    /// The tool a pairing request named: the requester's claim, unverified.
+    pub tool: Option<String>,
+    /// The address a pairing request came from, as the host saw it.
+    pub source: Option<String>,
+    /// The Approver that answered a pairing request.
+    pub approver: Option<String>,
 }
 
 impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
@@ -332,11 +492,15 @@ impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
                 keefast_agent::AuditOutcome::Denied => AgentActivityOutcome::Denied,
             },
             reason: record.reason,
+            decided_by: record.decided_by.map(Into::into),
             claimed_for: record.claimed_for.map(|claim| AgentActivityClaim {
                 agent: claim.agent,
                 person: claim.person,
                 run: claim.run,
             }),
+            tool: record.tool,
+            source: record.source,
+            approver: record.approver,
         }
     }
 }
@@ -359,10 +523,10 @@ pub async fn get_agent_activity(
 #[cfg(test)]
 mod tests {
     use keefast_agent::{
-        AuditAction, AuditEntry, AuditOutcome, AuditRecord, ClaimedFor, PairingKind,
+        AuditAction, AuditEntry, AuditOutcome, AuditRecord, ClaimedFor, DecidingRule, PairingKind,
     };
 
-    use super::{AgentActivityAction, AgentActivityRecord, AgentPairingKind};
+    use super::{AgentActivityAction, AgentActivityRecord, AgentActivityRule, AgentPairingKind};
 
     fn gateway_record(action: AuditAction) -> AuditRecord {
         AuditRecord {
@@ -387,6 +551,9 @@ mod tests {
                 person: Some("ana".to_owned()),
                 run: None,
             }),
+            tool: None,
+            source: None,
+            approver: None,
         }
     }
 
@@ -425,5 +592,29 @@ mod tests {
 
         assert_eq!(shown.kind, AgentPairingKind::Agent);
         assert!(shown.claimed_for.is_none());
+    }
+
+    #[test]
+    fn a_use_shows_the_rule_that_decided_it() {
+        let mut record = gateway_record(AuditAction::Use);
+        record.kind = PairingKind::Agent;
+        record.decided_by = Some(DecidingRule::StandingApproval);
+
+        let shown = AgentActivityRecord::from(record);
+        let listed = AgentActivityRecord::from(gateway_record(AuditAction::List));
+
+        assert_eq!(shown.decided_by, Some(AgentActivityRule::StandingApproval));
+        assert_eq!(listed.decided_by, None);
+    }
+
+    #[test]
+    fn a_use_of_an_entry_marked_always_ask_shows_always_ask_as_its_rule() {
+        let mut record = gateway_record(AuditAction::Use);
+        record.kind = PairingKind::Agent;
+        record.decided_by = Some(DecidingRule::AlwaysAsk);
+
+        let shown = AgentActivityRecord::from(record);
+
+        assert_eq!(shown.decided_by, Some(AgentActivityRule::AlwaysAsk));
     }
 }

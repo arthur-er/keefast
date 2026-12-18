@@ -16,7 +16,9 @@ use keefast_agent::approver_client::{
 use keefast_agent::host::{HeadlessHost, HostConfig};
 use keefast_agent::listen::Listen;
 use keefast_agent::serve::McpEndpoint;
-use keefast_agent::{AgentDecision, AgentSettingsExt, AgentUse, AuditOutcome};
+use keefast_agent::{
+    AgentDecision, AgentSettingsExt, AgentUse, AuditOutcome, StandingApprovalsExt,
+};
 use keefast_core::EntryFields;
 use keefast_workspace::{LocalStorage, UnlockSecrets, Workspace};
 use rmcp::ServiceExt;
@@ -92,6 +94,7 @@ impl Served {
                 approvers,
                 approver_credentials: keefast_agent::ApproverCredentials::in_memory(),
                 oauth: keefast_agent::oauth::OAuthServer::in_memory(),
+                pairing_requests: true,
             },
         );
         let endpoint = McpEndpoint::start(Arc::clone(&host), listen).await.unwrap();
@@ -875,7 +878,8 @@ impl EchoServer {
 }
 
 impl Served {
-    /// Lets `claude token` go to `hosts`, and the pairing use it there without asking.
+    /// Lets `claude token` go to `hosts`, and the pairing use it there without asking, under a
+    /// Standing approval on its own subgroup.
     async fn allow_claude_token_to(&self, hosts: &[&str]) {
         let host = Arc::clone(&self.host);
         let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
@@ -891,8 +895,21 @@ impl Served {
                 workspace
                     .set_agent_allowed_hosts(vault, entry, &hosts)
                     .unwrap();
+                let claude = workspace
+                    .agent_settings(vault)
+                    .unwrap()
+                    .pairings()
+                    .iter()
+                    .find(|pairing| pairing.name() == "claude")
+                    .unwrap()
+                    .clone();
+                let own = keefast_agent::StandingApproval {
+                    group: claude.group(),
+                    ends_at: None,
+                    shells: false,
+                };
                 workspace
-                    .set_default_agent_policy(vault, keefast_agent::DefaultAgentPolicy::Allow)
+                    .set_standing_approval(vault, claude.id(), own)
                     .unwrap();
             })
             .unwrap()

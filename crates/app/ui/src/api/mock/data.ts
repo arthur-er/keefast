@@ -114,6 +114,8 @@ export interface MockVault {
   tagColors?: Record<string, Color>;
   /** The Agent group's id, once chosen. */
   agentGroup?: string | null;
+  /** The Default agent policy; ask when never set. */
+  agentPolicy?: "ask" | "alwaysDeny";
   agentPairings?: MockAgentPairing[];
   /** Agent access decisions: an Agent pairing using an Entry with a program or at a host. */
   agentDecisions?: MockAgentDecision[];
@@ -121,6 +123,10 @@ export interface MockVault {
   agentAllowedHosts?: Record<string, string[]>;
   /** The Entries marked "Agents may reveal", by id. */
   agentsMayReveal?: string[];
+  /** The Entries marked Always ask, by id. */
+  agentAlwaysAsk?: string[];
+  /** The Groups and Entries marked Hidden from Agents, by id. */
+  hiddenFromAgents?: string[];
 }
 
 export interface MockAgentDecision {
@@ -143,6 +149,10 @@ export interface MockAgentPairing {
   canCreate: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
   gateway?: boolean;
+  /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since
+   * 1970 UTC, or null for never) and its "also shells and interpreters" box. */
+  /** `unreadable`: one a later keefast wrote, which this version can't read. */
+  standingApprovals?: { group: string; endsAt: number | null; shells: boolean; unreadable?: boolean }[];
 }
 
 /** A day ("2026-10-07", at noon UTC) or a local time ("2026-10-07T14:32:00"), in seconds. */
@@ -334,13 +344,33 @@ export function fakeVaults(): MockVault[] {
         { id: "agent-claude", name: "claude", parent: "agents", icon: 0 },
         { id: "agent-agentes", name: "agentes-chat", parent: "agents", icon: 0 },
         { id: "agent-shared", name: "shared", parent: "agents", icon: 0 },
+        { id: "agent-codex", name: "codex", parent: "agents", icon: 0 },
         { id: "bin", name: "Recycle Bin", parent: "root", icon: 43 },
       ],
       agentGroup: "agents",
       agentPairings: [
-        { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "infra"], canCreate: false },
+        {
+          id: "ap-claude",
+          name: "claude",
+          group: "agent-claude",
+          // Given Servers too, before Servers were hidden.
+          scope: ["agent-shared", "infra", "servers"],
+          canCreate: false,
+          standingApprovals: [
+            { group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false },
+            // Ended, so the Servers' Entries ask whatever Infrastructure's allows.
+            { group: "servers", endsAt: Math.floor(Date.parse("2026-12-01T00:00:00") / 1000), shells: true },
+            { group: "agent-shared", endsAt: null, shells: false, unreadable: true },
+          ],
+        },
+        { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
+      agentDecisions: [{ entry: "w10", pairing: "ap-claude", kind: "program", name: "gh", allow: true }],
+      agentAllowedHosts: { w10: ["api.github.com"] },
+      // The production servers stay out of every pairing's reach, the Whole Vault's included,
+      // though claude was given them before they were hidden; and so does codex's own subgroup.
+      hiddenFromAgents: ["servers", "agent-codex"],
       recycleBin: "bin",
       recycleBinEnabled: true,
       browserGroup: null,
@@ -362,6 +392,7 @@ export function fakeVaults(): MockVault[] {
         entry({ id: "w7", title: "Vercel", brand: "vercel", username: "arthur-er", password: "V3rc3l!Edge", url: "https://vercel.com", group: "saas", tags: ["work", "2fa"], totp: "ONSWG4TFOQYTEMZU", modified: "2026-09-20" }),
         entry({ id: "w8", title: "Hetzner", brand: "hetzner", username: "K0123456789", password: "Htz!B0x#2025", url: "https://console.hetzner.cloud", group: "infra", tags: ["prod"], expires: "2026-10-20", modified: "2026-04-22" }),
         entry({ id: "w9", title: "Company Visa", brand: "bank", group: "saas", tags: ["card", "work"], notes: "For SaaS subscriptions only.", fields: [{ name: "Card number", value: "4111 1111 1111 1111", protected: true }, { name: "Cardholder", value: "ARTHUR REZENDE", protected: false }, { name: "Expiry", value: "11/26", protected: false }, { name: "CVV", value: "737", protected: true }], modified: "2026-09-30" }),
+        entry({ id: "w10", title: "deploy token", brand: "github", username: "ci-bot", password: "ghp_mockDeployT0kenK9xQ2mZr8LbN0v", url: "https://github.com", group: "agent-claude", tags: ["ci"], modified: "2026-11-20" }),
       ],
     },
     {

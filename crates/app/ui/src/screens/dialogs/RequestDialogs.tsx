@@ -1,7 +1,8 @@
 // Browser requests & confirms A: what waits for the user's answer, as centred dialogs over
 // everything (the command palette closes; other overlays wait under them). One at a time: quitting
 // with unsaved changes, else a Vault locking with unsaved changes, else an Agent host's prompt,
-// else an MCP client pairing with an Agent host by OAuth, else a Pairing request, an Access
+// else a tool on another machine asking an Agent host for a pairing, else an MCP client pairing
+// with an Agent host by OAuth, else a Pairing request, an Access
 // request, a captured login, in the order the GPUI app asked them. The backend brings keefast to
 // the front when a browser or an Agent host asks, and when quitting waits for an answer.
 
@@ -22,15 +23,18 @@ import {
   LogOut,
   Shield,
   Timer,
+  TriangleAlert,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
-import type { AskedEntry, LoginOption, LoginTarget, VaultSummary, WorkspaceSnapshot } from "@/bindings";
+import type { AskedEntry, GroupId, LoginOption, LoginTarget, VaultSummary, WorkspaceSnapshot } from "@/bindings";
 import { useEntry, useVaultSettings, useWorkspace } from "@/api/queries";
-import { Button, GroupIcon, toast } from "@/kit";
+import { Button, Check, GroupIcon, toast } from "@/kit";
 import { timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/now";
 import { cn } from "@/lib/utils";
+import { unattendedCoversText } from "@/screens/settings/ConnectAiTool";
+import { ScopePicker } from "@/screens/settings/PairingScope";
 import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
 import { vaultIcon } from "@/shell/vaultStatus";
@@ -38,6 +42,7 @@ import { vaultIcon } from "@/shell/vaultStatus";
 import { DialogFrame, Kicker, Tile } from "./DialogFrame";
 import {
   commandLine,
+  countdown,
   formatCode,
   type FrontRequest,
   frontRequest,
@@ -79,6 +84,8 @@ function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: Vau
       return <LoginDialog login={request.login} />;
     case "agent":
       return <AgentPromptDialog prompt={request.prompt} />;
+    case "agentPairingRequest":
+      return <AgentPairingRequestDialog request={request.request} />;
     case "agentConsent":
       return <AgentConsentDialog consent={request.consent} />;
   }
@@ -434,8 +441,8 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
 
 /** An Agent host asks whether an Agent pairing may use an Entry's secret to run a command, send it
  * in an HTTP request, or have it revealed. Allow or Deny, remembered for the program or host as an
- * Agent access decision in the Vault if the user wants, except for shells and interpreters, and
- * reveals, which ask every time. A reveal is the one use that hands the value to the Agent's model,
+ * Agent access decision in the Vault if the user wants, except for shells and interpreters, reveals
+ * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
  * so its prompt says so, in place of a command, and its button says Reveal. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
@@ -561,6 +568,11 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
           <span>
             {prompt.reveal ? (
               "This answer is never remembered: keefast asks every time a value is revealed."
+            ) : prompt.alwaysAsk ? (
+              <>
+                <b>{prompt.entryTitle}</b> is marked Always ask, so keefast asks every time it is used and never remembers
+                your answer.
+              </>
             ) : (
               <>
                 <b>{prompt.program}</b> can run anything, so keefast asks every time it is used.
@@ -761,6 +773,245 @@ function AgentConsentDialog({ consent }: { consent: NonNullable<WorkspaceSnapsho
       )}
     </DialogFrame>
   );
+}
+
+/** A tool on another machine asking an Agent host for an Agent pairing (`keefast-agent connect`):
+ * the tool, name and address as what the request claims, and Connect's three questions: the Pairing
+ * scope (nothing ticked: its own subgroup alone), Unattended, off, and, with it, the shells box,
+ * unticked. A request this keefast didn't start takes the code `keefast-agent connect` printed,
+ * typed: no Approver is ever told it, so only whoever started the request can approve it, and the
+ * host checks it. Enter in the code field approves, as nothing is granted without the right code; a
+ * wrong code says so under the field and lets the user try again, until too many deny the request;
+ * any other failure is the dialog's. It says to deny a request the user doesn't recognise, and,
+ * when more wait, that the code they have may be for another. A request this keefast's Connect
+ * started has nothing to type, as the app sends its own code, and no Enter shortcut: approving it
+ * takes a click. */
+function AgentPairingRequestDialog({ request }: { request: NonNullable<WorkspaceSnapshot["pendingAgentPairingRequest"]> }) {
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [name, setName] = useState(request.name);
+  const [scope, setScope] = useState<GroupId[]>([]);
+  const [unattended, setUnattended] = useState(false);
+  const [shells, setShells] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const armed = useArmed();
+  const now = useNow(1000);
+  const left = secondsLeft(request.expires, now);
+  const settings = { agentGroup: request.agentGroup, groups: request.groups, hiddenGroups: request.hiddenGroups };
+  const agentGroup = request.groups.find((group) => group.id === request.agentGroup);
+  const ready = request.agentGroup !== null;
+  // A request started here sends no code: the app sends the one it was given.
+  const typed = request.startedHere ? "" : normaliseCode(code);
+  const complete = request.startedHere || typed.length === 8;
+  const approve = async () => {
+    if (!armed || busy || !ready || !complete) return;
+    setBusy(true);
+    try {
+      await api.answerAgentPairingRequest(request.host, request.id, true, typed, name.trim(), scope, unattended, unattended && shells);
+      toast(
+        <>
+          Approved <b>{request.toolName}</b>: the pairing <b>{name.trim() || request.name}</b> appears on {request.hostName} once the tool has collected it
+        </>,
+        { icon: Plug },
+      );
+    } catch (failure) {
+      if (failureKind(failure) === "conflict") {
+        // Answered elsewhere, expired, or denied for too many wrong codes: the dialog goes.
+        fail(failure);
+      } else if (failureKind(failure) === "wrongCode") {
+        setCodeError(errorMessage(failure));
+        field.current?.focus();
+      } else {
+        setError(errorMessage(failure));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  const deny = () => {
+    if (busy) return;
+    void api
+      .answerAgentPairingRequest(request.host, request.id, false, "", "", [], false, false)
+      .then(() => toast(<>Denied <b>{request.toolName}</b>'s pairing request</>, { icon: Shield }))
+      .catch(fail);
+  };
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={500}
+      lead={
+        <Kicker icon={<Bot />}>
+          {[
+            request.hostName,
+            request.startedHere ? "Started from this keefast" : "Not started from this keefast",
+            ...(request.more > 0 ? [`${request.more} more waiting`] : []),
+          ]}
+        </Kicker>
+      }
+      title={`Pair “${request.toolName}” as an Agent?`}
+      onEscape={deny}
+      hint={
+        <>
+          <Timer />
+          Expires in {countdown(left)}
+        </>
+      }
+      actions={
+        <>
+          <Button disabled={busy} onClick={deny} shortcut="Esc">
+            Deny
+          </Button>
+          {/* Enter approves only from the code field: a request started here takes a click. */}
+          <Button variant="primary" disabled={!armed || busy || !ready || !complete} onClick={() => void approve()}>
+            Approve
+          </Button>
+        </>
+      }
+    >
+      {request.startedHere ? (
+        <>
+          <div className="dg-subject">
+            <span className="dg-gico">
+              <Plug />
+            </span>
+            <div className="min-w-0">
+              <div className="t truncate">{request.toolName}</div>
+              <div className="u truncate">On this computer, which you are connecting from Settings</div>
+            </div>
+          </div>
+          <p className="dg-note m-0">
+            <Info />
+            <span>This keefast asked for it, so it sends the request's code itself: there is nothing to type.</span>
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="dg-reveal" role="note">
+            <TriangleAlert />
+            <span>
+              This keefast didn't ask for it: anyone who can reach {request.hostName} can ask. Type the code <code>keefast-agent connect</code> printed
+              on the machine you are connecting. Don't recognise it? Deny it: denying needs no code.
+              {request.more > 0 &&
+                ` ${request.more} more ${request.more === 1 ? "request waits: the code you have may be for it." : "requests wait: the code you have may be for one of them."}`}
+            </span>
+          </div>
+          <div className="field">
+            <label htmlFor="pairing-request-code">Code keefast-agent connect printed</label>
+            <div className={cn("input dg-code", codeError && "invalid")}>
+              <input
+                ref={field}
+                id="pairing-request-code"
+                autoFocus
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                inputMode="text"
+                value={formatCode(code)}
+                placeholder="ABCD-EFGH"
+                aria-invalid={codeError !== null}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  setCodeError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void approve();
+                  }
+                }}
+              />
+            </div>
+            {codeError !== null && (
+              <div className="error-msg">
+                <CircleAlert className="ico-sm" />
+                <span>
+                  {codeError}
+                  {request.more > 0 &&
+                    ` It may be the code of ${request.more === 1 ? "the other request" : `one of the ${request.more} other requests`} waiting: if this one isn't yours, deny it.`}
+                </span>
+              </div>
+            )}
+          </div>
+          <p className="dg-note m-0">
+            <Info />
+            <span>
+              Says it is {request.toolName}
+              {request.source !== null && <>, from {request.source}</>}. The tool, the name and the address are what the request says, unchecked.
+            </span>
+          </p>
+        </>
+      )}
+      {!ready && (
+        <div className="error-msg" role="alert">
+          <CircleAlert className="ico-sm" />
+          <span>{request.hostName}'s Vault has no Agent group: choose one in its settings first.</span>
+        </div>
+      )}
+      <div className="field">
+        <label htmlFor="pairing-request-name">Agent pairing name</label>
+        <div className="input">
+          <Bot className="ico-sm subtle" />
+          <input
+            id="pairing-request-name"
+            autoComplete="off"
+            spellCheck={false}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      </div>
+      {ready && (
+        <div className="field" role="group" aria-label="Pairing scope">
+          <label>Pairing scope</label>
+          <p className="dg-note m-0">
+            <Folder />
+            <span>
+              Nothing ticked: only its own subgroup, <b>{name.trim() || request.name}</b>, of {agentGroup?.name ?? "the Agent group"}. It can't create Entries.
+            </span>
+          </p>
+          <ScopePicker settings={settings} own={null} scope={scope} onChange={setScope} />
+        </div>
+      )}
+      <Check checked={unattended} onCheckedChange={setUnattended}>
+        Unattended
+      </Check>
+      {unattended && (
+        <>
+          <p className="dg-note m-0">
+            <Info />
+            <span>
+              {unattendedCoversText(
+                ready ? settings : { agentGroup: null, groups: [], hiddenGroups: [] },
+                scope,
+                shells
+                  ? " Shells and interpreters too."
+                  : ` Shells and interpreters are left to the Default agent policy of ${request.hostName}'s Vault, which asks or denies: tick “Also shells and interpreters” to let them through.`,
+              )}
+            </span>
+          </p>
+          <Check checked={shells} onCheckedChange={setShells}>
+            Also shells and interpreters
+          </Check>
+        </>
+      )}
+      {error !== null && (
+        <div className="error-msg" role="alert">
+          <CircleAlert className="ico-sm" />
+          <span>{error}</span>
+        </div>
+      )}
+    </DialogFrame>
+  );
+}
+
+/** The backend's kind of `failure`, such as "conflict" (what was answered is gone) or "wrongCode". */
+function failureKind(failure: unknown): unknown {
+  return typeof failure === "object" && failure !== null && "kind" in failure ? failure.kind : null;
 }
 
 /** A site's full address, its scheme muted: "https://github.com". Plain `http` gets an open lock. */

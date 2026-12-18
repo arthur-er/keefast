@@ -559,6 +559,11 @@ export const commands = {
 	/**  Makes the Group the Vault's Agent group, which holds each pairing's own subgroup. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
 	/**
+	 *  Sets the Default agent policy: ask, or always deny. There is no always allow: a pairing works
+	 *  unattended under its Standing approvals.
+	 */
+	setDefaultAgentPolicy: (vault: VaultId, policy: AgentPolicy) => typedError<null, ApiError>(__TAURI_INVOKE("set_default_agent_policy", { vault, policy })),
+	/**
 	 *  Pairs an Agent called `name`, with its own subgroup of the Agent group by that name, whose
 	 *  Pairing scope also holds the Groups `scope`, anywhere in the Vault (the root Group for the
 	 *  whole Vault), and which creates Entries in its subgroup if `can_create`. The reply has its
@@ -598,6 +603,23 @@ export const commands = {
 	setEntryAllowedHosts: (vault: VaultId, entry: EntryId, hosts: string[]) => typedError<string[], ApiError>(__TAURI_INVOKE("set_entry_allowed_hosts", { vault, entry, hosts })),
 	/**  Marks the Entry "Agents may reveal", or takes the mark off. Each reveal still asks. */
 	setEntryAgentsMayReveal: (vault: VaultId, entry: EntryId, mayReveal: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_agents_may_reveal", { vault, entry, mayReveal })),
+	/**
+	 *  Marks the Entry Always ask, or takes the mark off. While it is on, every use by any pairing
+	 *  asks, and its Agent access decisions are kept but don't answer.
+	 */
+	setEntryAlwaysAsk: (vault: VaultId, entry: EntryId, alwaysAsk: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_always_ask", { vault, entry, alwaysAsk })),
+	getStandingApprovals: (vault: VaultId, pairing: string) => typedError<StandingApprovalView[], ApiError>(__TAURI_INVOKE("get_standing_approvals", { vault, pairing })),
+	/**
+	 *  Gives the Agent pairing a Standing approval on `group`, or changes the one it has there:
+	 *  until `ends_at` (seconds since 1970 UTC) or until removed, and covering shells and
+	 *  interpreters if `shells`. The Group must be one the pairing reaches.
+	 */
+	setStandingApproval: (vault: VaultId, pairing: string, group: GroupId, endsAt: number | null, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_standing_approval", { vault, pairing, group, endsAt, shells })),
+	/**
+	 *  Removes the Agent pairing's Standing approval on `group`: from its next request on, it asks
+	 *  about those Entries again.
+	 */
+	removeStandingApproval: (vault: VaultId, pairing: string, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("remove_standing_approval", { vault, pairing, group })),
 	getAgentHosts: () => typedError<AgentHostView[], ApiError>(__TAURI_INVOKE("get_agent_hosts")),
 	/**
 	 *  Becomes an Approver for the Agent host at `url`, with the token `keefast-agent pairing
@@ -617,6 +639,15 @@ export const commands = {
 	 *  away.
 	 */
 	answerAgentConsent: (host: string, id: string, approve: boolean, code: string, name: string, reads: string[], canCreate: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_consent", { host, id, approve, code, name, reads, canCreate })),
+	/**
+	 *  Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
+	 *  of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
+	 *  Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
+	 *  shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Approving
+	 *  takes the `code` `keefast-agent connect` printed, as typed, unless this desktop started the
+	 *  request: then it sends its own. Denying takes no code, and tells the requester so.
+	 */
+	answerAgentPairingRequest: (host: string, id: string, approve: boolean, code: string, name: string, scope: GroupId[], unattended: boolean, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_pairing_request", { host, id, approve, code, name, scope, unattended, shells })),
 	/**  The Activity of the Agent host `host`: its audit log's latest records, newest first. */
 	getAgentActivity: (host: string) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_agent_activity", { host })),
 	/**
@@ -624,6 +655,43 @@ export const commands = {
 	 *  audit log, which this desktop keeps as its in-app host (ADR 0012 "Audit").
 	 */
 	getVaultAgentActivity: (vault: VaultId) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_vault_agent_activity", { vault })),
+	getAiTools: (vault: VaultId) => typedError<AiToolView[], ApiError>(__TAURI_INVOKE("get_ai_tools", { vault })),
+	/**
+	 *  Connects an AI tool to the Vault through the In-app host: pairs it, with the Groups `scope`
+	 *  besides its own subgroup (none for its own subgroup alone, the root Group for the Whole
+	 *  Vault) and, if `unattended`, a Standing approval on each, then writes the tool's MCP config.
+	 *  Another tool (`other`) is paired as `name` and gets the config to add by hand.
+	 */
+	connectAiTool: (vault: VaultId, tool: AiTool, name: string | null, scope: GroupId[], unattended: boolean) => typedError<ConnectedAiTool, ApiError>(__TAURI_INVOKE("connect_ai_tool", { vault, tool, name, scope, unattended })),
+	/**
+	 *  Disconnects an AI tool: revokes the Agent pairing `pairing`, which its config holds the token
+	 *  of, and takes keefast out of its config. Ask the user first.
+	 */
+	disconnectAiTool: (vault: VaultId, tool: AiTool, pairing: string) => typedError<DisconnectedAiTool, ApiError>(__TAURI_INVOKE("disconnect_ai_tool", { vault, tool, pairing })),
+	/**
+	 *  Asks the Agent host `host` for an Agent pairing for `tool` on this machine, called `name`
+	 *  (the tool's name if empty), and gives the code to type into another Approver of the host.
+	 *  Its tool's config is checked first; nothing is written until `finish_ai_tool_pairing`.
+	 */
+	requestAiToolPairing: (host: string, tool: AiTool, name: string) => typedError<RequestedAiToolPairing, ApiError>(__TAURI_INVOKE("request_ai_tool_pairing", { host, tool, name })),
+	/**
+	 *  Waits for an Approver to answer the pairing request `request`, and writes the tool's config
+	 *  once it is approved. Denied, expired, or the host gone: nothing is written.
+	 */
+	finishAiToolPairing: (request: string) => typedError<ConnectedRemoteAiTool, ApiError>(__TAURI_INVOKE("finish_ai_tool_pairing", { request })),
+	/**
+	 *  Gives up on the pairing request `request`: it is denied if this desktop can still answer
+	 *  it, and nothing is written.
+	 */
+	cancelAiToolPairing: (request: string) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_ai_tool_pairing", { request })),
+	getEntryHiddenFromAgents: (vault: VaultId, entry: EntryId) => typedError<EntryHiddenFromAgents, ApiError>(__TAURI_INVOKE("get_entry_hidden_from_agents", { vault, entry })),
+	/**  Marks the Entry Hidden from Agents, or clears the mark. */
+	setEntryHiddenFromAgents: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_hidden_from_agents", { vault, entry, hidden })),
+	/**
+	 *  Marks the Group Hidden from Agents, with its subgroups and their Entries, or clears the mark.
+	 *  Which Groups are marked is in [`super::agents::AgentSettingsView`].
+	 */
+	setGroupHiddenFromAgents: (vault: VaultId, group: GroupId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_hidden_from_agents", { vault, group, hidden })),
 	/**  Whether Dropbox can be reached, and which account is connected. Reads the OS secret store. */
 	dropboxStatus: () => typedError<DropboxStatus, ApiError>(__TAURI_INVOKE("dropbox_status")),
 	/**
@@ -716,6 +784,17 @@ export type AgentActivityAction = "list" | "use" | "http_request" | "create" | "
 "create_login" | 
 /**  A Gateway pairing changing a login's username or password in its own subgroup. */
 "update_login" | 
+/**
+ *  An Approver's answer to a tool's pairing request (`keefast-agent connect`), or, with no
+ *  tool and no Approver, how many were refused at once or left unanswered since the last
+ *  such record.
+ */
+"pairing_request" | 
+/**
+ *  The Agent pairing made for an approved request, once its requester confirmed it holds
+ *  the token.
+ */
+"pair" | 
 /**  One a later host logs and this keefast doesn't know. */
 "other";
 
@@ -756,9 +835,40 @@ export type AgentActivityRecord = {
 	outcome: AgentActivityOutcome,
 	/**  What decided it, such as "allowed once at a prompt", when the host says. */
 	reason: string | null,
+	/**  The rule that decided a use, when the host names one: none for a list or a write. */
+	decidedBy: AgentActivityRule | null,
 	/**  Whom a Gateway said it was for, unverified. */
 	claimedFor: AgentActivityClaim | null,
+	/**  The tool a pairing request named: the requester's claim, unverified. */
+	tool: string | null,
+	/**  The address a pairing request came from, as the host saw it. */
+	source: string | null,
+	/**  The Approver that answered a pairing request. */
+	approver: string | null,
 };
+
+/**
+ *  The rule that allowed or denied a use (ADR 0016 "One order decides"), as the Activity view
+ *  names it beside the outcome.
+ */
+export type AgentActivityRule = 
+/**
+ *  The Entry is marked Always ask: the user's answer at a prompt that never remembers it, or
+ *  the lack of one, which the record's reason says.
+ */
+"alwaysAsk" | 
+/**  An Agent access decision remembered for the Entry and the program or host. */
+"agentAccessDecision" | 
+/**  A Gateway pairing's Groups. */
+"gatewayGroups" | 
+/**  A Standing approval on the Entry's Group or one above it. */
+"standingApproval" | 
+/**  The Default agent policy. */
+"defaultAgentPolicy" | 
+/**  The user's answer at a prompt, or the lack of one. */
+"prompt" | 
+/**  One a later host logs and this keefast doesn't know. */
+"other";
 
 /**
  *  A remembered Agent access decision: an Agent pairing using an Entry with a program, or at
@@ -771,6 +881,12 @@ export type AgentDecisionView = {
 	/**  The program's executable name, such as `gh`, or the host, such as `api.github.com`. */
 	name: string,
 	allow: boolean,
+	/**
+	 *  Whether the program is a shell or interpreter, which keefast never remembers a decision
+	 *  for. Such a decision was remembered before keefast knew the program as one: an allow no
+	 *  longer applies, as every use asks, and a deny still holds.
+	 */
+	neverRemembered: boolean,
 };
 
 /**  How an Agent host's prompt stream stands. */
@@ -811,9 +927,16 @@ export type AgentPairingView = {
 	canCreate: boolean,
 };
 
+/**
+ *  The Default agent policy, applied when nothing else answers an Agent's use of an Entry. It
+ *  never allows (ADR 0016): unattended use comes only from a Standing approval.
+ */
+export type AgentPolicy = "ask" | "alwaysDeny";
+
 export type AgentSettingsView = {
 	agentGroup: GroupId | null,
 	agentGroupName: string | null,
+	defaultAgentPolicy: AgentPolicy,
 	/**
 	 *  The Groups a Pairing scope can hold, in tree order from the root Group: every Group
 	 *  outside the Recycle Bin.
@@ -823,6 +946,11 @@ export type AgentSettingsView = {
 	pairings: AgentPairingView[],
 	/**  The Gateway pairings, listed apart: without revoked ones, in the order they were made. */
 	gateways: AgentPairingView[],
+	/**
+	 *  The Groups marked Hidden from Agents. No pairing reaches them, the Groups below them or
+	 *  their Entries, whatever its Pairing scope says.
+	 */
+	hiddenGroups: GroupId[],
 };
 
 /**  What an Agent access decision is for. */
@@ -831,6 +959,37 @@ export type AgentUseKind =
 "program" | 
 /**  A host an `http_request` goes to. */
 "host";
+
+/**  An AI tool to connect: one Connect writes the config of, or another, which gets a snippet. */
+export type AiTool = "claudeCode" | "codex" | "cursor" | "vsCode" | "geminiCli" | "claudeDesktop" | 
+/**  A tool Connect doesn't write the config of. */
+"other";
+
+/**  What a supported tool's config holds for keefast, as seen from one Vault. */
+export type AiToolConnection = 
+/**  No `keefast` server. */
+{ kind: "none" } | 
+/**  Connected to this Vault, through the Agent pairing `pairing`. */
+{ kind: "here"; pairing: string; pairingName: string } | 
+/**
+ *  A `keefast` server that isn't one of this Vault's Agent pairings': `held_by` is the
+ *  pairing whose token it holds, when an unlocked Vault has it, a Gateway pairing's
+ *  included; `has_token` is false for one with no token, as one written by hand may be.
+ */
+{ kind: "elsewhere"; heldBy: HeldBy | null; hasToken: boolean } | 
+/**  Its config can't be read, or leads outside the home directory; `message` says which. */
+{ kind: "unreadable"; message: string };
+
+/**  A tool Connect supports, and whether it is connected to the Vault. */
+export type AiToolView = {
+	tool: AiTool,
+	name: string,
+	/**  The config file Connect writes. */
+	configPath: string,
+	/**  Why its shell doesn't get the token, when it doesn't. */
+	shellNotGiven: string | null,
+	connection: AiToolConnection,
+};
 
 /**
  *  A failed command. `message` is a whole sentence for the user; `detail` is the technical
@@ -958,6 +1117,47 @@ export type ClipboardCleared = Record<string, never>;
 /**  The colours an Entry can be marked with. */
 export type Color = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
+/**  A tool just connected. */
+export type ConnectedAiTool = {
+	/**  The Agent pairing made for it. */
+	pairing: AgentPairingView,
+	/**  The config written, for a supported tool. */
+	configPath: string | null,
+	/**  For another tool, the config to add by hand, with the token: the only time it is shown. */
+	snippet: string | null,
+	/**  Where the config's link leads, when it is one: the file the token was written to. */
+	linkTarget: string | null,
+	/**  The backups of the files keefast changed, as they were before. */
+	backups: string[],
+	/**  The file its shell gets the token from, if it does. */
+	shellFile: string | null,
+	/**
+	 *  What the user should know: why its shell doesn't get the token, the pairing it replaced,
+	 *  what the tool itself must do.
+	 */
+	notes: string[],
+};
+
+/**  A tool just connected to a Headless host. */
+export type ConnectedRemoteAiTool = {
+	/**  The Agent pairing the host made, by its name. */
+	pairingName: string,
+	hostName: string,
+	/**  The config written. */
+	configPath: string,
+	/**  Where the config's link leads, when it is one: the file the token was written to. */
+	linkTarget: string | null,
+	/**  The backups of the files keefast changed, as they were before. */
+	backups: string[],
+	/**  The file its shell gets the token from, if it does. */
+	shellFile: string | null,
+	/**
+	 *  What the user should know: the pairing it replaced, why its shell doesn't get the token,
+	 *  what the tool itself must do.
+	 */
+	notes: string[],
+};
+
 export type Copied = {
 	/**
 	 *  Whole seconds until the clipboard is cleared, if it will be. `ClipboardCleared` says when
@@ -1019,6 +1219,12 @@ export type CustomIconView = {
 	id: IconId,
 	/**  Where to draw it from. */
 	url: string,
+};
+
+/**  What Disconnect did. */
+export type DisconnectedAiTool = {
+	/**  What was left in the tool's files, if anything: the pairing is revoked either way. */
+	left: string[],
 };
 
 /**  Where files are over the window, in CSS pixels from its top left corner. */
@@ -1105,6 +1311,12 @@ export type EntryAgentAccess = {
 	 *  model, when the user allows it at the prompt, every time.
 	 */
 	agentsMayReveal: boolean,
+	/**
+	 *  Whether it is marked Always ask: every use by any pairing asks the user, whatever its
+	 *  Agent access decisions, a Standing approval or the Default agent policy say, and the
+	 *  answer is never remembered.
+	 */
+	alwaysAsk: boolean,
 };
 
 /**  Everything about an Entry the detail shows, except its secrets. */
@@ -1134,6 +1346,17 @@ export type EntryDetail = {
 	/**  Whether deleting it deletes it for good rather than moving it to the Recycle Bin. */
 	deletesForGood: boolean,
 } & EntrySummary;
+
+/**  Whether an Entry is Hidden from Agents. */
+export type EntryHiddenFromAgents = {
+	/**  Whether the Entry itself is marked. */
+	marked: boolean,
+	/**
+	 *  Whether it is in a Group marked Hidden from Agents, at any depth: hidden whatever its own
+	 *  mark says.
+	 */
+	byGroup: boolean,
+};
 
 /**  An Entry, by its UUID in hex. Unique within its Vault. */
 export type EntryId = string;
@@ -1275,6 +1498,11 @@ export type ErrorKind =
 "wrongKey" | 
 /**  What the user typed can't be used; `message` says why. */
 "invalid" | 
+/**
+ *  The code the user typed isn't the one asked for, such as a pairing request's: what was
+ *  asked waits on, to type it again.
+ */
+"wrongCode" | 
 /**  A Vault from that Vault file is open already. */
 "alreadyOpen" | 
 /**  The field to copy is empty, so nothing was copied. */
@@ -1452,6 +1680,16 @@ export type GroupNode = {
 	/**  Whether captured logins are saved here. */
 	isBrowserGroup: boolean,
 	children: GroupNode[],
+};
+
+/**  The pairing whose token a tool's config holds. */
+export type HeldBy = {
+	vault: VaultId,
+	vaultName: string,
+	pairing: string,
+	pairingName: string,
+	/**  A Gateway pairing, which Connect never revokes. */
+	gateway: boolean,
 };
 
 /**  An icon to give an Entry. */
@@ -1734,6 +1972,49 @@ export type PendingAgentConsent = {
 };
 
 /**
+ *  A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
+ *  connect`), which this Approver approves with the code the requester printed: the oldest one
+ *  waiting, once no prompt does. The tool, the name and the address are what the
+ *  requester and the host say, unverified.
+ */
+export type PendingAgentPairingRequest = {
+	id: string,
+	/**  The Agent host asking, by its id and the name the user gave it. */
+	host: string,
+	hostName: string,
+	/**  The tool, by its id and its name: the requester's claim. */
+	tool: string,
+	toolName: string,
+	/**  The name the requester asked for: its claim, which the user may change. */
+	name: string,
+	/**  The address the request came from, as the host saw it. */
+	source: string | null,
+	/**
+	 *  The Groups of the host's Vault a Pairing scope can hold, in tree order from the root
+	 *  Group.
+	 */
+	groups: ScopeGroup[],
+	/**  The host's Agent group, if its Vault has one. */
+	agentGroup: GroupId | null,
+	/**
+	 *  The Groups of the host's Vault marked Hidden from Agents: no pairing reaches them or the
+	 *  Groups below them, so the scope picker offers none of them.
+	 */
+	hiddenGroups: GroupId[],
+	/**  When the host forgets it, in seconds since 1970 UTC. */
+	expires: number,
+	/**  How many pairing requests wait besides this one. */
+	more: number,
+	/**
+	 *  Whether this desktop asked for it, connecting a tool on this computer: approving it sends
+	 *  the code this desktop was given, with nothing to type. Any other came from another
+	 *  machine, or from someone else: approving it takes the code `keefast-agent connect`
+	 *  printed, typed, which no Approver is ever told.
+	 */
+	startedHere: boolean,
+};
+
+/**
  *  An Agent's use of a secret that a Headless host asks this Approver about: the oldest one
  *  waiting.
  */
@@ -1763,6 +2044,11 @@ export type PendingAgentPrompt = {
 	 *  behind it. It can never be remembered.
 	 */
 	reveal: boolean,
+	/**
+	 *  The Entry is marked Always ask: that is why it asks, and why the answer can never be
+	 *  remembered, whatever the program.
+	 */
+	alwaysAsk: boolean,
 	/**  When the host denies it unanswered, in seconds since 1970 UTC. */
 	expires: number,
 	/**  How many prompts wait besides this one. */
@@ -1972,6 +2258,23 @@ export type RememberedAccessView = {
 export type RequestId = number;
 
 /**
+ *  A pairing request asked of a host: the code to type into another Approver of it, as this
+ *  desktop's own Approver dialog sends it itself.
+ */
+export type RequestedAiToolPairing = {
+	/**  The request, for `finish_ai_tool_pairing` and `cancel_ai_tool_pairing`. */
+	request: string,
+	hostName: string,
+	/**
+	 *  The code the host gave the request, as people read it: `ABCD-EFGH`. No Approver is told
+	 *  it.
+	 */
+	code: string,
+	/**  How many seconds the Approvers have to answer. */
+	secondsLeft: number,
+};
+
+/**
  *  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
  *  message is keefast's own: what the storage or a server said of the failure stays here.
  */
@@ -2044,6 +2347,34 @@ export type StagedAttachment = {
 export type StagedFiles = {
 	staged: StagedAttachment[],
 	errors: string[],
+};
+
+/**  A Standing approval of one Agent pairing. */
+export type StandingApprovalView = {
+	/**  The Group it is on. */
+	group: GroupId,
+	/**
+	 *  That Group's path from the root Group: empty for the root Group, the Whole Vault, and
+	 *  `None` once the Vault no longer has it.
+	 */
+	path: string | null,
+	/**
+	 *  Whether the pairing still reaches the Group. Moved out of its Pairing scope or into the
+	 *  Recycle Bin, it allows nothing until the Group is back in reach.
+	 */
+	inScope: boolean,
+	/**
+	 *  Whether this version of keefast reads it in full. One it can't, as one a later keefast
+	 *  wrote, allows nothing, and its Group's Entries ask whatever a Group above allows; it
+	 *  shows no end and no shells box, and can only be removed.
+	 */
+	readable: boolean,
+	/**  When it stops allowing, in seconds since 1970 UTC; `None` until it is removed. */
+	endsAt: number | null,
+	/**  Whether it has stopped allowing, by the Vault's clock now. */
+	ended: boolean,
+	/**  Whether it also covers shells and interpreters. */
+	shells: boolean,
 };
 
 export type StrengthScoreChoice = "weak" | "fair" | "good" | "strong";
@@ -2286,6 +2617,8 @@ export type WorkspaceSnapshot = {
 	pendingAgentPrompt: PendingAgentPrompt | null,
 	/**  The oldest MCP client an Agent host asks this Approver to let in by OAuth. */
 	pendingAgentConsent: PendingAgentConsent | null,
+	/**  The oldest tool on another machine an Agent host asks this Approver to pair. */
+	pendingAgentPairingRequest: PendingAgentPairingRequest | null,
 	/**  Seconds until what keefast copied is cleared from the clipboard, if it will be. */
 	clipboardClearsIn: number | null,
 	/**  Whether this build can reach Dropbox (it has an app key). */

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentActivityRecord } from "@/bindings";
 
-import { claimText, describeActivity, filterActivity, NO_FILTER, pairingsIn } from "./activity";
+import { claimText, describeActivity, filterActivity, NO_FILTER, pairingsIn, ruleText } from "./activity";
 
 function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
   return {
@@ -18,7 +18,11 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     field: null,
     outcome: "allowed",
     reason: null,
+    decidedBy: null,
     claimedFor: null,
+    tool: null,
+    source: null,
+    approver: null,
     ...overrides,
   };
 }
@@ -50,6 +54,33 @@ describe("the Activity view", () => {
     expect(describeActivity(record({ ...gateway, action: "resolve", entryTitle: null, outcome: "denied", reason: "not found" }))).toBe("Resolve the value of an Entry");
   });
 
+  it("says what became of a tool's pairing request, the tool and its address as the request claimed", () => {
+    const request = { pairing: "Cursor", entryUuid: null, entryTitle: null, program: null, tool: "cursor", source: "192.0.2.7" } as const;
+    expect(describeActivity(record({ ...request, action: "pairing_request", approver: "laptop" }))).toBe(
+      "Ask to pair cursor (claimed, unverified) from 192.0.2.7, answered on the Approver laptop",
+    );
+    expect(describeActivity(record({ ...request, action: "pair", approver: "laptop" }))).toBe(
+      "Pair cursor (claimed, unverified) from 192.0.2.7, once it took its token, as the Approver laptop chose",
+    );
+    expect(describeActivity(record({ ...request, action: "pair", source: null, approver: null }))).toBe("Pair cursor (claimed, unverified), once it took its token");
+  });
+
+  it("counts the pairing requests nobody approved in one record, its reason giving how many", () => {
+    const counted = record({
+      action: "pairing_request",
+      pairing: "",
+      entryUuid: null,
+      entryTitle: null,
+      program: null,
+      tool: null,
+      source: null,
+      approver: null,
+      outcome: "denied",
+      reason: "40 pairing requests refused or left unanswered",
+    });
+    expect(describeActivity(counted)).toBe("Pairing requests nobody approved");
+  });
+
   it("marks whom a Gateway said it was for as its unverified claim", () => {
     expect(claimText(record({ claimedFor: { agent: "researcher", person: "ana", run: "r-42" } }))).toBe(
       "For agent researcher, person ana, run r-42 (claimed, unverified)",
@@ -64,6 +95,17 @@ describe("the Activity view", () => {
     expect(filterActivity(ALL, { ...NO_FILTER, entry: "git" })).toEqual([RUN, HTTP]);
     expect(filterActivity(ALL, { ...NO_FILTER, outcome: "denied" })).toEqual([REVEAL]);
     expect(filterActivity(ALL, { pairing: "claude", entry: "wallet", outcome: "allowed" })).toEqual([]);
+  });
+
+  it("says a use was allowed by a Standing approval, or by another rule no prompt answered", () => {
+    expect(ruleText(record({ decidedBy: "standingApproval" }))).toBe("by Standing approval");
+    expect(ruleText(record({ decidedBy: "agentAccessDecision" }))).toBe("by a remembered Agent access decision");
+    expect(ruleText(record({ decidedBy: "defaultAgentPolicy", outcome: "denied" }))).toBe("by the Default agent policy");
+    // Always ask is named beside the reason, which tells the answer at its prompt.
+    expect(ruleText(record({ decidedBy: "alwaysAsk", reason: "allowed once at a prompt" }))).toBe("by Always ask");
+    // A prompt's answer is told by the record's reason; a list has no rule.
+    expect(ruleText(record({ decidedBy: "prompt", reason: "allowed once at a prompt" }))).toBeNull();
+    expect(ruleText(record({ action: "list", entryTitle: null, program: null }))).toBeNull();
   });
 
   it("offers each pairing the records name once", () => {

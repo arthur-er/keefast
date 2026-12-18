@@ -1,6 +1,8 @@
 //! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
-//! group, its Default agent policy, its Agent pairings with their Pairing scopes, and its Agent
-//! access decisions.
+//! group, its Default agent policy, its Agent pairings with their Pairing scopes and Standing
+//! approvals ([`crate::standing`]), its Agent access decisions, the Groups and Entries marked
+//! Hidden from Agents, and the other marks and lists the Entry editor's Agents section sets on
+//! each Entry, Always ask among them.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -9,7 +11,7 @@
 //! pairing is marked by an item of its own, which outlives any copy of the pairing a Merge
 //! brings back.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,13 +23,16 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::always_allow;
 use crate::hosts::normalize_allowed_host;
 use crate::programs::is_shell_or_interpreter;
+use crate::standing::{self, StandingApprovalItem};
 
 /// The Agent group, as its UUID in hex.
 const AGENT_GROUP_KEY: &str = "keefast_AGENT_GROUP";
-/// The Default agent policy: `ask`, `allow` or `deny`.
-const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
+/// The Default agent policy: `ask` or `deny`. An older keefast may have stored `allow`, always
+/// allow, which this one reads as ask and migrates to Standing approvals ([`crate::always_allow`]).
+pub(crate) const POLICY_KEY: &str = "keefast_DEFAULT_AGENT_POLICY";
 /// Each Agent pairing, under this prefix plus its id, as JSON (see [`StoredPairing`]).
 const PAIRING_PREFIX: &str = "keefast_AGENT_PAIRING_";
 /// Each revoked Agent pairing, under this prefix plus its id, with its name as the value.
@@ -51,6 +56,17 @@ const HOSTS_PREFIX: &str = "keefast_AGENT_HOSTS_";
 /// Each Entry's "Agents may reveal" mark, under this prefix plus its UUID: `true`, or `false`
 /// once taken off. One item per Entry, so the newest wins a Merge.
 const REVEAL_PREFIX: &str = "keefast_AGENT_REVEAL_";
+/// Each Entry's Always ask mark, under this prefix plus its UUID: `true`, or `false` once taken
+/// off, as "Agents may reveal" is. Read failing closed, as Hidden from Agents is: any value but
+/// `false` and the empty one asks. One item per Entry, so the newest wins a Merge.
+const ALWAYS_ASK_PREFIX: &str = "keefast_AGENT_ALWAYS_ASK_";
+/// Each Group marked Hidden from Agents, under this prefix plus its UUID: `true`, or left empty
+/// once the mark is cleared, since a Merge never removes an item. Read failing closed: any value
+/// but the empty one hides. One item per Group, so the newest wins a Merge. Not per pairing: it
+/// keeps the Group out of every pairing's reach.
+const HIDDEN_GROUP_PREFIX: &str = "keefast_AGENT_HIDDEN_GROUP_";
+/// Each Entry marked Hidden from Agents, under this prefix plus its UUID, as for Groups.
+const HIDDEN_ENTRY_PREFIX: &str = "keefast_AGENT_HIDDEN_ENTRY_";
 
 /// What an Agent uses an Entry with: the program `keefast-agent run` starts, by its
 /// executable's name, or the host an `http_request` goes to.
@@ -152,8 +168,14 @@ pub enum AgentSettingsError {
     PairingNotFound,
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
+    /// A Standing approval goes only on a Group the Agent pairing reaches.
+    #[error("a Standing approval goes on a Group of the pairing's Pairing scope")]
+    NotInPairingScope,
+    /// A Standing approval's end is before 1970 or after 9999.
+    #[error("a Standing approval ends between 1970 and the end of 9999")]
+    EndOutOfRange,
     #[error(
-        "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
+        "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
     )]
     NeverRemembered(String),
@@ -166,29 +188,32 @@ pub enum AgentSettingsError {
     Vault(#[from] EditVaultError),
 }
 
-/// What a Vault answers an Agent using an Entry it has no Agent access decision for.
+/// What a Vault answers an Agent using an Entry when nothing else does: no Agent access
+/// decision and no Standing approval (ADR 0016 "The Default agent policy never allows").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DefaultAgentPolicy {
     /// Ask the user, through an Approver. Until one answers, the use is denied.
     #[default]
     Ask,
-    Allow,
     Deny,
 }
 
+/// What an older keefast stored for a Default agent policy of always allow.
+const ALWAYS_ALLOW: &str = "allow";
+
 impl DefaultAgentPolicy {
-    fn value(self) -> &'static str {
+    pub(crate) fn value(self) -> &'static str {
         match self {
             Self::Ask => "ask",
-            Self::Allow => "allow",
             Self::Deny => "deny",
         }
     }
 
-    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks.
+    /// The policy stored as `value`. One keefast doesn't know, as from a later version, asks,
+    /// and so does always allow, which an older keefast stored: it never allows by itself, even
+    /// before [`AgentSettingsExt::migrate_always_allow`] has turned it into Standing approvals.
     fn from_value(value: &str) -> Self {
         match value {
-            "allow" => Self::Allow,
             "deny" => Self::Deny,
             _ => Self::Ask,
         }
@@ -210,6 +235,11 @@ impl AgentPairingId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The id as an item's key holds it.
+    pub(crate) fn from_stored(id: &str) -> Self {
+        Self(id.to_owned())
+    }
 }
 
 /// How an Agent pairing's Agent proves itself.
@@ -230,6 +260,19 @@ impl AgentCredential {
         Self::TokenHash(token_hash(token))
     }
 
+    /// Whether `hash`, a [`token_hash`], is this credential's token's.
+    pub fn has_token_hash(&self, hash: &str) -> bool {
+        match self {
+            Self::TokenHash(held) => hash
+                .trim()
+                .to_ascii_lowercase()
+                .as_bytes()
+                .ct_eq(held.as_bytes())
+                .into(),
+            Self::OAuthClient(_) => false,
+        }
+    }
+
     /// Whether `token` is this credential's token.
     pub fn accepts_token(&self, token: &str) -> bool {
         match self {
@@ -239,7 +282,9 @@ impl AgentCredential {
     }
 }
 
-fn token_hash(token: &str) -> String {
+/// The SHA-256 of `token`, in hex, as the Vault keeps an Agent pairing's token: what a
+/// requester sends to name a token without sending it.
+pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -291,7 +336,7 @@ pub struct CreatedAgentPairing {
 pub const TOKEN_PREFIX: &str = "kfa_";
 
 /// A new random bearer token: 256 bits, in URL-safe base64.
-fn new_token() -> Zeroizing<String> {
+pub(crate) fn new_token() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(bytes.as_mut()).expect("the OS random number generator is available");
     Zeroizing::new(format!(
@@ -469,6 +514,12 @@ pub struct AgentSettings {
     decisions: Vec<AgentAccessDecision>,
     allowed_hosts: HashMap<EntryId, Vec<String>>,
     revealable: Vec<EntryId>,
+    always_ask: Vec<EntryId>,
+    hidden_groups: HashSet<GroupId>,
+    hidden_entries: HashSet<EntryId>,
+    standing_approvals: Vec<(AgentPairingId, StandingApprovalItem)>,
+    /// Whether the Default agent policy is stored as always allow, still to be migrated.
+    always_allow: bool,
 }
 
 impl AgentSettings {
@@ -537,7 +588,57 @@ impl AgentSettings {
                 .filter(|(_, value)| value.as_str() == "true")
                 .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(REVEAL_PREFIX)?))
                 .collect(),
+            always_ask: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty() && value.as_str() != "false")
+                .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(ALWAYS_ASK_PREFIX)?))
+                .collect(),
+            hidden_groups: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .filter_map(|(key, _)| GroupId::from_hex(key.strip_prefix(HIDDEN_GROUP_PREFIX)?))
+                .collect(),
+            hidden_entries: items
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .filter_map(|(key, _)| EntryId::from_hex(key.strip_prefix(HIDDEN_ENTRY_PREFIX)?))
+                .collect(),
+            standing_approvals: items
+                .iter()
+                .filter_map(|(key, value)| standing::read(key, value))
+                .collect(),
+            always_allow: get(POLICY_KEY) == ALWAYS_ALLOW,
         }
+    }
+
+    /// Whether the Vault holds a Default agent policy of always allow, as an older keefast
+    /// stored it, that [`AgentSettingsExt::migrate_always_allow`] hasn't turned into Standing
+    /// approvals yet. It allows nothing meanwhile: [`Self::default_agent_policy`] reads it as ask.
+    pub(crate) fn holds_always_allow(&self) -> bool {
+        self.always_allow
+    }
+
+    /// The Standing approval `pairing` has on `group` itself, if any, whether it has ended or
+    /// this version can't read it.
+    pub fn standing_approval(
+        &self,
+        pairing: &AgentPairingId,
+        group: GroupId,
+    ) -> Option<&StandingApprovalItem> {
+        self.standing_approvals(pairing)
+            .find(|item| item.group() == group)
+    }
+
+    /// `pairing`'s Standing approvals, ended and unreadable ones included, whether or not their
+    /// Groups are still in its reach.
+    pub fn standing_approvals(
+        &self,
+        pairing: &AgentPairingId,
+    ) -> impl Iterator<Item = &StandingApprovalItem> {
+        self.standing_approvals
+            .iter()
+            .filter(move |(of, _)| of == pairing)
+            .map(|(_, item)| item)
     }
 
     /// The decision remembered for `pairing` using `entry` with `agent_use`, if there is one.
@@ -577,6 +678,26 @@ impl AgentSettings {
         self.revealable.contains(&entry)
     }
 
+    /// Whether `entry` is marked Always ask: whether every use of it by any pairing asks the
+    /// user, whatever a remembered Agent access decision, a Standing approval or the Default
+    /// agent policy would say.
+    pub fn always_ask(&self, entry: EntryId) -> bool {
+        self.always_ask.contains(&entry)
+    }
+
+    /// Whether `group` itself is marked Hidden from Agents. A Group below one so marked is out
+    /// of reach too: [`PairingScope`](crate::PairingScope) never walks into a marked Group, and
+    /// [`hidden_group`](crate::hidden_group) says whether one is.
+    pub fn group_marked_hidden(&self, group: GroupId) -> bool {
+        self.hidden_groups.contains(&group)
+    }
+
+    /// Whether `entry` itself is marked Hidden from Agents. It is out of reach too when its
+    /// Group is, which [`in_hidden_group`](crate::in_hidden_group) says.
+    pub fn entry_marked_hidden(&self, entry: EntryId) -> bool {
+        self.hidden_entries.contains(&entry)
+    }
+
     /// The Agent pairings, revoked ones left out, by name.
     pub fn pairings(&self) -> &[AgentPairing] {
         &self.pairings
@@ -598,6 +719,13 @@ impl AgentSettings {
             .find(|pairing| pairing.credential().accepts_token(token))
     }
 
+    /// The pairing whose token's [`token_hash`] is `hash`, if one is.
+    pub fn pairing_with_token_hash(&self, hash: &str) -> Option<&AgentPairing> {
+        self.pairings
+            .iter()
+            .find(|pairing| pairing.credential().has_token_hash(hash))
+    }
+
     /// The Agent pairing an OAuth client registered with a Headless host pairs as, if one does.
     pub fn pairing_with_oauth_client(&self, client: &str) -> Option<&AgentPairing> {
         self.pairings.iter().find(|pairing| {
@@ -612,6 +740,8 @@ impl AgentSettings {
         self.agent_group
     }
 
+    /// The Default agent policy, ask or deny. A Vault an older keefast set to always allow reads
+    /// as ask.
     pub fn default_agent_policy(&self) -> DefaultAgentPolicy {
         self.default_agent_policy
     }
@@ -627,11 +757,21 @@ pub trait AgentSettingsExt {
     fn set_agent_group(&mut self, vault: VaultId, group: GroupId)
     -> Result<(), AgentSettingsError>;
 
+    /// Sets the Default agent policy: ask or deny, since it never allows.
     fn set_default_agent_policy(
         &mut self,
         vault: VaultId,
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError>;
+
+    /// Turns a Default agent policy of always allow, as an older keefast stored it, into
+    /// Standing approvals with no end date and the shells box unticked: one for each Agent
+    /// pairing on each of the outermost Groups it reaches among its own subgroup and the Groups
+    /// of its Pairing scope, where it has no item for that Group yet, dated from when always
+    /// allow was stored. The policy becomes ask. Run it whenever a Vault
+    /// becomes usable by Agents, on opening it and after each Merge. Whether it changed the
+    /// Vault, which then has unsaved changes; once done, it changes nothing.
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError>;
 
     /// Adds an Agent pairing with a new id. Its name must not be empty.
     fn add_agent_pairing(
@@ -675,6 +815,18 @@ pub trait AgentSettingsExt {
     ) -> Result<CreatedAgentPairing, AgentSettingsError> {
         self.create_pairing(vault, PairingKind::Gateway, name, scope, can_write)
     }
+
+    /// Creates an Agent pairing called `name` that proves itself with `credential`, with its own
+    /// subgroup as [`Self::create_agent_pairing`] makes one: for a token made and handed over
+    /// before the pairing exists, as a pairing request's is.
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError>;
 
     /// Creates an Agent pairing called `name` for the OAuth client `client`, whose tokens the
     /// Headless host it registered with keeps, with its own subgroup as
@@ -734,6 +886,14 @@ pub trait AgentSettingsExt {
         may_reveal: bool,
     ) -> Result<(), AgentSettingsError>;
 
+    /// Marks `entry` Always ask, or takes the mark off.
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
+    ) -> Result<(), AgentSettingsError>;
+
     /// Forgets the decision for `pairing` using `entry` with `agent_use`, so it asks again,
     /// or follows the Default agent policy.
     fn forget_agent_decision(
@@ -742,6 +902,24 @@ pub trait AgentSettingsExt {
         entry: EntryId,
         pairing: &AgentPairingId,
         agent_use: &AgentUse,
+    ) -> Result<(), AgentSettingsError>;
+
+    /// Marks `group` Hidden from Agents, or clears the mark: while marked, no pairing reaches
+    /// it, its subgroups or their Entries, whatever its Pairing scope says.
+    fn set_group_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        group: GroupId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError>;
+
+    /// Marks `entry` Hidden from Agents, or clears the mark: while marked, no pairing reaches
+    /// it, whatever its Pairing scope says.
+    fn set_entry_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
     ) -> Result<(), AgentSettingsError>;
 }
 
@@ -764,6 +942,10 @@ impl AgentSettingsExt for Workspace {
         policy: DefaultAgentPolicy,
     ) -> Result<(), AgentSettingsError> {
         Ok(self.set_vault_custom_data(vault, &[item(POLICY_KEY, policy.value())])?)
+    }
+
+    fn migrate_always_allow(&mut self, vault: VaultId) -> Result<bool, AgentSettingsError> {
+        always_allow::migrate(self, vault)
     }
 
     fn add_agent_pairing(
@@ -809,6 +991,27 @@ impl AgentSettingsExt for Workspace {
             },
         )?;
         Ok(CreatedAgentPairing { pairing, token })
+    }
+
+    fn create_agent_pairing_with(
+        &mut self,
+        vault: VaultId,
+        name: &str,
+        scope: Vec<GroupId>,
+        can_create: bool,
+        credential: AgentCredential,
+    ) -> Result<AgentPairing, AgentSettingsError> {
+        pair_in_subgroup(
+            self,
+            vault,
+            InSubgroup {
+                name,
+                scope,
+                can_create,
+                credential,
+                kind: PairingKind::Agent,
+            },
+        )
     }
 
     fn create_oauth_agent_pairing(
@@ -859,6 +1062,27 @@ impl AgentSettingsExt for Workspace {
             // stored with: a Group taken out of the scope leaves the list too, so that it never
             // reaches more than was left. None is added, so it never reaches more than before.
             stored.readable.retain(|group| scope.contains(group));
+            // A Standing approval on a Group the narrower scope no longer reaches is left empty,
+            // so a later wider scope doesn't bring it back. One on a Group out of reach already,
+            // as one in the Recycle Bin, isn't this change's to remove: it answers again once
+            // its Group is back.
+            let open = self
+                .readable_vault(vault)
+                .ok_or(EditVaultError::VaultNotOpen)?;
+            let narrowed = AgentPairing {
+                scope: scope.clone(),
+                ..pairing.clone()
+            };
+            let reaches = |pairing: &AgentPairing, group: GroupId| {
+                standing::reaches_group(open.vault(), pairing, settings.agent_group, group)
+            };
+            items.extend(
+                settings
+                    .standing_approvals(&pairing.id)
+                    .map(StandingApprovalItem::group)
+                    .filter(|group| reaches(pairing, *group) && !reaches(&narrowed, *group))
+                    .map(|group| standing::removed_item(&pairing.id, group)),
+            );
         }
         if stored.create != pairing.stored.create || stored.readable != pairing.stored.readable {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
@@ -881,8 +1105,14 @@ impl AgentSettingsExt for Workspace {
         let pairing = settings
             .pairing(pairing)
             .ok_or(AgentSettingsError::PairingNotFound)?;
-        let key = format!("{REVOKED_PREFIX}{}", pairing.id.0);
-        Ok(self.set_vault_custom_data(vault, &[item(key, pairing.name())])?)
+        // Its Standing approvals are left empty too, so none outlives it, though no later pairing
+        // could take them on: ids are never reused.
+        let mut items = standing::removed_items(&settings.standing_approvals, &pairing.id);
+        items.push(item(
+            format!("{REVOKED_PREFIX}{}", pairing.id.0),
+            pairing.name(),
+        ));
+        Ok(self.set_vault_custom_data(vault, &items)?)
     }
 
     fn remember_agent_decision(
@@ -945,6 +1175,23 @@ impl AgentSettingsExt for Workspace {
         Ok(())
     }
 
+    fn set_always_ask(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        always_ask: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        // Never marked and still not: nothing to write.
+        if settings.always_ask(entry) != always_ask {
+            let key = format!("{ALWAYS_ASK_PREFIX}{}", entry.to_hex());
+            self.set_vault_custom_data(vault, &[item(key, always_ask.to_string())])?;
+        }
+        Ok(())
+    }
+
     fn forget_agent_decision(
         &mut self,
         vault: VaultId,
@@ -962,6 +1209,44 @@ impl AgentSettingsExt for Workspace {
         let key = decision_key(entry, pairing, agent_use);
         Ok(self.set_vault_custom_data(vault, &[item(key, "")])?)
     }
+
+    fn set_group_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        group: GroupId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        // Never marked and still not: nothing to write.
+        if settings.group_marked_hidden(group) == hidden {
+            return Ok(());
+        }
+        let key = format!("{HIDDEN_GROUP_PREFIX}{}", group.to_hex());
+        Ok(self.set_vault_custom_data(vault, &[item(key, hidden_value(hidden))])?)
+    }
+
+    fn set_entry_hidden_from_agents(
+        &mut self,
+        vault: VaultId,
+        entry: EntryId,
+        hidden: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        if settings.entry_marked_hidden(entry) == hidden {
+            return Ok(());
+        }
+        let key = format!("{HIDDEN_ENTRY_PREFIX}{}", entry.to_hex());
+        Ok(self.set_vault_custom_data(vault, &[item(key, hidden_value(hidden))])?)
+    }
+}
+
+/// A Hidden from Agents item's value: `true`, or empty once the mark is cleared.
+fn hidden_value(hidden: bool) -> &'static str {
+    if hidden { "true" } else { "" }
 }
 
 /// A pairing to add in its own subgroup: a [`NewAgentPairing`] whose subgroup is named after it.

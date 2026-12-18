@@ -10,7 +10,8 @@ use std::sync::{Arc, MutexGuard};
 
 use keefast_agent::{
     AgentDecision, AgentError, AgentPrompt, AgentRequest, AgentSession, AgentSettingsExt, AgentUse,
-    Approval, AuditOutcome, DefaultAgentPolicy, SecretListing, SecretReference, UseSecrets,
+    Approval, AuditOutcome, DefaultAgentPolicy, SecretListing, SecretReference, StandingApproval,
+    StandingApprovalsExt, UseSecrets,
 };
 use keefast_core::{CustomField, EntryFields, EntryId, GroupId};
 use keefast_workspace::{Clipboard, UnsavedLock, VaultId, Workspace};
@@ -144,6 +145,39 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Gives the pairing a Standing approval on `group`, with no end date and the shells box
+    /// unticked, so it uses the Group's Entries without asking.
+    fn approve(&self, group: GroupId) {
+        let pairing = self.session.pairing().clone();
+        self.workspace()
+            .set_standing_approval(
+                self.vault,
+                &pairing,
+                StandingApproval {
+                    group,
+                    ends_at: None,
+                    shells: false,
+                },
+            )
+            .unwrap();
+    }
+
+    /// A Standing approval on `group` with its shells box ticked.
+    fn approve_shells_too(&self, group: GroupId) {
+        let pairing = self.session.pairing().clone();
+        self.workspace()
+            .set_standing_approval(
+                self.vault,
+                &pairing,
+                StandingApproval {
+                    group,
+                    ends_at: None,
+                    shells: true,
+                },
+            )
+            .unwrap();
+    }
+
     fn set_policy(&self, policy: DefaultAgentPolicy) {
         self.workspace()
             .set_default_agent_policy(self.vault, policy)
@@ -221,7 +255,6 @@ fn entries_outside_what_the_pairing_reads_never_appear() {
 #[test]
 fn a_group_given_outside_the_agent_group_is_listed_and_used_with_its_subgroups() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
     let dev = fixture.group(fixture.groups.root, "Dev");
     let github = fixture.group(dev, "GitHub");
     fixture.add(dev, "staging");
@@ -236,6 +269,7 @@ fn a_group_given_outside_the_agent_group_is_listed_and_used_with_its_subgroups()
     let personal = fixture.group(fixture.groups.root, "Personal");
     fixture.add(personal, "bank");
     fixture.give(vec![dev]);
+    fixture.approve(dev);
 
     let mut listed: Vec<String> = fixture
         .list()
@@ -262,7 +296,6 @@ fn a_group_given_outside_the_agent_group_is_listed_and_used_with_its_subgroups()
 #[test]
 fn the_whole_vault_lists_every_entry_but_the_recycle_bins() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
     let root = fixture.groups.root;
     let codex = fixture.groups.codex;
     fixture.add_entry(
@@ -280,6 +313,7 @@ fn the_whole_vault_lists_every_entry_but_the_recycle_bins() {
         .delete_entry(fixture.vault, deleted)
         .unwrap();
     fixture.give(vec![root]);
+    fixture.approve(root);
 
     let listed: Vec<String> = fixture
         .list()
@@ -314,9 +348,9 @@ fn the_whole_vault_lists_every_entry_but_the_recycle_bins() {
 fn after_a_merge_of_copies_that_each_made_a_recycle_bin_the_whole_vault_reaches_neither_bins_entries()
  {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
     let root = fixture.groups.root;
     fixture.give(vec![root]);
+    fixture.approve(root);
     let secret = |title: &str| {
         let entry = fixture.add_entry(
             root,
@@ -410,7 +444,6 @@ fn after_a_merge_of_copies_that_each_made_a_recycle_bin_the_whole_vault_reaches_
 #[test]
 fn a_path_is_ambiguous_only_among_the_entries_in_scope() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
     let dev = fixture.group(fixture.groups.root, "Dev");
     let other_dev = fixture.group(fixture.groups.root, "Dev");
     for (group, value) in [(dev, "in_scope"), (other_dev, "out_of_scope")] {
@@ -424,6 +457,7 @@ fn a_path_is_ambiguous_only_among_the_entries_in_scope() {
         );
     }
     fixture.give(vec![dev]);
+    fixture.approve(dev);
 
     assert_eq!(
         fixture
@@ -570,7 +604,7 @@ fn a_program_is_known_by_its_executables_name_wherever_it_is() {
 #[test]
 fn a_reference_to_a_secret_the_pairing_cant_read_is_unknown_and_named() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     let codex = fixture.groups.codex;
     let theirs = fixture.add(codex, "codex token");
     let root = fixture.groups.root;
@@ -592,7 +626,7 @@ fn a_reference_to_a_secret_the_pairing_cant_read_is_unknown_and_named() {
 #[test]
 fn a_path_that_matches_two_entries_is_ambiguous() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     fixture.add_secret("GitHub", "one");
     fixture.add_secret("GitHub", "two");
 
@@ -609,7 +643,7 @@ fn a_path_that_matches_two_entries_is_ambiguous() {
 #[test]
 fn a_reference_to_a_field_the_entry_lacks_or_without_a_field_is_refused() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     fixture.add_secret("GitHub", "ghp_token_value");
 
     assert_eq!(
@@ -641,22 +675,9 @@ fn allowing_gh_doesnt_allow_curl() {
         AgentError::NotAllowed {
             reference: "Agents/claude/GitHub#password".to_owned(),
             program: "curl".to_owned(),
+            shell: false,
         }
     );
-}
-
-#[test]
-fn a_remembered_deny_wins_over_an_allowing_default_agent_policy() {
-    let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
-    let github = fixture.add_secret("GitHub", "ghp_token_value");
-    fixture.decide(github, "gh", AgentDecision::Deny);
-
-    let error = fixture
-        .use_secrets(&["Agents/claude/GitHub#password"], &["gh"])
-        .unwrap_err();
-
-    assert!(matches!(error, AgentError::Denied { .. }), "{error:?}");
 }
 
 #[test]
@@ -672,17 +693,26 @@ fn without_a_decision_the_default_agent_policy_answers() {
     fixture.set_policy(DefaultAgentPolicy::Deny);
     let denied = fixture.use_secrets(&reference, &["gh"]).unwrap_err();
     assert!(matches!(denied, AgentError::Denied { .. }), "{denied:?}");
-    fixture.set_policy(DefaultAgentPolicy::Allow);
-    assert_eq!(
-        fixture.use_secrets(&reference, &["gh"]).unwrap(),
-        ["ghp_token_value"]
-    );
+    // Always allow, as an older keefast stored it, allows nothing by itself: it asks.
+    fixture
+        .workspace()
+        .set_vault_custom_data(
+            fixture.vault,
+            &[(
+                "keefast_DEFAULT_AGENT_POLICY".to_owned(),
+                "allow".to_owned(),
+            )],
+        )
+        .unwrap();
+    let asked = fixture.use_secrets(&reference, &["gh"]).unwrap_err();
+    assert!(matches!(asked, AgentError::NotAllowed { .. }), "{asked:?}");
+    assert_eq!(fixture.approver.prompts().len(), 2);
 }
 
 #[test]
-fn shells_and_interpreters_are_never_allowed_by_a_decision_or_the_default_agent_policy() {
+fn shells_and_interpreters_ask_under_a_standing_approval_without_its_shells_box() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     fixture.add_secret("GitHub", "ghp_token_value");
 
     for program in [
@@ -742,10 +772,427 @@ fn a_decision_for_a_shell_is_refused_and_not_remembered() {
     assert_eq!(settings.decisions_on(github).count(), 0);
 }
 
+/// Versions of listed shells and interpreters: a listed name, an optional `-`, then digits and
+/// dots, wherever the program is and whatever the platform adds to it.
+const VERSIONED: &[&str] = &[
+    "ruby3.2",
+    "php8.2",
+    "perl5.36",
+    "node20",
+    "node-20",
+    "tclsh8.6",
+    "bash5",
+    "ksh93",
+    "pip3",
+    "pip3.12",
+    "java21",
+    "go1.22.0",
+    "/usr/local/bin/python3.12",
+    "C:\\PHP\\PHP8.2.EXE",
+    "pythonw",
+    "luajit",
+];
+
+/// Programs that allowing amounts to allowing any program, as part of their ordinary job, which
+/// the list didn't know before issue #246.
+const RUN_ANY_PROGRAM: &[&str] = &[
+    // Shells.
+    "rbash",
+    "yash",
+    "oksh",
+    "loksh",
+    "pdksh",
+    "osh",
+    "ysh",
+    "ion",
+    "toybox",
+    // Interpreters, runtimes and their package runners.
+    "ts-node",
+    "tsx",
+    "pnpx",
+    "yarnpkg",
+    "corepack",
+    "erb",
+    "jruby",
+    "guile",
+    "racket",
+    "sbcl",
+    "clisp",
+    "ghci",
+    "runghc",
+    "runhaskell",
+    "ocaml",
+    "elixir",
+    "iex",
+    "erl",
+    "escript",
+    "groovy",
+    "jshell",
+    "java",
+    "scala",
+    "kotlin",
+    "clojure",
+    "clj",
+    "swift",
+    "dotnet",
+    "go",
+    "R",
+    "octave",
+    "nawk",
+    "expect",
+    "pip",
+    "pipenv",
+    "poetry",
+    "pdm",
+    "hatch",
+    "rye",
+    "conda",
+    "mamba",
+    "micromamba",
+    "pixi",
+    "pyenv",
+    "rbenv",
+    "nodenv",
+    "fnm",
+    "volta",
+    // Programs whose job is to start another.
+    "setsid",
+    "stdbuf",
+    "ionice",
+    "chroot",
+    "nsenter",
+    "flock",
+    "script",
+    "parallel",
+    "systemd-run",
+    "systemd-nspawn",
+    "runuser",
+    "setpriv",
+    "unshare",
+    "nix-shell",
+    "nix",
+    "socat",
+    "chrt",
+    "taskset",
+    "numactl",
+    "prlimit",
+    "fakeroot",
+    "faketime",
+    "bwrap",
+    "firejail",
+    "sandbox-exec",
+    "pkexec",
+    "run0",
+    "sg",
+    "unbuffer",
+    "tini",
+    "dumb-init",
+    "caffeinate",
+    "arch",
+    "ltrace",
+    "valgrind",
+    "perf",
+    "lldb",
+    "rlwrap",
+    "at",
+    "batch",
+    "entr",
+    "watchexec",
+    "hyperfine",
+    "xvfb-run",
+    "torsocks",
+    "proxychains",
+    "dtach",
+    "abduco",
+    "direnv",
+    "mise",
+    "asdf",
+    "runas",
+    "forfiles",
+    "mshta",
+    "rundll32",
+    "psexec",
+    "PsExec64.exe",
+    "schtasks",
+    "winrs",
+    "wt",
+    "conhost",
+    "git-bash",
+    // Remote and container launchers.
+    "mosh",
+    "rsh",
+    "autossh",
+    "sshpass",
+    "oc",
+    "crictl",
+    "ctr",
+    "buildah",
+    "docker-compose",
+    "podman-compose",
+    "flatpak",
+    "flatpak-spawn",
+    "toolbox",
+    "distrobox",
+    "lxc",
+    "incus",
+    "machinectl",
+    "vagrant",
+    // Task runners and build tools, which run what a project's files say.
+    "just",
+    "task",
+    "go-task",
+    "cargo",
+    "gradle",
+    "gradlew",
+    "gradlew.bat",
+    "mvn",
+    "mvnw",
+    "mvnw.cmd",
+    "ant",
+    "sbt",
+    "lein",
+    "mix",
+    "rebar3",
+    "rake",
+    "bundle",
+    "bundler",
+    "gem",
+    "composer",
+    "ninja",
+    "cmake",
+    "ctest",
+    "meson",
+    "bazel",
+    "bazelisk",
+    "buck",
+    "buck2",
+    "pants",
+    "tox",
+    "nox",
+    "invoke",
+    "scons",
+    "stack",
+    "cabal",
+    "opam",
+    "dune",
+    "zig",
+    "turbo",
+    "nx",
+    "lerna",
+    "grunt",
+    "gulp",
+    "bmake",
+    "nmake",
+    "msbuild",
+    // Editors, terminal multiplexers and terminals, which run commands as part of their job.
+    "vi",
+    "vim",
+    "nvim",
+    "view",
+    "ex",
+    "ed",
+    "vimdiff",
+    "gvim",
+    "emacs",
+    "emacsclient",
+    "tmux",
+    "screen",
+    "zellij",
+    "byobu",
+    "xterm",
+    "gnome-terminal",
+    "konsole",
+    "alacritty",
+    "kitty",
+    "wezterm",
+];
+
+/// Programs with a narrow job that only have an option to run another, and names that merely
+/// start like a listed one: they stay rememberable.
+const NARROW_JOB: &[&str] = &[
+    "sed",
+    "rsync",
+    "tar",
+    "curl",
+    "scp",
+    "sftp",
+    "psql",
+    "mysql",
+    "sqlite3",
+    "less",
+    "man",
+    "openssl",
+    "gh",
+    "nodemon",
+    "gitleaks",
+    "gopls",
+    "gofmt",
+    "javac",
+    "node_exporter",
+    "bashate",
+    "pipe",
+    "tasks",
+    "cargo-audit",
+];
+
+#[test]
+fn versions_of_shells_and_interpreters_and_programs_that_run_any_program_ask_every_time() {
+    let fixture = Fixture::new();
+    // A Standing approval without the shells box lets every other program use it unasked.
+    fixture.approve(fixture.own_group());
+    fixture.add_secret("GitHub", "ghp_token_value");
+
+    for program in VERSIONED.iter().chain(RUN_ANY_PROGRAM) {
+        let error = fixture
+            .use_secrets(&["Agents/claude/GitHub#password"], &[program, "--version"])
+            .unwrap_err();
+        assert!(
+            matches!(error, AgentError::NotAllowed { .. }),
+            "{program}: {error:?}"
+        );
+        let prompts = fixture.approver.prompts();
+        assert!(
+            !prompts.last().unwrap().can_remember,
+            "{program}'s prompt offered to remember"
+        );
+    }
+}
+
+#[test]
+fn a_decision_for_a_program_that_runs_any_program_is_refused() {
+    let fixture = Fixture::new();
+    let github = fixture.add_secret("GitHub", "ghp_token_value");
+    let pairing = fixture.session.pairing().clone();
+
+    for program in ["cargo", "just", "vim", "tmux", "node20", "setsid"] {
+        let error = fixture
+            .workspace()
+            .remember_agent_decision(
+                fixture.vault,
+                github,
+                &pairing,
+                &AgentUse::Program(program.to_owned()),
+                AgentDecision::Allow,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            keefast_agent::AgentSettingsError::NeverRemembered(program.to_owned())
+        );
+    }
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.decisions_on(github).count(), 0);
+}
+
+#[test]
+fn a_build_tool_asks_every_time_and_its_prompt_cant_be_remembered() {
+    let fixture = Fixture::new();
+    fixture.add_secret("crates.io", "cio_token_value");
+    let command = ["cargo", "publish"];
+    fixture.approver.answer(Approval::Allow { remember: true });
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    for _ in 0..2 {
+        assert_eq!(
+            fixture
+                .use_secrets(&["Agents/claude/crates.io#password"], &command)
+                .unwrap(),
+            ["cio_token_value"]
+        );
+    }
+
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.iter().all(|prompt| !prompt.can_remember));
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.decisions_on(fixture.entry("crates.io")).count(), 0);
+}
+
+#[test]
+fn a_program_with_a_narrow_job_is_remembered() {
+    let fixture = Fixture::new();
+    fixture.add_secret("GitHub", "ghp_token_value");
+
+    for (asked, program) in NARROW_JOB.iter().enumerate() {
+        fixture.approver.answer(Approval::Allow { remember: true });
+        for _ in 0..2 {
+            assert_eq!(
+                fixture
+                    .use_secrets(&["Agents/claude/GitHub#password"], &[program, "--version"])
+                    .unwrap(),
+                ["ghp_token_value"],
+                "{program}"
+            );
+        }
+        let prompts = fixture.approver.prompts();
+        assert_eq!(prompts.len(), asked + 1, "{program} asked twice");
+        assert!(prompts[asked].can_remember, "{program} can't be remembered");
+    }
+}
+
+/// Remembers `decision` for `program` as a keefast that didn't know it as a shell or
+/// interpreter wrote it into the Vault's custom data.
+fn remembered_before_it_was_listed(
+    fixture: &Fixture,
+    entry: EntryId,
+    program: &str,
+    decision: &str,
+) {
+    let key = format!(
+        "keefast_AGENT_DECISION_{}_{}_program:{program}",
+        entry.to_hex(),
+        fixture.session.pairing().as_str()
+    );
+    fixture
+        .workspace()
+        .set_vault_custom_data(fixture.vault, &[(key, decision.to_owned())])
+        .unwrap();
+    let settings = fixture.workspace().agent_settings(fixture.vault).unwrap();
+    assert_eq!(settings.decisions_on(entry).count(), 1);
+}
+
+#[test]
+fn an_allow_remembered_before_a_program_was_known_to_run_any_program_asks_instead() {
+    let fixture = Fixture::new();
+    let github = fixture.add_secret("GitHub", "ghp_token_value");
+    remembered_before_it_was_listed(&fixture, github, "cargo", "allow");
+
+    let error = fixture
+        .use_secrets(&["Agents/claude/GitHub#password"], &["cargo", "publish"])
+        .unwrap_err();
+
+    assert!(matches!(error, AgentError::NotAllowed { .. }), "{error:?}");
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+}
+
+#[test]
+fn a_deny_remembered_before_a_program_was_known_to_run_any_program_still_denies() {
+    // `bash` was always listed: a deny for it can only come from a keefast older still.
+    for program in ["just", "bash"] {
+        let fixture = Fixture::new();
+        // A Standing approval covering shells would let the program run unasked.
+        fixture.approve_shells_too(fixture.own_group());
+        let github = fixture.add_secret("GitHub", "ghp_token_value");
+        remembered_before_it_was_listed(&fixture, github, program, "deny");
+
+        let error = fixture
+            .use_secrets(&["Agents/claude/GitHub#password"], &[program, "deploy"])
+            .unwrap_err();
+
+        assert!(
+            matches!(error, AgentError::Denied { .. }),
+            "{program}: {error:?}"
+        );
+        assert!(fixture.approver.prompts().is_empty(), "{program} asked");
+    }
+}
+
 #[test]
 fn a_use_without_a_program_is_refused() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     fixture.add_secret("GitHub", "ghp_token_value");
 
     assert_eq!(
@@ -866,6 +1313,7 @@ fn a_use_that_would_ask_prompts_the_approver_with_the_pairing_the_entry_and_the_
             can_remember: true,
             host: None,
             reveal: false,
+            always_ask: false,
         }]
     );
 }
@@ -957,7 +1405,7 @@ fn with_no_approver_online_a_use_that_would_ask_is_denied_at_once_and_the_agent_
 #[test]
 fn a_shell_asks_every_time_and_its_prompt_cant_be_remembered() {
     let fixture = Fixture::new();
-    fixture.set_policy(DefaultAgentPolicy::Allow);
+    fixture.approve(fixture.own_group());
     fixture.add_secret("GitHub", "ghp_token_value");
     let command = ["bash", "-c", "gh auth status"];
     fixture.approver.answer(Approval::Allow { remember: true });

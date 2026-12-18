@@ -83,7 +83,9 @@ keefast-agent pairing revoke codex                      # its token stops workin
 **once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
 root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
 share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
-mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`.
+mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
+neither is a Group or an Entry marked **Hidden from Agents** in the desktop app, nor anything
+in such a Group: `--read` refuses a hidden Group, and `pairing list` doesn't name one.
 `--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
 that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
 pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
@@ -99,6 +101,130 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
 The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
 tags, field names and Secret references. Never values or any part of one, never notes, and
 nothing outside its scope.
+
+### Connecting a tool from another machine
+
+On the machine where the AI tool runs, `keefast-agent connect` asks the host for an Agent
+pairing and writes the tool's MCP config with its token, so nobody copies a token by hand. It
+needs only the `keefast-agent` command there, no keefast desktop and no Vault:
+
+```sh
+keefast-agent connect claude-code --host https://agents.example.com
+keefast-agent connect codex --host https://agents.example.com --ca /path/to/host-cert.pem --name "codex on the laptop"
+```
+
+The tools are `claude-code`, `codex`, `cursor`, `vscode` and `gemini-cli`. Claude Desktop starts
+its servers without the variables a host elsewhere needs, so it can only be connected to a Vault
+on its own computer. `--host` defaults to `KEEFAST_AGENT_URL` and `--ca` to `KEEFAST_AGENT_CA`;
+the address must be HTTPS unless the host is on the same machine, since the token comes back
+over it.
+
+1. `connect` first checks the tool's config: that it can be read, and changed as Connect changes
+   it. A config it couldn't write is refused before the host is asked anything.
+2. It asks the host for a pairing and prints a code, `Code: ABCD-EFGH`, which only `connect` is
+   told. The host offers the request to its [Approvers](#approvers), which show the tool, the
+   name asked for and the address the request came from, but never the code: those are what the
+   request says, and anyone who can reach the host can ask. To approve it, type the code
+   `connect` printed into the Approver; the host compares it with the request's own. A wrong code
+   grants nothing and the Approver says so, to try again; the fifth wrong code denies the request,
+   and `connect` says it was denied. Whoever didn't start a request has no code to type, so a
+   stranger's request can't be approved by habit. Denying takes no code.
+3. The Approver answers Connect's three questions: the **Pairing scope** (by default no Groups
+   beyond the pairing's own subgroup; or chosen Groups; or the Whole Vault; never a Group Hidden
+   from Agents, which the Approver shows but can't tick, and the host refuses), **Unattended**
+   (off by default; on, a Standing approval with no end date on the whole Pairing scope, as the
+   desktop's Connect gives it: on the own subgroup and each chosen Group, keeping only the
+   outermost and none Hidden from Agents), and, with Unattended, **also shells and
+   interpreters** (unticked by default). It may rename the pairing. A pairing made this way
+   can't create Entries.
+4. Once approved, the host hands a new token to `connect`, once, and keeps only its hash.
+   `connect` writes the tool's config as the desktop's Connect does, backing it up first, then
+   confirms to the host that it holds the token. Only then does the host make the pairing, as
+   the Approver chose. If the write fails, `connect` confirms nothing and no pairing is made.
+
+The confirmation names the token the config held before, if any, only by its SHA-256, as a Vault
+keeps a token: that token may be another host's, or a Vault's on the tool's machine, and never
+leaves the machine. The host uses the hash to name its own pairing, if the token is one of its
+own.
+
+If the host refuses the confirmation (its Vault was locked meanwhile, a Group chosen is gone, or
+the pairing couldn't be saved), it made no pairing. `connect` puts back the keefast server the
+config held before, as it was, or takes its own back out if there was none, and says which. If
+it can't, as when the config was changed meanwhile, it says so and names the backup of the
+config as it was. Only keefast's own refusal counts as one. A proxy's error or a dropped
+connection says nothing of whether the pairing was made, and a confirmation is safe to repeat,
+so `connect` asks again. If keefast never answers, `connect` leaves the config as written and
+says the pairing may or may not exist: `keefast-agent pairing list` on the host shows it if it
+does, and `keefast-agent pairing revoke "<name>"` removes it.
+
+**A pairing is in the Vault only once its requester has confirmed it holds the token.** Until
+then the host keeps the request, and the Approver's answer, in memory alone: a requester killed
+after approval, a connection dropped while waiting, a token nobody collects, or a host restarted
+in between leaves no pairing behind, and nothing to revoke. An approval waits for its requester
+to collect the token for the Approver timeout (60 seconds); a token collected waits five minutes
+for its confirmation. A token handed over and never confirmed opens nothing.
+
+A wait whose requester left goes on on the host for up to 20 seconds. If the approval lands
+meanwhile, that wait takes the token with it: the approval is wasted, nothing is paired, and the
+requester, asking again, is told to connect again.
+
+If the Vault can't be saved when the requester confirms, the host revokes the new pairing in
+memory at once and refuses the confirmation. The next save that succeeds still writes two
+things of it: its subgroup in the Agent group, empty, and its record marked revoked, which no
+token opens.
+
+Denied, expired at the Approver timeout (60 seconds, as a prompt), refused because no Approver
+is online, or the Vault locked: `connect` says which, exits non-zero, and writes nothing. If
+the tool's config held another keefast server, `connect` says so: the Agent pairing of this
+host whose token it held is still there, beside the new one, its token now only in the config's
+backup, and `connect` says how to revoke it (`keefast-agent pairing revoke "<name>"`, or in the
+Vault's settings).
+
+The request is bound to a secret `connect` makes and never shows: only the SHA-256 of it is sent
+with the request. The token is handed, once, only to whoever proves it has the secret; a second
+ask gets nothing, and a newer wait for the same request replaces an older one. The confirmation
+needs the secret and the token both. The tool, the name and the request's other fields can't
+widen what the Approver grants. The name asked for is cut to 64 characters and stripped of
+anything that isn't printable text before an Approver sees it or it names a pairing:
+bidirectional and zero-width characters, the rest of Unicode's format characters and
+default-ignorable code points, letters that show as blank (the Hangul fillers, the blank Braille
+pattern), and controls. With nothing visible left, the pairing is named after the tool. A request
+keefast can't read, or for a tool it doesn't connect, is refused (400) before anything of the
+host is looked at, so it learns nothing of the host's state. The host never repeats what a
+request sent in its answers.
+
+The host keeps at most four requests waiting, and one per source address; it forgets each that
+nobody answers at the Approver timeout. The source address is the peer's, or, when the peer is on
+loopback (a proxy such as `tailscale serve` on the same machine), the one its `X-Forwarded-For`
+names. Behind a proxy on another address, every requester shares that proxy's address, so only
+one request waits at a time; over IPv6 a requester can use many addresses, so only the total of
+four means anything.
+
+**A stranger can keep every slot taken.** Anyone who can reach the host with four addresses,
+or one IPv6 /64, can keep four requests waiting all the time. Real requests are then refused as
+too many, and every Approver shows four requests, until you turn pairing requests off or put the
+host out of the stranger's reach, as on a tailnet. None of them can be approved by mistake: their
+codes are only the stranger's.
+
+The request endpoints are `POST /connect/requests`, `/connect/requests/<id>/wait` and
+`/connect/requests/<id>/confirm`, on the address Agents use. They need no token. They take only
+`application/json` bodies of at most 4 KiB, and refuse any request with an `Origin` header, which
+a browser sends with every POST: no web page can ask, wait or confirm, one on a name that
+resolves to the host (DNS rebinding) included. They follow no redirects, nor does `connect`,
+which also never goes from HTTPS to HTTP.
+
+Pairing requests are on by default. `keefast-agent serve --no-pairing-requests` turns them off:
+the endpoints answer as if they weren't there, and `connect` says the host doesn't take pairing
+requests.
+
+**An Approver's token is worth more with pairing requests on.** Whoever holds one can ask for a
+pairing, approve it and collect it, so it can make an Agent pairing over the Whole Vault,
+Unattended, with shells and interpreters, which outlives the Approver's revocation. Before,
+an Approver could only answer prompts, and approve OAuth clients into subgroups of the Agent
+group. Keep Approver tokens as you keep the Vault's Master key, revoke a lost one at once and
+check the pairings it may have made, or turn pairing requests off.
+
+`pairing add`, on the host, still makes a pairing without asking anyone.
 
 ### Pairing by OAuth
 
@@ -119,7 +245,9 @@ Approve that code either
   ```
 
   Without `--name`, the pairing is named as the client calls itself. Here `--read` names a
-  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. To
+  subgroup of the Agent group, such as `shared`, and `--write` works as for `pairing add`. A
+  subgroup Hidden from Agents is refused here as `--read` refuses it there, and the Approver's
+  dialog doesn't offer it. To
   give an OAuth-paired Agent Groups elsewhere, or the whole Vault, change its scope afterwards in
   Vault settings → Agents.
 
@@ -140,7 +268,8 @@ your proxy set them (Caddy does by default; with nginx, `proxy_set_header`), or 
 A Gateway pairing is for another program's vault, such as agentes-chat's, which resolves values
 for its own agents rather than using them through keefast: `keefast-agent pairing add --gateway
 <name>`. Its token works only at `/gateway/v1/`, never at `/mcp`, and it gets the values in its
-scope without a prompt. [Connecting agentes-chat](agentes-chat.md) covers it.
+scope without a prompt, except an Entry marked [Always ask](#always-ask), whose resolve is
+refused for now. [Connecting agentes-chat](agentes-chat.md) covers it.
 
 ## Self-signed certificates
 
@@ -175,17 +304,113 @@ through; it exits with 125 when keefast refuses or can't be reached. The values 
 `[redacted by keefast]` in the program's output, even when written in pieces. That is best
 effort: a program that encodes a value, or writes it to a file, gets past it.
 
-The host checks every use against the **Agent access decisions** for that pairing, Entry and
-program (by its executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`), then the
-Vault's **Default agent policy**. Approving `gh` doesn't approve `curl`. Shells and interpreters
-(`sh`, `bash`, `pwsh`, `cmd`, `python…`, `node`, `env`, `xargs`, …) can run anything, so no
-decision for them is ever remembered, and they always ask.
+The host decides every use of each Entry by these rules, in order; the first that answers
+decides:
 
-When neither answers, or the program is a shell or interpreter, the host asks its **Approvers**
-(below). With none connected, the use is denied at once, and `run` says why. A program can also
-be allowed ahead of time in the desktop app: open the Entry, and under **Agents** add the program
-for the pairing. The decision is saved in the Vault, and the host picks it up when it Merges the
-Vault file.
+1. **Always ask**, a mark on the Entry: every use asks, whatever comes after (see
+   [Always ask](#always-ask)).
+2. The **Agent access decision** remembered for that pairing, Entry and program (by its
+   executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`). Approving `gh` doesn't
+   approve `curl`, and a remembered deny wins over a Standing approval.
+3. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
+   carries one (see [Working unattended](#working-unattended)).
+4. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
+   itself; set it in keefast on a desktop, under Vault settings → Agents.
+
+Shells and interpreters can run anything, so no decision for them is ever remembered, and they ask
+unless a Standing approval with "also shells and interpreters" ticked covers them. That covers
+every program that allowing amounts to allowing any program, as part of its ordinary job: shells
+(`sh`, `bash`, `pwsh`, `cmd`, …), interpreters and their package runners (`python…`, `node`,
+`java`, `go`, `npx`, `pip`, …), programs that start another (`env`, `xargs`, `sudo`, `setsid`,
+`nix-shell`, …), remote and container launchers (`ssh`, `docker`, `kubectl`, …), task runners
+and build tools, which run what a project's files say (`make`, `npm`, `cargo`, `just`, `gradle`,
+…), and editors and terminal multiplexers (`vim`, `tmux`, …). A version of one, such as
+`ruby3.2` or `node-20`, is the same program. Programs with a narrow job that merely have an
+option to run another, such as `sed`, `rsync`, `curl`, `psql` or `openssl`, can be remembered;
+the prompt shows their whole command line. An allow remembered for a program before keefast
+knew it as one of these is ignored, and the use goes on to a Standing approval and the Default
+agent policy; a deny still denies.
+
+When nothing allows or denies the use, the host asks its **Approvers** (below). With none
+connected, the use is denied at once, and `run` says why: for a shell or an interpreter, that only
+a Standing approval with its shells box ticked lets it run unasked. When a use names Entries that
+are allowed without asking and one that is asked about, the others are decided again once the user
+answers, and nothing is handed out unless each is still allowed: an approval that ended, or was
+removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A
+program can also be allowed ahead of time in the desktop app: open the Entry, and under **Agents**
+add the program for the pairing (**+ Program**, or **+ Host** for an `http_request`). The decision
+is saved in the Vault, and the host picks it up when it Merges the Vault file.
+
+### Always ask
+
+A few secrets should be asked about every time, whatever was allowed before. In the desktop app,
+open the Entry and turn on **Agents → Always ask**. Every use of it by any pairing then asks an
+Approver: `run` and `http_request` each time, whatever Agent access decision is remembered for
+the program or host, allow or deny, whatever a Standing approval on its Group allows, with or
+without "also shells and interpreters", one migrated from always allow included, and whatever the
+Default agent policy says, ask or always deny. The prompt offers to allow once or deny, never to remember, and the decisions already
+remembered are kept for when you turn the mark off. With no Approver online, the use is denied at
+once. A `run` that names several Entries asks about each one marked Always ask; the others are
+decided as usual. The log records each such use as decided by Always ask. `reveal_secret` keeps
+its own rule ([below](#revealing-a-secret)), which the mark doesn't loosen, and an Entry that is
+also Hidden from Agents is unknown to every pairing, so nothing is asked about it.
+
+A [Gateway pairing](#gateway-pairings) can't be asked yet, so its resolve of an Entry marked
+Always ask is refused, as `not_found`, and logged as denied by Always ask; the gateway still lists
+the Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
+settings.
+
+## Working unattended
+
+An Agent that must work while nobody is at an Approver, such as a nightly job on another machine,
+needs a **Standing approval**. In keefast on a desktop, open Vault settings → Agents, and under
+the pairing choose **Standing approvals… → Add a Standing approval…**:
+
+- **Group**: one the pairing reaches, from its own subgroup to the Whole Vault. The approval
+  covers the Group's subgroups too.
+- **Ends after a day I choose**: the last day it allows. It stops at the end of that day in the
+  desktop's time zone, kept in the Vault as that instant, so a host in another time zone, or one
+  that never restarts, stops at the same moment. Without one, it lasts until you remove it.
+- **also shells and interpreters**: unticked by default, so a program keefast knows as a shell or
+  an interpreter (`bash`, `python`…) still asks. A program it doesn't recognise as one is covered
+  like any other.
+
+Then `run` and `http_request` use that Group's Entries without a prompt, even with no Approver
+online. A `run` naming secrets from several Groups goes ahead unasked only if each is allowed. A
+Standing approval never covers `reveal_secret`, which always asks, and never widens what the
+pairing reaches: it allows only Entries its scope already reaches. Narrowing the pairing's Pairing
+scope removes its approvals on the Groups it no longer reaches, so widening it again doesn't bring
+them back. An approval whose Group is moved out of reach, or to the Recycle Bin, is kept but allows
+nothing until the Group is back.
+
+Only the nearest Group carrying a Standing approval for the pairing counts. An approval on
+`Dev/CI` without the shells box, beside one on `Dev` with it, makes `bash` ask for `Dev/CI`'s
+Entries; an approval that ended on `Dev/CI` makes its Entries ask whatever `Dev`'s allows.
+An approval written by a later keefast that this one can't read in full allows nothing and,
+like an ended one, makes its Group's Entries ask; Vault settings shows it, to be removed.
+Removing an approval holds from the next request, once the host has Merged the Vault file. A
+removal is timed after the approval it removes, so it wins the Merge even when made on a machine
+whose clock is behind the one that gave the approval (ADR 0005, update 2026-12-17); only two
+changes made on copies that never saw each other's go by their clocks. An end date is checked
+against each host's own clock: a host whose clock is behind, or set back, treats an ended approval as live
+until its clock passes the end. Standing approvals live in the Vault, one per pairing and Group,
+so a Merge keeps those given on different desktops.
+
+A Vault an older keefast saved with a Default agent policy of always allow keeps working
+unattended. When the host unlocks it, and after any Merge that brings always allow back, each
+Agent pairing that isn't revoked gets a Standing approval with no end date and the shells box
+unticked on the outermost Groups it reaches among its own subgroup and the Groups of its scope: a
+Group inside another of them gets none, so a Whole Vault pairing gets one approval, on the top
+Group, and neither does a Group Hidden from Agents, which then asks once the mark is cleared. The policy becomes ask, and the host saves the Vault file at once. It never touches a Group
+the pairing already has an approval for, or had one removed from, and leaves Gateway pairings
+alone. What it writes is dated from when always allow was stored, so a change you made since, on
+any machine, wins over it in a Merge. Narrowing the pairing's scope later removes the approval on
+a Group it no longer reaches, and its own subgroup then asks: add an approval there if it should
+keep working unattended. Always allow never allows anything by itself.
+
+If the Vault file can't be saved, the host still decides each use by the migrated settings, but it
+can't lock until the Vault file is writable again: `keefast-agent lock` fails, and `status` says
+the host is locking.
 
 ## Using a secret in an HTTP request
 
@@ -250,7 +475,8 @@ what an Agent changed in the desktop app.
 An Approver is a desktop keefast paired with the host, which shows its prompts: the pairing, the
 Entry, and the whole command line. Allow or deny, once or remembered for that program; a
 remembered answer is saved in the Vault as an Agent access decision, so it reaches every host
-serving it, and the prompt doesn't come back. Shells and interpreters ask every time. A prompt
+serving it, and the prompt doesn't come back. Shells and interpreters ask every time, and so does
+an Entry marked [Always ask](#always-ask), whose prompt says so and offers no remembering. A prompt
 nobody answers within 60 seconds is denied. With several Approvers, the first answer wins and
 the others dismiss the prompt.
 
@@ -275,7 +501,31 @@ roots, unless you paste the host's own certificate under **Certificate** when ad
 [Self-signed certificates](#self-signed-certificates)).
 
 Approvers also see MCP clients asking to pair [by OAuth](#pairing-by-oauth), and approve them
-by typing the code the client's consent page shows.
+by typing the code the client's consent page shows, and tools on other machines asking to pair
+with [`keefast-agent connect`](#connecting-a-tool-from-another-machine), which they approve by
+typing the code `connect` printed: the host never sends it to an Approver, and refuses an
+approval without the right one. They answer at `POST /approver/pairing-requests/<id>`: `422`
+`wrong_code` for a wrong code, `409` `denied` for the fifth, which denies the request. The
+desktop marks a request it started itself (from **Connect…**, below) and shows it first:
+approving it sends that desktop's own code, so there is nothing to type, and takes a click, not
+Enter. Any other is marked as not started there and asks for the code; Enter in the code field
+approves, as nothing is granted without the right code. It says to deny a request you don't
+recognise, which needs no code, and, when more wait, that the code you have may be one of
+theirs; a wrong code typed then says so too. An Approver older
+than this ignores such a request, so `connect` waits until it expires: with only older Approvers
+online, it always does.
+
+A desktop that is an Approver for the host can also connect an AI tool on its own computer to
+the host: in **Vault settings → Agents → AI tools → Connect…**, choose the host under
+**Connect to**. It asks the host as `keefast-agent connect` does and shows the code, and the
+request comes to that desktop's own Approver dialog with the others, marked as started there:
+approving it there sends the code for you. On another Approver of the host, type the code the
+Connect dialog shows. It says
+before connecting what the tool's config holds, as Connect to a Vault does, and once connected
+revokes the Agent pairing of an unlocked Vault on that desktop whose token the config held,
+leaves a Gateway pairing's, and names a pairing of the host itself, which stays. The host's
+certificate, when you gave one, is kept beside `agent-hosts.json` as `agent-host-<id>.pem`, for
+the tool's config to point `KEEFAST_AGENT_CA` at, and removed with the host.
 
 Revoking an Approver stops its token at once for answers and new streams; a stream it holds open
 keeps showing prompts, which it can no longer answer, until it reconnects (within five minutes).
@@ -284,16 +534,29 @@ keeps showing prompts, which it can no longer answer, until it reconnects (withi
 
 Every list, use, `http_request`, `create_entry`, `store` and `reveal_secret` is recorded, with
 the time, the pairing, the Entry, the program (or an HTTP request's method and host, or the
-field stored or revealed), whether it was allowed and what decided it (a prompt's answer, a
-remembered decision, the Default agent policy), never a value, in `audit.log` in the state
+field stored or revealed), whether it was allowed and what decided it (a prompt's answer, the
+answer at an Always ask prompt, a remembered decision, a Standing approval, the Default agent
+policy), never a value, in `audit.log` in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
-writes are recorded too, with whom the gateway said they were for, marked unverified. The log is
+writes are recorded too, with whom the gateway said they were for, marked unverified. So is
+what became of each [pairing request](#connecting-a-tool-from-another-machine), never the token:
+an Approver's answer (`pairing_request`, approved or denied, with the Approver, and the tool and
+the address it came from, marked unverified; a request denied for too many wrong codes says so,
+never the code nor what was typed), and the pairing made once its requester confirmed
+(`pair`). Requests refused at once (no Approver online, the Vault locked, too many waiting) and
+requests nobody answered aren't recorded one by one, as anyone who reaches the host could send
+them. They are counted, and written as one record (`N pairing requests refused or left
+unanswered`): the first at once, then what was counted since once the hour is up, which `serve`
+checks every minute. Locking the Vault, or stopping `serve` (SIGTERM or Ctrl-C), writes what is
+counted at once, so none is lost. A request keefast can't read isn't counted. The log is
 append-only and readable only by the host's user. Read it over the admin socket:
 
 ```sh
 keefast-agent log              # the last 50 records
 keefast-agent log --lines 500
 ```
+
+A use no one was asked about reads `allowed by Standing approval`.
 
 or in keefast on an [Approver](#approvers), under **Settings → Agent hosts → Activity**, which
 filters it by pairing, Entry and outcome.
@@ -385,6 +648,7 @@ unlock` finds the host by itself.
 | `unattendedUnlock.keyFile` | `null` | Unlock at startup from this Key file, for a Vault whose Master key is the Key file alone. The Vault loses its protection at rest, and the host warns about it each time it starts. |
 | `auditLog.maxSize` | `"4M"` | The size the [audit log](#the-audit-log) is rotated at (`--log-max-size`). |
 | `auditLog.keep` | `4` | How many rotated audit log files are kept (`--log-keep`). |
+| `pairingRequests` | `true` | Takes [pairing requests](#connecting-a-tool-from-another-machine); off, `--no-pairing-requests`. |
 | `openFirewall` | `false` | Opens `listen`'s port. |
 | `extraArgs` | `[ ]` | More arguments for `keefast-agent serve`. |
 

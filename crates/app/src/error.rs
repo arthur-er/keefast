@@ -32,6 +32,9 @@ pub enum ErrorKind {
     WrongKey,
     /// What the user typed can't be used; `message` says why.
     Invalid,
+    /// The code the user typed isn't the one asked for, such as a pairing request's: what was
+    /// asked waits on, to type it again.
+    WrongCode,
     /// A Vault from that Vault file is open already.
     AlreadyOpen,
     /// The field to copy is empty, so nothing was copied.
@@ -115,12 +118,18 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
+            AgentSettingsError::NotInPairingScope => Self::invalid(
+                "A Standing approval goes on a Group this Agent reaches: give it the Group first.",
+            ),
+            AgentSettingsError::EndOutOfRange => {
+                Self::invalid("Choose a last day between 1970 and 2106.")
+            }
             AgentSettingsError::NotAHost(host) => Self::invalid(format!(
                 "{host} isn't a host: write a host name such as api.github.com, *. and a domain \
                  for its subdomains, or an IP address, without a port."
             )),
             AgentSettingsError::NeverRemembered(program) => Self::invalid(format!(
-                "{program} is a shell or interpreter, which can run anything, so keefast asks \
+                "{program} can run any program, as a shell or interpreter does, so keefast asks \
                  every time it is used and never remembers an answer."
             )),
         }

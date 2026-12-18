@@ -6,21 +6,36 @@
 //! of rules answers for both kinds of pairing, and the audit log can say which rule it was. The
 //! rules are tried in turn, and the first that answers decides:
 //!
-//! 1. An Agent access decision remembered for the Entry, the pairing and the program or host.
+//! 1. Always ask, a mark on the Entry: the user is asked, every time, and their answer is never
+//!    remembered. It wins over everything after it, the Default agent policy included, and
+//!    applies to a shell or an interpreter, and to a gateway's resolve, as to any other use.
+//! 2. An Agent access decision remembered for the Entry, the pairing and the program or host.
 //!    Shells and interpreters are never remembered, and a gateway's resolve names no program.
-//! 2. A Gateway pairing's Groups, which are its approval to resolve their Entries.
-//! 3. The Default agent policy, which can't allow a shell or an interpreter: those ask.
+//!    One may still have been remembered by a keefast that didn't yet know its program as a
+//!    shell or interpreter: its deny still holds, and its allow is ignored.
+//! 3. A Gateway pairing's Groups, which are its approval to resolve their Entries.
+//! 4. A Standing approval on the nearest Group, at or above the Entry, that carries one for the
+//!    pairing, in force by the Workspace's clock ([`crate::standing`]).
+//! 5. The Default agent policy, which never allows: it asks, or denies. A Vault an older keefast
+//!    set to always allow reads as ask until it is migrated to Standing approvals
+//!    ([`crate::always_allow`]).
 //!
-//! ADR 0016 puts Always ask before all of these, and Standing approvals, which a gateway's
-//! Groups become, before the Default agent policy; each is one more rule in [`decide`]'s chain.
+//! This is ADR 0016's order whole: Always ask, a remembered Agent access decision, a Standing
+//! approval, the Default agent policy, with a gateway's Groups standing in for the Standing
+//! approvals ADR 0016 gives them. Since Always ask answers first, a remembered deny, a Standing
+//! approval with or without its shells box (one migrated from always allow too), and a Default
+//! agent policy of deny all leave a marked Entry asked about, and the audit log names Always ask
+//! as the rule.
+//!
 //! `reveal_secret` keeps its own rule, in the session, since nothing allows a reveal ahead of
 //! time.
 
-use keefast_core::EntryId;
+use keefast_core::{EntryId, Timestamp};
 
 use crate::audit::DecidingRule;
 use crate::programs::is_shell_or_interpreter;
 use crate::scope::PairingScope;
+use crate::standing;
 use crate::{AgentDecision, AgentUse, DefaultAgentPolicy};
 
 /// A use of an Entry, as the decision sees it.
@@ -32,7 +47,7 @@ pub(crate) enum Use<'a> {
 }
 
 impl Use<'_> {
-    fn is_shell_or_interpreter(&self) -> bool {
+    pub(crate) fn is_shell_or_interpreter(&self) -> bool {
         matches!(self, Self::Agent(AgentUse::Program(program)) if is_shell_or_interpreter(program))
     }
 }
@@ -58,11 +73,29 @@ pub(crate) struct Decision {
 }
 
 /// Decides `used` of the Entry `entry` by the pairing whose scope is `scope`, as the Vault is
-/// now.
-pub(crate) fn decide(scope: &PairingScope<'_>, entry: EntryId, used: &Use<'_>) -> Decision {
-    remembered_decision(scope, entry, used)
+/// at `now`, the Workspace's time.
+pub(crate) fn decide(
+    scope: &PairingScope<'_>,
+    entry: EntryId,
+    used: &Use<'_>,
+    now: Timestamp,
+) -> Decision {
+    always_ask(scope, entry)
+        .or_else(|| remembered_decision(scope, entry, used))
         .or_else(|| gateway_groups(used))
+        .or_else(|| standing::decide(scope, entry, used, now))
         .unwrap_or_else(|| default_agent_policy(scope, used))
+}
+
+/// Always ask, for an Entry marked so: the user is asked, and the prompt doesn't offer to
+/// remember the answer, since the next use must ask again.
+fn always_ask(scope: &PairingScope<'_>, entry: EntryId) -> Option<Decision> {
+    scope.settings().always_ask(entry).then_some(Decision {
+        verdict: Verdict::Ask {
+            can_remember: false,
+        },
+        by: DecidingRule::AlwaysAsk,
+    })
 }
 
 /// The Agent access decision remembered for this use, if there is one.
@@ -74,13 +107,13 @@ fn remembered_decision(
     let Use::Agent(agent_use) = used else {
         return None;
     };
-    if used.is_shell_or_interpreter() {
-        return None;
-    }
     let verdict = match scope
         .settings()
         .decision(entry, scope.pairing().id(), agent_use)?
     {
+        // Remembered before keefast knew the program as a shell or interpreter: an allow would
+        // let it run anything unasked, so it is ignored, while a deny is as safe as it was.
+        AgentDecision::Allow if used.is_shell_or_interpreter() => return None,
         AgentDecision::Allow => Verdict::Allow,
         AgentDecision::Deny => Verdict::Deny,
     };
@@ -98,21 +131,19 @@ fn gateway_groups(used: &Use<'_>) -> Option<Decision> {
     })
 }
 
-/// The Default agent policy, when nothing else answered. A shell or an interpreter asks even
-/// where the policy allows, unless it denies everything, and the user's answer about one is
-/// never remembered.
+/// The Default agent policy, when nothing else answered: it denies, or asks, and the user's
+/// answer about a shell or an interpreter is never remembered. It never allows.
 fn default_agent_policy(scope: &PairingScope<'_>, used: &Use<'_>) -> Decision {
-    let shell = used.is_shell_or_interpreter();
-    let verdict = match scope.settings().default_agent_policy() {
-        DefaultAgentPolicy::Deny => Verdict::Deny,
-        DefaultAgentPolicy::Allow if !shell => Verdict::Allow,
-        DefaultAgentPolicy::Allow | DefaultAgentPolicy::Ask => Verdict::Ask {
-            can_remember: !shell,
+    match scope.settings().default_agent_policy() {
+        DefaultAgentPolicy::Deny => Decision {
+            verdict: Verdict::Deny,
+            by: DecidingRule::DefaultAgentPolicy,
         },
-    };
-    let by = match verdict {
-        Verdict::Ask { .. } => DecidingRule::Prompt,
-        Verdict::Allow | Verdict::Deny => DecidingRule::DefaultAgentPolicy,
-    };
-    Decision { verdict, by }
+        DefaultAgentPolicy::Ask => Decision {
+            verdict: Verdict::Ask {
+                can_remember: !used.is_shell_or_interpreter(),
+            },
+            by: DecidingRule::Prompt,
+        },
+    }
 }

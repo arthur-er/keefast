@@ -12,7 +12,7 @@ use std::sync::Arc;
 use keefast_agent::http::{BasicAuth, HopResponse, HttpRequest, HttpResponse, MAX_RESPONSE_BODY};
 use keefast_agent::{
     AgentDecision, AgentError, AgentRequest, AgentSession, AgentSettingsExt, AgentUse, Approval,
-    AuditOutcome, DefaultAgentPolicy,
+    AuditOutcome, StandingApproval, StandingApprovalsExt,
 };
 use keefast_core::{EntryFields, EntryId};
 use keefast_workspace::VaultId;
@@ -25,7 +25,8 @@ const TOKEN: &str = "ghp_the-github-token-value";
 const REDACTED: &str = "[redacted by keefast]";
 
 /// A Vault whose Agent group has a pairing, `claude`, with an Entry `GitHub` holding
-/// [`TOKEN`], allowed to go to `api.github.com`, and a Default agent policy of allow.
+/// [`TOKEN`], allowed to go to `api.github.com`, and a Standing approval on the pairing's own
+/// subgroup, so it is used without asking.
 struct Fixture {
     shared: Arc<SharedVault>,
     vault: VaultId,
@@ -59,8 +60,13 @@ impl Fixture {
         workspace
             .set_agent_allowed_hosts(vault, github, &["api.github.com".to_owned()])
             .unwrap();
+        let own = StandingApproval {
+            group: created.pairing.group(),
+            ends_at: None,
+            shells: false,
+        };
         workspace
-            .set_default_agent_policy(vault, DefaultAgentPolicy::Allow)
+            .set_standing_approval(vault, created.pairing.id(), own)
             .unwrap();
         let audit = Arc::new(MemoryAudit::default());
         let approver = FakeApprover::answering([]);
@@ -85,6 +91,21 @@ impl Fixture {
         self.shared
             .workspace()
             .set_agent_allowed_hosts(self.vault, self.github, &hosts)
+            .unwrap();
+    }
+
+    /// Removes the Standing approval, so each use asks, as the Default agent policy does.
+    fn ask_every_time(&self) {
+        let mut workspace = self.shared.workspace();
+        let pairing = self.session.pairing();
+        let own = workspace
+            .agent_settings(self.vault)
+            .unwrap()
+            .pairing(pairing)
+            .unwrap()
+            .group();
+        workspace
+            .remove_standing_approval(self.vault, pairing, own)
             .unwrap();
     }
 
@@ -206,11 +227,7 @@ fn a_host_the_entry_doesnt_allow_is_refused_without_sending_or_asking() {
     fixture
         .network
         .resolves("evil.example.com", &["93.184.216.34"]);
-    fixture
-        .shared
-        .workspace()
-        .set_default_agent_policy(fixture.vault, DefaultAgentPolicy::Ask)
-        .unwrap();
+    fixture.ask_every_time();
 
     for url in [
         "https://evil.example.com/steal",
@@ -506,11 +523,7 @@ fn an_unknown_reference_is_refused_as_in_run() {
 #[test]
 fn decisions_are_kept_per_host_and_a_prompt_shows_the_request_without_the_secret() {
     let fixture = Fixture::new();
-    fixture
-        .shared
-        .workspace()
-        .set_default_agent_policy(fixture.vault, DefaultAgentPolicy::Ask)
-        .unwrap();
+    fixture.ask_every_time();
     fixture.approver.answer(Approval::Allow { remember: true });
 
     fixture

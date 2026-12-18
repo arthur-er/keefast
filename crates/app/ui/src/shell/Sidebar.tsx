@@ -5,13 +5,13 @@
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Check, ChevronRight, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, FolderOpen, LayoutGrid, LayoutList, Lock,
+  Check, ChevronRight, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, EyeOff, FolderOpen, LayoutGrid, LayoutList, Lock,
   MousePointerClick, Plus, Save, Settings, Settings2, SlidersHorizontal, Trash2, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AppSettings, Color, EntrySummary, GroupId, GroupNode, Scope, VaultSummary } from "@/bindings";
-import { keys, useEntries, useGroups, useSettings, useWorkspace } from "@/api/queries";
+import { keys, useAgentSettings, useEntries, useGroups, useSettings, useWorkspace } from "@/api/queries";
 import {
   ColorDot, colorVar, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
   ContextMenuTrigger, GroupIcon, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, toast, Tooltip,
@@ -445,6 +445,7 @@ function dropGroup(moving: { vault: number; group: string }, vault: number, to: 
 
 function GroupItem({ vault, group, depth, twisty }: { vault: number; group: GroupNode; depth: number; twisty: ReactNode }) {
   const { state, actions } = useShell();
+  const hiddenFromAgents = useAgentSettings(vault).data?.hiddenGroups.includes(group.id) ?? false;
   const renaming = state.renamingGroup === `${vault}:${group.id}`;
   // Room on the left for the twisty, whether or not this Group has one.
   const inset = 22;
@@ -469,6 +470,13 @@ function GroupItem({ vault, group, depth, twisty }: { vault: number; group: Grou
       </span>
     </Tooltip>
   ) : null;
+  const hiddenMark = hiddenFromAgents ? (
+    <Tooltip content="Hidden from Agents: no Agent or Gateway pairing reaches this Group or anything in it">
+      <span className="vb-bmark is-hidden" aria-label="Hidden from Agents">
+        <EyeOff />
+      </span>
+    </Tooltip>
+  ) : null;
   return (
     <GroupDrop vault={vault} group={group}>
       <GroupContextMenu vault={vault} group={group}>
@@ -480,7 +488,14 @@ function GroupItem({ vault, group, depth, twisty }: { vault: number; group: Grou
             count={group.totalEntries || ""}
             depth={depth}
             inset={inset}
-            extra={mark}
+            extra={
+              mark || hiddenMark ? (
+                <>
+                  {mark}
+                  {hiddenMark}
+                </>
+              ) : null
+            }
             onDragStart={(event) => {
               // Only the Vault and the UUID: nothing of the Vault reaches another program.
               event.dataTransfer.setData(GROUP_TYPE, JSON.stringify({ vault, group: group.id }));

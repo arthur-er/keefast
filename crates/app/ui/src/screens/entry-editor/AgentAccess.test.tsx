@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +10,7 @@ const vault = vi.hoisted(() => ({
   decisions: [] as AgentDecisionView[],
   allowedHosts: [] as string[],
   agentsMayReveal: false,
+  alwaysAsk: false,
   toasts: [] as string[],
 }));
 
@@ -21,7 +22,12 @@ vi.mock("@/api", () => ({
       decisions: [...vault.decisions],
       allowedHosts: [...vault.allowedHosts],
       agentsMayReveal: vault.agentsMayReveal,
+      alwaysAsk: vault.alwaysAsk,
     })),
+    setEntryAlwaysAsk: vi.fn(async (_vault: number, _entry: string, alwaysAsk: boolean) => {
+      vault.alwaysAsk = alwaysAsk;
+      return null;
+    }),
     setEntryAgentsMayReveal: vi.fn(async (_vault: number, _entry: string, mayReveal: boolean) => {
       vault.agentsMayReveal = mayReveal;
       return null;
@@ -30,7 +36,7 @@ vi.mock("@/api", () => ({
       async (_vault: number, _entry: string, pairing: string, kind: "program" | "host", name: string, allow: boolean) => {
         if (name === "bash") throw new Error("bash is a shell or interpreter, which can run anything");
         vault.decisions = vault.decisions.filter((d) => !(d.pairing === pairing && d.kind === kind && d.name === name));
-        vault.decisions.push({ pairing, pairingName: "claude", kind, name, allow });
+        vault.decisions.push({ pairing, pairingName: "claude", kind, name, allow, neverRemembered: false });
         return null;
       },
     ),
@@ -71,6 +77,7 @@ beforeEach(() => {
   vault.decisions = [];
   vault.allowedHosts = [];
   vault.agentsMayReveal = false;
+  vault.alwaysAsk = false;
   vault.toasts = [];
 });
 
@@ -96,7 +103,7 @@ describe("The Entry editor's Agents section", () => {
   });
 
   it("turns an allowed program into a denied one, and forgets it", async () => {
-    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true }];
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
     show();
 
     fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
@@ -106,6 +113,34 @@ describe("The Entry editor's Agents section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forget" }));
     await waitFor(() => expect(screen.queryByText("Denied")).toBeNull());
     expect(api.forgetAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "program", "gh");
+  });
+
+  it("shows that an allow for a program keefast never remembers no longer applies, and only offers to forget it", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "cargo", allow: true, neverRemembered: true }];
+    show();
+
+    const row = (await screen.findByText("cargo")).closest(".ee-agent") as HTMLElement;
+    expect(within(row).getByText("Asks every time")).toBeTruthy();
+    expect(within(row).getByText("cargo can run any program: this allow no longer applies.")).toBeTruthy();
+    expect(within(row).queryByText("Allowed")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Forget" }));
+    await waitFor(() => expect(screen.queryByText("cargo")).toBeNull());
+    expect(api.forgetAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "program", "cargo");
+  });
+
+  it("keeps showing a deny for a program keefast never remembers, which still holds, and only offers to forget it", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "just", allow: false, neverRemembered: true }];
+    show();
+
+    const row = (await screen.findByText("just")).closest(".ee-agent") as HTMLElement;
+    expect(within(row).getByText("Denied")).toBeTruthy();
+    expect(within(row).getByText("just can run any program: this deny still holds.")).toBeTruthy();
+    expect(within(row).queryByText("Asks every time")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Forget" })).toBeTruthy();
   });
 
   it("shows why a shell can't be remembered and keeps the form open", async () => {
@@ -149,7 +184,7 @@ describe("The Entry editor's Agents section", () => {
   });
 
   it("allows a host ahead of time, and shows it apart from programs", async () => {
-    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true }];
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
     show();
 
     fireEvent.click(await screen.findByRole("button", { name: "Host" }));
@@ -194,5 +229,52 @@ describe("The Entry editor's Agents section", () => {
     fireEvent.click(mark);
 
     await waitFor(() => expect(api.setEntryAgentsMayReveal).toHaveBeenCalledWith(1, "e1", false));
+  });
+
+  it("marks the Entry Always ask, and takes the mark off", async () => {
+    show();
+
+    const mark = await screen.findByRole("switch", { name: "Always ask" });
+    expect(mark.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/your answer is never remembered/)).toBeTruthy();
+    fireEvent.click(mark);
+
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Always ask" }).getAttribute("aria-checked")).toBe("true"));
+    expect(api.setEntryAlwaysAsk).toHaveBeenLastCalledWith(1, "e1", true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Always ask" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Always ask" }).getAttribute("aria-checked")).toBe("false"));
+    expect(api.setEntryAlwaysAsk).toHaveBeenLastCalledWith(1, "e1", false);
+  });
+
+  it("says the Agent access decisions don't answer while the Entry is marked Always ask", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
+    vault.alwaysAsk = true;
+    show();
+
+    expect(await screen.findByText(/Always ask is on: these Agent access decisions are kept/)).toBeTruthy();
+    expect(screen.getByText("Allowed")).toBeTruthy();
+  });
+
+  it("still adds an Agent access decision ahead of time while the Entry is marked Always ask", async () => {
+    vault.alwaysAsk = true;
+    show();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Host" }));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "api.github.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(api.rememberAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "host", "api.github.com", false);
+  });
+
+  it("shows a marked Entry's section even when no Agent can read it any more, to take Always ask off", async () => {
+    vault.pairings = [];
+    vault.alwaysAsk = true;
+    show();
+
+    fireEvent.click(await screen.findByRole("switch", { name: "Always ask" }));
+
+    await waitFor(() => expect(api.setEntryAlwaysAsk).toHaveBeenCalledWith(1, "e1", false));
   });
 });

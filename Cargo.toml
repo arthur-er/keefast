@@ -60,6 +60,9 @@ hmac = "0.13"
 # Favicons come as ICO, PNG and more; only the formats sites use are read.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 interprocess = "2.4"
+# Connect (crates/agent/src/connect): edits the JSON-with-comments configs AI tools keep, changing
+# only the `keefast` server and keeping every other byte, comments included.
+jsonc-parser = { version = "0.34", features = ["cst", "serde", "serde_json"] }
 keyring = "4"
 libc = "0.2"
 notify = "8"
@@ -85,6 +88,8 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tiny_http = "0.12"
 toml = "1"
+# Connect edits Codex's config.toml in place, keeping its comments, order and formatting.
+toml_edit = "0.25"
 twofish = "0.8"
 ureq = "3"
 url = "2"
