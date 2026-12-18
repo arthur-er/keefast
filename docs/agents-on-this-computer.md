@@ -18,9 +18,9 @@ the AI tools. The dialog asks three things:
   Default agent policy is Always deny. On, the pairing gets a Standing approval with no end date
   on the Whole Vault, or on each Group ticked, or on its own subgroup when none is; never on a
   Group inside another ticked one, since the nearest approval counts, nor on one Hidden from
-  Agents. The approval's "also shells and interpreters" box stays unticked, so shells and
-  interpreters, `cargo` among them, still ask (or are refused under Always deny): tick it later
-  under **Standing approvals…** if you want that.
+  Agents. An Entry marked Always ask still asks. The approval's "also shells and interpreters"
+  box stays unticked, so shells and interpreters, `cargo` among them, still ask (or are refused
+  under Always deny): tick it later under **Standing approvals…** if you want that.
 
 keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
 taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`

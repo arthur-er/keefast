@@ -43,7 +43,7 @@ export function unattendedOffText(policy: AgentPolicy): string {
  * interpreter is left to the Default agent policy, as the shells box is unticked. */
 function unattendedOnText(policy: AgentPolicy): string {
   const shells = policy === "alwaysDeny" ? "Shells and interpreters are still refused, as this Vault's Default agent policy is Always deny" : "Shells and interpreters still ask";
-  return `, with no end date: it uses secrets there without asking you, but never reveals one. ${shells}: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
+  return `, with no end date: it uses secrets there without asking you, except an Entry marked Always ask, and never reveals one. ${shells}: tick “${SHELLS_LABEL}” in its Standing approvals to let them through.`;
 }
 
 /** Each AI tool Connect writes the config of, and whether it is connected to `vault`. Read
