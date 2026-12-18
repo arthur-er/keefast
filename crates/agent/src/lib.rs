@@ -23,6 +23,9 @@
 //! - `host`: the Headless host (`keefast-agent serve`); `serve`: its MCP endpoint at `/mcp`;
 //!   `listen`: where it listens, with what TLS; `trust`: which certificates clients trust.
 //! - `oauth`: the OAuth authorization server for MCP clients; `oauth_endpoint`: its HTTP side.
+//! - `pairing_request`: how a tool on another machine asks a Headless host for a pairing
+//!   (`keefast-agent connect`); `pairing_request_endpoint`: its HTTP side;
+//!   `pairing_request_client`: the requester's side, for the command and the desktop app.
 //! - `admin`: the admin socket `keefast-agent unlock`, `lock` and `status` use.
 //! - `local`: how `keefast-agent mcp`, `run` and `store` reach the desktop's in-app host.
 //! - `http` and `hosts`: `http_request`, and the hosts an Entry allows it to reach.
@@ -51,6 +54,10 @@ pub mod local;
 pub mod oauth;
 #[cfg(feature = "serve")]
 mod oauth_endpoint;
+pub mod pairing_request;
+pub mod pairing_request_client;
+#[cfg(feature = "serve")]
+mod pairing_request_endpoint;
 pub mod programs;
 pub mod run;
 mod scope;
@@ -82,7 +89,7 @@ pub use session::{
 pub use settings::{
     AgentAccessDecision, AgentCredential, AgentDecision, AgentPairing, AgentPairingId,
     AgentSettings, AgentSettingsError, AgentSettingsExt, AgentUse, CreatedAgentPairing,
-    DefaultAgentPolicy, NewAgentPairing, PairingKind, TOKEN_PREFIX,
+    DefaultAgentPolicy, NewAgentPairing, PairingKind, TOKEN_PREFIX, token_hash,
 };
 pub use standing::{
     LATEST_END, StandingApproval, StandingApprovalItem, StandingApprovalsExt, reaches_group,

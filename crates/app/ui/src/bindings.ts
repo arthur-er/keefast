@@ -639,6 +639,15 @@ export const commands = {
 	 *  away.
 	 */
 	answerAgentConsent: (host: string, id: string, approve: boolean, code: string, name: string, reads: string[], canCreate: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_consent", { host, id, approve, code, name, reads, canCreate })),
+	/**
+	 *  Answers the pairing request `id` from `host`, with the three Connect questions: the Groups
+	 *  of its Pairing scope besides its own subgroup (none for that alone, the root Group for the
+	 *  Whole Vault), and whether it works `unattended`, with Standing approvals that also cover
+	 *  shells and interpreters if `shells`. It is called `name`, or as it asked if empty. Approving
+	 *  takes the `code` `keefast-agent connect` printed, as typed, unless this desktop started the
+	 *  request: then it sends its own. Denying takes no code, and tells the requester so.
+	 */
+	answerAgentPairingRequest: (host: string, id: string, approve: boolean, code: string, name: string, scope: GroupId[], unattended: boolean, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_pairing_request", { host, id, approve, code, name, scope, unattended, shells })),
 	/**  The Activity of the Agent host `host`: its audit log's latest records, newest first. */
 	getAgentActivity: (host: string) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_agent_activity", { host })),
 	/**
@@ -659,6 +668,22 @@ export const commands = {
 	 *  of, and takes keefast out of its config. Ask the user first.
 	 */
 	disconnectAiTool: (vault: VaultId, tool: AiTool, pairing: string) => typedError<DisconnectedAiTool, ApiError>(__TAURI_INVOKE("disconnect_ai_tool", { vault, tool, pairing })),
+	/**
+	 *  Asks the Agent host `host` for an Agent pairing for `tool` on this machine, called `name`
+	 *  (the tool's name if empty), and gives the code to type into another Approver of the host.
+	 *  Its tool's config is checked first; nothing is written until `finish_ai_tool_pairing`.
+	 */
+	requestAiToolPairing: (host: string, tool: AiTool, name: string) => typedError<RequestedAiToolPairing, ApiError>(__TAURI_INVOKE("request_ai_tool_pairing", { host, tool, name })),
+	/**
+	 *  Waits for an Approver to answer the pairing request `request`, and writes the tool's config
+	 *  once it is approved. Denied, expired, or the host gone: nothing is written.
+	 */
+	finishAiToolPairing: (request: string) => typedError<ConnectedRemoteAiTool, ApiError>(__TAURI_INVOKE("finish_ai_tool_pairing", { request })),
+	/**
+	 *  Gives up on the pairing request `request`: it is denied if this desktop can still answer
+	 *  it, and nothing is written.
+	 */
+	cancelAiToolPairing: (request: string) => typedError<null, ApiError>(__TAURI_INVOKE("cancel_ai_tool_pairing", { request })),
 	getEntryHiddenFromAgents: (vault: VaultId, entry: EntryId) => typedError<EntryHiddenFromAgents, ApiError>(__TAURI_INVOKE("get_entry_hidden_from_agents", { vault, entry })),
 	/**  Marks the Entry Hidden from Agents, or clears the mark. */
 	setEntryHiddenFromAgents: (vault: VaultId, entry: EntryId, hidden: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_hidden_from_agents", { vault, entry, hidden })),
@@ -759,6 +784,17 @@ export type AgentActivityAction = "list" | "use" | "http_request" | "create" | "
 "create_login" | 
 /**  A Gateway pairing changing a login's username or password in its own subgroup. */
 "update_login" | 
+/**
+ *  An Approver's answer to a tool's pairing request (`keefast-agent connect`), or, with no
+ *  tool and no Approver, how many were refused at once or left unanswered since the last
+ *  such record.
+ */
+"pairing_request" | 
+/**
+ *  The Agent pairing made for an approved request, once its requester confirmed it holds
+ *  the token.
+ */
+"pair" | 
 /**  One a later host logs and this keefast doesn't know. */
 "other";
 
@@ -803,6 +839,12 @@ export type AgentActivityRecord = {
 	decidedBy: AgentActivityRule | null,
 	/**  Whom a Gateway said it was for, unverified. */
 	claimedFor: AgentActivityClaim | null,
+	/**  The tool a pairing request named: the requester's claim, unverified. */
+	tool: string | null,
+	/**  The address a pairing request came from, as the host saw it. */
+	source: string | null,
+	/**  The Approver that answered a pairing request. */
+	approver: string | null,
 };
 
 /**
@@ -1091,6 +1133,26 @@ export type ConnectedAiTool = {
 	shellFile: string | null,
 	/**
 	 *  What the user should know: why its shell doesn't get the token, the pairing it replaced,
+	 *  what the tool itself must do.
+	 */
+	notes: string[],
+};
+
+/**  A tool just connected to a Headless host. */
+export type ConnectedRemoteAiTool = {
+	/**  The Agent pairing the host made, by its name. */
+	pairingName: string,
+	hostName: string,
+	/**  The config written. */
+	configPath: string,
+	/**  Where the config's link leads, when it is one: the file the token was written to. */
+	linkTarget: string | null,
+	/**  The backups of the files keefast changed, as they were before. */
+	backups: string[],
+	/**  The file its shell gets the token from, if it does. */
+	shellFile: string | null,
+	/**
+	 *  What the user should know: the pairing it replaced, why its shell doesn't get the token,
 	 *  what the tool itself must do.
 	 */
 	notes: string[],
@@ -1436,6 +1498,11 @@ export type ErrorKind =
 "wrongKey" | 
 /**  What the user typed can't be used; `message` says why. */
 "invalid" | 
+/**
+ *  The code the user typed isn't the one asked for, such as a pairing request's: what was
+ *  asked waits on, to type it again.
+ */
+"wrongCode" | 
 /**  A Vault from that Vault file is open already. */
 "alreadyOpen" | 
 /**  The field to copy is empty, so nothing was copied. */
@@ -1905,6 +1972,49 @@ export type PendingAgentConsent = {
 };
 
 /**
+ *  A tool on another machine asking a Headless host for an Agent pairing (`keefast-agent
+ *  connect`), which this Approver approves with the code the requester printed: the oldest one
+ *  waiting, once no prompt does. The tool, the name and the address are what the
+ *  requester and the host say, unverified.
+ */
+export type PendingAgentPairingRequest = {
+	id: string,
+	/**  The Agent host asking, by its id and the name the user gave it. */
+	host: string,
+	hostName: string,
+	/**  The tool, by its id and its name: the requester's claim. */
+	tool: string,
+	toolName: string,
+	/**  The name the requester asked for: its claim, which the user may change. */
+	name: string,
+	/**  The address the request came from, as the host saw it. */
+	source: string | null,
+	/**
+	 *  The Groups of the host's Vault a Pairing scope can hold, in tree order from the root
+	 *  Group.
+	 */
+	groups: ScopeGroup[],
+	/**  The host's Agent group, if its Vault has one. */
+	agentGroup: GroupId | null,
+	/**
+	 *  The Groups of the host's Vault marked Hidden from Agents: no pairing reaches them or the
+	 *  Groups below them, so the scope picker offers none of them.
+	 */
+	hiddenGroups: GroupId[],
+	/**  When the host forgets it, in seconds since 1970 UTC. */
+	expires: number,
+	/**  How many pairing requests wait besides this one. */
+	more: number,
+	/**
+	 *  Whether this desktop asked for it, connecting a tool on this computer: approving it sends
+	 *  the code this desktop was given, with nothing to type. Any other came from another
+	 *  machine, or from someone else: approving it takes the code `keefast-agent connect`
+	 *  printed, typed, which no Approver is ever told.
+	 */
+	startedHere: boolean,
+};
+
+/**
  *  An Agent's use of a secret that a Headless host asks this Approver about: the oldest one
  *  waiting.
  */
@@ -2146,6 +2256,23 @@ export type RememberedAccessView = {
 
 /**  A pending browser request, by number. Answer the one in the snapshot. */
 export type RequestId = number;
+
+/**
+ *  A pairing request asked of a host: the code to type into another Approver of it, as this
+ *  desktop's own Approver dialog sends it itself.
+ */
+export type RequestedAiToolPairing = {
+	/**  The request, for `finish_ai_tool_pairing` and `cancel_ai_tool_pairing`. */
+	request: string,
+	hostName: string,
+	/**
+	 *  The code the host gave the request, as people read it: `ABCD-EFGH`. No Approver is told
+	 *  it.
+	 */
+	code: string,
+	/**  How many seconds the Approvers have to answer. */
+	secondsLeft: number,
+};
 
 /**
  *  A save or sync of a Vault failed; the Vault stays unsaved, and its status says so. The
@@ -2490,6 +2617,8 @@ export type WorkspaceSnapshot = {
 	pendingAgentPrompt: PendingAgentPrompt | null,
 	/**  The oldest MCP client an Agent host asks this Approver to let in by OAuth. */
 	pendingAgentConsent: PendingAgentConsent | null,
+	/**  The oldest tool on another machine an Agent host asks this Approver to pair. */
+	pendingAgentPairingRequest: PendingAgentPairingRequest | null,
 	/**  Seconds until what keefast copied is cleared from the clipboard, if it will be. */
 	clipboardClearsIn: number | null,
 	/**  Whether this build can reach Dropbox (it has an app key). */

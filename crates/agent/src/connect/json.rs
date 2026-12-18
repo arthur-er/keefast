@@ -6,7 +6,7 @@
 //! appended to its object, indented as the object's other properties are.
 
 use jsonc_parser::ParseOptions;
-use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use jsonc_parser::cst::{CstInputValue, CstNode, CstObject, CstRootNode};
 use serde_json::{Map, Value};
 
 /// What a tool's JSON may hold beyond plain JSON.
@@ -36,13 +36,25 @@ impl Dialect {
     }
 }
 
-/// A JSON value as Connect writes it: strings, lists and objects, with an object's keys in the
-/// order given, so what it writes reads as the tool's own documentation shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A JSON value as Connect writes it, with an object's keys in the order given, so what it
+/// writes reads as the tool's own documentation shows it. Connect's own servers are strings,
+/// lists and objects; the rest is for putting back what a config held before ([`kept`]).
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Json {
+    Null,
+    Bool(bool),
+    /// A number, as it was written.
+    Num(String),
     Str(String),
     List(Vec<Json>),
     Obj(Vec<(String, Json)>),
+}
+
+/// Never shows a value: one may be a token.
+impl std::fmt::Debug for Json {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Json(..)")
+    }
 }
 
 impl Json {
@@ -62,6 +74,9 @@ impl Json {
     /// The same value, as a tool reading it gets it.
     pub fn to_value(&self) -> Value {
         match self {
+            Self::Null => Value::Null,
+            Self::Bool(value) => Value::Bool(*value),
+            Self::Num(number) => serde_json::from_str(number).unwrap_or(Value::Null),
             Self::Str(string) => Value::String(string.clone()),
             Self::List(items) => Value::Array(items.iter().map(Self::to_value).collect()),
             Self::Obj(pairs) => Value::Object(
@@ -75,6 +90,9 @@ impl Json {
 
     fn input(&self) -> CstInputValue {
         match self {
+            Self::Null => CstInputValue::Null,
+            Self::Bool(value) => CstInputValue::Bool(*value),
+            Self::Num(number) => CstInputValue::Number(number.clone()),
             Self::Str(string) => CstInputValue::String(string.clone()),
             Self::List(items) => CstInputValue::Array(items.iter().map(Self::input).collect()),
             Self::Obj(pairs) => CstInputValue::Object(
@@ -90,6 +108,9 @@ impl Json {
     fn pretty(&self, indent: usize, out: &mut String) {
         let pad = |level: usize| "  ".repeat(level);
         match self {
+            Self::Null => out.push_str("null"),
+            Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Self::Num(number) => out.push_str(number),
             Self::Str(string) => {
                 out.push_str(&serde_json::to_string(string).expect("a string is plain JSON"));
             }
@@ -231,6 +252,65 @@ pub(super) fn edit(
         }
     }
     Ok(root.to_string())
+}
+
+/// The value at `at` then `key` in `text`, as it is written there, its keys in their order: what
+/// a config held, to put back as it was.
+pub(super) fn kept(
+    text: Option<&str>,
+    dialect: Dialect,
+    at: &[&str],
+    key: &str,
+) -> Result<Option<Json>, String> {
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let root = CstRootNode::parse(text, &dialect.options()).map_err(|error| error.to_string())?;
+    let Some(top) = root.object_value() else {
+        return Err("it isn't a JSON object".to_owned());
+    };
+    let Some(value) = object_at(&top, at, false)
+        .and_then(|object| object.get(key))
+        .and_then(|property| property.value())
+    else {
+        return Ok(None);
+    };
+    json_of(&value)
+        .map(Some)
+        .ok_or_else(|| format!("its {}.{key} can't be read", at.join(".")))
+}
+
+/// A node of the syntax tree as a [`Json`].
+fn json_of(node: &CstNode) -> Option<Json> {
+    if let Some(object) = node.as_object() {
+        return object
+            .properties()
+            .iter()
+            .map(|property| {
+                let name = property.name()?.decoded_value().ok()?;
+                Some((name, json_of(&property.value()?)?))
+            })
+            .collect::<Option<_>>()
+            .map(Json::Obj);
+    }
+    if let Some(array) = node.as_array() {
+        return array
+            .elements()
+            .iter()
+            .map(json_of)
+            .collect::<Option<_>>()
+            .map(Json::List);
+    }
+    if let Some(string) = node.as_string_lit() {
+        return string.decoded_value().ok().map(Json::Str);
+    }
+    if node.as_number_lit().is_some() {
+        return Some(Json::Num(node.to_string()));
+    }
+    if let Some(boolean) = node.as_boolean_lit() {
+        return Some(Json::Bool(boolean.value()));
+    }
+    node.as_null_keyword().map(|_| Json::Null)
 }
 
 /// The object at `at` below `top`, made where missing if `make`.

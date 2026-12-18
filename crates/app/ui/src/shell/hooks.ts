@@ -18,7 +18,8 @@ export function hasPendingRequest(snapshot: WorkspaceSnapshot | undefined): bool
     snapshot?.pendingAccess ||
     snapshot?.pendingLogin ||
     snapshot?.pendingAgentPrompt ||
-    snapshot?.pendingAgentConsent
+    snapshot?.pendingAgentConsent ||
+    snapshot?.pendingAgentPairingRequest
   );
 }
 

@@ -427,6 +427,74 @@ pub struct Connected {
     pub shell: Shell,
     /// What the user should know about this connection.
     pub notes: Vec<String>,
+    /// What the config and its shell's file held for keefast before, for [`put_back`].
+    before: Before,
+}
+
+/// What a tool's config, and its shell's file, held for keefast before a [`connect`]: the
+/// `keefast` server as it was written, or none, and the shell's variables Connect sets. It is
+/// what [`put_back`] puts back. Its `Debug` never shows a token.
+#[derive(Default)]
+struct Before {
+    server: Option<Kept>,
+    shell: Vec<(&'static str, Option<Json>)>,
+}
+
+/// A `keefast` server as a config had it written.
+enum Kept {
+    Json(Json),
+    Toml(toml_edit::Item),
+}
+
+/// The variables Connect sets in a tool's shell.
+const SHELL_VARIABLES: [&str; 3] = [TOKEN_VARIABLE, URL_VARIABLE, CA_VARIABLE];
+
+impl Before {
+    /// What `text`, the config at `place`, holds for keefast, and `tool`'s shell's own file.
+    fn of(
+        home: &Home,
+        tool: Tool,
+        place: &Place,
+        text: Option<&str>,
+    ) -> Result<Self, ConnectError> {
+        let mut before = Self::default();
+        match place.format {
+            Format::Json(dialect) => {
+                before.server = json::kept(text, dialect, SERVERS, SERVER_NAME)
+                    .map_err(unparseable(&place.path))?
+                    .map(Kept::Json);
+            }
+            Format::Toml => {
+                let document = codex::parse(text).map_err(unparseable(&place.path))?;
+                before.server = codex::server_item(&document, SERVER_NAME).map(Kept::Toml);
+                for name in SHELL_VARIABLES {
+                    let value = codex::shell_variable(&document, name).ok().flatten();
+                    before.shell.push((name, value.map(Json::Str)));
+                }
+            }
+        }
+        // A shell's file that can't be read isn't changed either: nothing to put back.
+        if let Some(shell_place) = tool.shell_place(home)
+            && let Format::Json(dialect) = shell_place.format
+            && let Ok(file) = files::open(&shell_place.path, &shell_place.boundary)
+        {
+            for name in SHELL_VARIABLES {
+                let value = json::kept(file.text.as_deref(), dialect, ENV, name)
+                    .ok()
+                    .flatten();
+                before.shell.push((name, value));
+            }
+        }
+        Ok(before)
+    }
+
+    /// What the shell had for `name`: nothing when it isn't known.
+    fn shell(&self, name: &str) -> Option<Json> {
+        self.shell
+            .iter()
+            .find(|(held, _)| *held == name)
+            .and_then(|(_, value)| value.clone())
+    }
 }
 
 impl std::fmt::Debug for Connected {
@@ -639,44 +707,48 @@ pub fn found(home: &Home, tool: Tool) -> Result<Option<Found>, ConnectError> {
     }))
 }
 
-/// Checks that `tool`'s config can be changed: that it leads nowhere outside its directory and
-/// reads as the tool reads it. What it holds for keefast, if anything, is returned.
+/// Checks that `tool`'s config can be changed: that it leads nowhere outside its directory,
+/// reads as the tool reads it, and would hold a `keefast` server reaching `target` once
+/// [`connect`] changed it, as when it names no key twice. Nothing is written. What it holds for
+/// keefast, if anything, is returned.
 pub fn check(home: &Home, tool: Tool, target: &Target) -> Result<Option<Found>, ConnectError> {
     if matches!(target, Target::HeadlessHost { .. }) && !tool.reaches_headless_host() {
         return Err(ConnectError::NoHeadlessHost(tool.name()));
     }
-    found(home, tool)
-}
-
-/// Adds the `keefast` server reaching `target` with `token` to `tool`'s config under `home`, or
-/// replaces the one there, keeping everything else; and gives the tool's shell the token where
-/// the tool allows it. The new text is read as the tool reads it before it is written: if it
-/// doesn't hold the server as it should, as when the file names a key twice, nothing is
-/// written. The In-app host's command must be there.
-///
-/// A shell's variables that can't be given, as in a settings file that can't be read, don't
-/// undo the server: the result says why the shell didn't get them.
-pub fn connect(
-    home: &Home,
-    tool: Tool,
-    target: &Target,
-    token: &str,
-) -> Result<Connected, ConnectError> {
-    if let Target::InAppHost { command, .. } = target
-        && !command.is_file()
-    {
-        return Err(ConnectError::NoCommand {
-            path: command.clone(),
-        });
-    }
-    let server = server(Some(tool), target, token)?;
-    let expected = server.to_value();
+    let found = found(home, tool)?;
     let place = tool.place(home);
     let file = files::open(&place.path, &place.boundary)?;
-    let replaced = match server_in(file.text.as_deref(), place.format, &place.path)? {
-        None => Replaced::Nothing,
-        Some(old) => token_in(&old).map_or(Replaced::WithoutToken, Replaced::Token),
-    };
+    // A token of the shape a real one has, which is never written.
+    edited(
+        tool,
+        &place,
+        file.text.as_deref(),
+        target,
+        "kfa_checking-the-config-only",
+    )?;
+    files::writable(&file)?;
+    Ok(found)
+}
+
+/// A config's new text, and what its tool's shell gets.
+struct Edited {
+    text: String,
+    shell: Shell,
+    notes: Vec<String>,
+}
+
+/// The text of `tool`'s config at `place`, now `text`, with the `keefast` server reaching
+/// `target` with `token`, and for Codex its shell's variables, read back as the tool reads it: if
+/// it doesn't hold the server as it should, as when the file names a key twice, an error.
+fn edited(
+    tool: Tool,
+    place: &Place,
+    text: Option<&str>,
+    target: &Target,
+    token: &str,
+) -> Result<Edited, ConnectError> {
+    let server = server(Some(tool), target, token)?;
+    let expected = server.to_value();
     let variables = target.shell_variables(token);
     let mut notes = Vec::new();
     let mut shell = match tool.shell() {
@@ -689,7 +761,7 @@ pub fn connect(
     };
     let text = match place.format {
         Format::Json(dialect) => json::edit(
-            file.text.as_deref(),
+            text,
             dialect,
             &[Edit {
                 at: SERVERS,
@@ -699,8 +771,7 @@ pub fn connect(
         )
         .map_err(unparseable(&place.path))?,
         Format::Toml => {
-            let mut document =
-                codex::parse(file.text.as_deref()).map_err(unparseable(&place.path))?;
+            let mut document = codex::parse(text).map_err(unparseable(&place.path))?;
             codex::set_server(&mut document, SERVER_NAME, Some(&server))
                 .map_err(unparseable(&place.path))?;
             let mut with_shell = document.clone();
@@ -726,8 +797,47 @@ pub fn connect(
     };
     let holds = server_in(Some(&text), place.format, &place.path)?;
     if holds.as_ref() != Some(&expected) {
-        return Err(ConnectError::NotEditable { path: place.path });
+        return Err(ConnectError::NotEditable {
+            path: place.path.clone(),
+        });
     }
+    Ok(Edited { text, shell, notes })
+}
+
+/// Adds the `keefast` server reaching `target` with `token` to `tool`'s config under `home`, or
+/// replaces the one there, keeping everything else; and gives the tool's shell the token where
+/// the tool allows it. The new text is read as the tool reads it before it is written: if it
+/// doesn't hold the server as it should, as when the file names a key twice, nothing is
+/// written. The In-app host's command must be there.
+///
+/// A shell's variables that can't be given, as in a settings file that can't be read, don't
+/// undo the server: the result says why the shell didn't get them.
+pub fn connect(
+    home: &Home,
+    tool: Tool,
+    target: &Target,
+    token: &str,
+) -> Result<Connected, ConnectError> {
+    if let Target::InAppHost { command, .. } = target
+        && !command.is_file()
+    {
+        return Err(ConnectError::NoCommand {
+            path: command.clone(),
+        });
+    }
+    let place = tool.place(home);
+    let file = files::open(&place.path, &place.boundary)?;
+    let replaced = match server_in(file.text.as_deref(), place.format, &place.path)? {
+        None => Replaced::Nothing,
+        Some(old) => token_in(&old).map_or(Replaced::WithoutToken, Replaced::Token),
+    };
+    let before = Before::of(home, tool, &place, file.text.as_deref())?;
+    let variables = target.shell_variables(token);
+    let Edited {
+        text,
+        mut shell,
+        mut notes,
+    } = edited(tool, &place, file.text.as_deref(), target, token)?;
     let mut backups = Vec::new();
     backups.extend(files::write(&file, &text, &home.backups_of(tool), true)?);
     if let Some(shell_place) = tool.shell_place(home) {
@@ -764,6 +874,7 @@ pub fn connect(
         replaced,
         shell,
         notes,
+        before,
     })
 }
 
@@ -805,17 +916,37 @@ fn give_shell(
 /// `keefast` server holding another token, or none, is left as it is: it isn't the connection
 /// being taken out. Each file is backed up before it is changed.
 pub fn disconnect(home: &Home, tool: Tool, ours: &dyn Fn(&str) -> bool) -> Disconnected {
+    restore(home, tool, ours, &Before::default())
+}
+
+/// Undoes `connected`, the Connect of `tool` under `home` with `token`: puts back the `keefast`
+/// server its config held before, as it was written, or takes the server out if there was none,
+/// and puts the shell's variables back as they were. Only keefast's entries are touched, and
+/// only while they still hold `token`: anything else changed in the files since is kept, and a
+/// `keefast` server holding another token is left as it is ([`Removal::Elsewhere`]). Each file is
+/// backed up before it is changed.
+pub fn put_back(home: &Home, tool: Tool, connected: &Connected, token: &str) -> Disconnected {
+    restore(home, tool, &|held| held == token, &connected.before)
+}
+
+/// Takes keefast's entries out of `tool`'s files under `home` where `ours` accepts the token they
+/// hold, putting back what `before` says was there.
+fn restore(home: &Home, tool: Tool, ours: &dyn Fn(&str) -> bool, before: &Before) -> Disconnected {
     let place = tool.place(home);
     let is_ours = |token: Option<Zeroizing<String>>| token.is_some_and(|token| ours(&token));
     match place.format {
         Format::Json(dialect) => {
+            let server = match &before.server {
+                Some(Kept::Json(server)) => Some(server.clone()),
+                _ => None,
+            };
             let config = remove_from_json(
                 home,
                 tool,
                 &place,
                 dialect,
                 SERVERS,
-                &[SERVER_NAME],
+                &[(SERVER_NAME, server)],
                 &|document| {
                     json::get(document, SERVERS, SERVER_NAME)
                         .map(|server| is_ours(token_in(server)))
@@ -831,7 +962,7 @@ pub fn disconnect(home: &Home, tool: Tool, ours: &dyn Fn(&str) -> bool) -> Disco
                     &shell_place,
                     dialect,
                     ENV,
-                    &[TOKEN_VARIABLE, URL_VARIABLE, CA_VARIABLE],
+                    &SHELL_VARIABLES.map(|name| (name, before.shell(name))),
                     &|document| {
                         json::get(document, ENV, TOKEN_VARIABLE).map(|token| {
                             is_ours(token.as_str().map(|token| Zeroizing::new(token.to_owned())))
@@ -841,19 +972,19 @@ pub fn disconnect(home: &Home, tool: Tool, ours: &dyn Fn(&str) -> bool) -> Disco
             });
             Disconnected { config, shell }
         }
-        Format::Toml => disconnect_codex(home, tool, &place, &is_ours),
+        Format::Toml => disconnect_codex(home, tool, &place, &is_ours, before),
     }
 }
 
-/// Removes `keys` from the object at `at` of a JSON file, when `ours` says what is there is
-/// ours: `Some(true)`. `None` is nothing there.
+/// Sets each of `values` in the object at `at` of a JSON file, removing those that are `None`,
+/// when `ours` says what is there is ours: `Some(true)`. `None` is nothing there.
 fn remove_from_json(
     home: &Home,
     tool: Tool,
     place: &Place,
     dialect: Dialect,
     at: &[&str],
-    keys: &[&str],
+    values: &[(&str, Option<Json>)],
     ours: &dyn Fn(&serde_json::Map<String, Value>) -> Option<bool>,
 ) -> Removal {
     let removed = (|| {
@@ -878,18 +1009,23 @@ fn remove_from_json(
             }
             Some(true) => {}
         }
-        let mut edits: Vec<Edit<'_>> = keys
+        let mut edits: Vec<Edit<'_>> = values
             .iter()
-            .map(|key| Edit {
+            .map(|(key, value)| Edit {
                 at,
                 key,
-                value: None,
+                value: value.clone(),
             })
             .collect();
         // An object left empty goes too, so the file is as it was before Connect added it.
+        let removed = |key: &str| {
+            values
+                .iter()
+                .any(|(name, value)| *name == key && value.is_none())
+        };
         let emptied = json::get(&document, &at[..at.len() - 1], at[at.len() - 1])
             .and_then(Value::as_object)
-            .is_some_and(|object| object.keys().all(|key| keys.contains(&key.as_str())));
+            .is_some_and(|object| object.keys().all(|key| removed(key)));
         if emptied {
             edits.push(Edit {
                 at: &at[..at.len() - 1],
@@ -920,6 +1056,7 @@ fn disconnect_codex(
     tool: Tool,
     place: &Place,
     is_ours: &dyn Fn(Option<Zeroizing<String>>) -> bool,
+    before: &Before,
 ) -> Disconnected {
     let file = match files::open(&place.path, &place.boundary) {
         Ok(file) => file,
@@ -963,17 +1100,26 @@ fn disconnect_codex(
     let server_ours = server.as_ref().map(|server| is_ours(token_in(server)));
     let shell_ours = shell_token.map(|token| is_ours(Some(Zeroizing::new(token))));
     if server_ours == Some(true) {
-        let _ = codex::set_server(&mut document, SERVER_NAME, None);
+        let server = match &before.server {
+            Some(Kept::Toml(server)) => Some(server),
+            _ => None,
+        };
+        if let Err(reason) = codex::put_server_item(&mut document, SERVER_NAME, server) {
+            return Disconnected {
+                config: Removal::Failed(unparseable(&place.path)(reason)),
+                shell: None,
+            };
+        }
     }
     if shell_ours == Some(true) {
-        let _ = codex::set_shell_variables(
-            &mut document,
-            &[
-                (TOKEN_VARIABLE, None),
-                (URL_VARIABLE, None),
-                (CA_VARIABLE, None),
-            ],
-        );
+        let variables = SHELL_VARIABLES.map(|name| {
+            let value = match before.shell(name) {
+                Some(Json::Str(value)) => Some(value),
+                _ => None,
+            };
+            (name, value)
+        });
+        let _ = codex::set_shell_variables(&mut document, &variables);
     }
     let outcome = |ours: Option<bool>, backup: &Option<PathBuf>| match ours {
         None => not_there(),

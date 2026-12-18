@@ -13,16 +13,29 @@
 //! 2026-11-17 "OAuth"): those consents wait here too, after the prompts, since a use blocks an
 //! Agent for at most a minute and a consent waits ten. Approving one needs the code its consent
 //! page shows, which the user types; a wrong code leaves it waiting.
+//!
+//! And a host asks its Approvers to approve a tool on another machine asking for an Agent
+//! pairing, `keefast-agent connect` (ADR 0016 "Narrow by default"): those pairing requests wait
+//! here after the prompts and before the consents, as they expire with the prompts' timeout. The
+//! Approver is never told such a request's code: the user types the one the requester printed,
+//! which the host checks, and answers the three Connect questions; for a request this desktop
+//! started, it sends its own code. This desktop asks a host for one too, to connect a tool on this
+//! machine to that host; it holds such a request's verifier until it is answered.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use keefast_agent::approver::{APPROVER_TOKEN_PREFIX, ApproverAnswer};
 use keefast_agent::approver_client::{
     ActivityError, AgentHost, AnswerPromptError, ApproverClient, ApproverClientEvent,
-    agent_activity, answer_consent, answer_prompt,
+    PairingRequestAnswerError, agent_activity, answer_consent, answer_pairing_request,
+    answer_prompt,
 };
+use keefast_agent::connect::{Target, Tool};
+use keefast_agent::pairing_request::{PairingRequestAnswer, PairingRequestPrompt};
+use keefast_agent::pairing_request_client::{PairingRequest, RemoteHost};
 use keefast_agent::{AgentPrompt, AuditRecord, ConsentAnswer, ConsentPrompt};
 use keefast_workspace::SecretStore;
 use secrecy::{ExposeSecret, SecretString};
@@ -41,6 +54,10 @@ pub struct AgentHosts {
     hosts: Vec<Host>,
     prompts: Vec<WaitingPrompt>,
     consents: Vec<WaitingConsent>,
+    pairing_requests: Vec<WaitingPairingRequest>,
+    /// The pairing requests this desktop made, to connect a tool here to a host, until answered:
+    /// at most [`MAX_REQUESTED`].
+    requested: Vec<Requested>,
     /// The prompt last put to the user, so each new one brings keefast to the front once.
     shown: Option<String>,
     /// Whether hosts are connected to; tests hand prompts in themselves.
@@ -103,6 +120,44 @@ pub struct WaitingConsent {
     pub expires: SystemTime,
 }
 
+/// A tool on another machine asking a host for an Agent pairing, waiting for the user.
+#[derive(Debug, Clone)]
+pub struct WaitingPairingRequest {
+    pub host: String,
+    pub host_name: String,
+    pub id: String,
+    pub request: PairingRequestPrompt,
+    /// When the host forgets it if nobody approves it.
+    pub expires: SystemTime,
+}
+
+/// How many pairing requests this desktop keeps while they wait: a request past them is given up
+/// on, the oldest first.
+pub(crate) const MAX_REQUESTED: usize = 4;
+
+/// A pairing request this desktop made to a host, to connect `tool` on this machine to it.
+pub(crate) struct Requested {
+    pub tool: Tool,
+    /// The host, by its id and the name the user gave it.
+    pub host: String,
+    pub host_name: String,
+    /// The host as the tool's config reaches it.
+    pub target: Target,
+    /// Set when the user gave up on it: whatever is approved after is neither written nor
+    /// confirmed, so the host makes no pairing.
+    pub cancelled: Arc<AtomicBool>,
+    pub request: Arc<PairingRequest>,
+    pub asked: Instant,
+}
+
+impl Requested {
+    /// Whether the host has forgotten it, answered or not.
+    fn over(&self) -> bool {
+        self.asked.elapsed()
+            > Duration::from_secs(u64::from(self.request.seconds_left)) + Duration::from_secs(60)
+    }
+}
+
 /// A host as Settings shows it: never its token.
 #[derive(Debug, Clone)]
 pub struct HostView {
@@ -124,6 +179,8 @@ impl AgentHosts {
             hosts: Vec::new(),
             prompts: Vec::new(),
             consents: Vec::new(),
+            pairing_requests: Vec::new(),
+            requested: Vec::new(),
             shown: None,
         }
     }
@@ -171,6 +228,112 @@ impl AgentHosts {
             .count()
     }
 
+    /// The pairing request to put to the user once no prompt waits: the oldest still waiting
+    /// that this desktop started, else the oldest still waiting.
+    pub fn front_pairing_request(&self) -> Option<&WaitingPairingRequest> {
+        let now = SystemTime::now();
+        let live = || {
+            self.pairing_requests
+                .iter()
+                .filter(move |request| request.expires > now)
+        };
+        live()
+            .find(|request| self.started_here(request))
+            .or_else(|| live().next())
+    }
+
+    /// Whether this desktop asked for `waiting`, to connect a tool on this machine: any other
+    /// came from somewhere else, whatever it claims.
+    pub fn started_here(&self, waiting: &WaitingPairingRequest) -> bool {
+        self.requested_from(&waiting.host, &waiting.id).is_some()
+    }
+
+    /// The pairing request `id` this desktop made of the host `host`: a host's ids are its own,
+    /// so another host may offer one under the same id.
+    pub(crate) fn requested_from(&self, host: &str, id: &str) -> Option<&Requested> {
+        self.requested
+            .iter()
+            .find(|requested| requested.host == host && requested.request.id == id)
+    }
+
+    /// Keeps `requested` until it is answered, forgetting those the host has, and giving up on
+    /// the oldest past [`MAX_REQUESTED`].
+    pub(crate) fn keep_requested(&mut self, requested: Requested) {
+        self.requested.retain(|kept| !kept.over());
+        while self.requested.len() >= MAX_REQUESTED {
+            let oldest = self.requested.remove(0);
+            oldest.cancelled.store(true, Ordering::SeqCst);
+        }
+        self.requested.push(requested);
+    }
+
+    /// The pairing request `id` this desktop made, by the id its Connect dialog holds, if it
+    /// still waits. An Approver's answer finds it by its host too ([`Self::requested_from`]).
+    pub(crate) fn requested(&self, id: &str) -> Option<&Requested> {
+        self.requested
+            .iter()
+            .find(|requested| requested.request.id == id)
+    }
+
+    /// Forgets the pairing request `id` this desktop made.
+    pub(crate) fn forget_requested(&mut self, id: &str) {
+        self.requested
+            .retain(|requested| requested.request.id != id);
+    }
+
+    /// How many pairing requests this desktop made still wait.
+    #[cfg(test)]
+    pub(crate) fn requested_count(&self) -> usize {
+        self.requested.len()
+    }
+
+    /// How many pairing requests wait, the front one with them.
+    pub fn pairing_requests_waiting(&self) -> usize {
+        let now = SystemTime::now();
+        self.pairing_requests
+            .iter()
+            .filter(|request| request.expires > now)
+            .count()
+    }
+
+    /// The host `id`, as a requester reaches it, by its name, with the file its own certificate
+    /// is kept in for a tool's shell, written now, when it has one.
+    pub(crate) fn remote(&self, id: &str) -> ApiResult<(String, RemoteHost, Option<PathBuf>)> {
+        let host = self
+            .hosts
+            .iter()
+            .find(|known| known.saved.id == id)
+            .ok_or_else(|| ApiError::new(ErrorKind::NotFound, "That Agent host is gone."))?;
+        let mut remote = RemoteHost::at(&host.saved.url).map_err(ApiError::invalid)?;
+        let mut ca = None;
+        if let Some(pem) = &host.saved.certificate {
+            remote = remote.trusting(pem).map_err(ApiError::invalid)?;
+            // Public: kept beside the hosts, where the tool's shell can read it.
+            let dir = self
+                .file
+                .as_ref()
+                .and_then(|file| file.parent())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorKind::Unavailable,
+                        "keefast has nowhere to keep the host's certificate for the tool.",
+                    )
+                })?;
+            let path = certificate_file(dir, &host.saved.id);
+            std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::write(&path, pem))
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorKind::Io,
+                        "keefast couldn't keep the host's certificate for the tool.",
+                    )
+                    .with_detail(error.to_string())
+                })?;
+            ca = Some(path);
+        }
+        Ok((host.saved.name.clone(), remote, ca))
+    }
+
     fn save(&self) -> ApiResult<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -211,6 +374,7 @@ impl AgentHosts {
                 self.hosts[at].connection = Connection::Disconnected(why);
                 self.prompts.retain(|prompt| prompt.host != host);
                 self.consents.retain(|consent| consent.host != host);
+                self.pairing_requests.retain(|request| request.host != host);
             }
             ApproverClientEvent::Prompt {
                 id,
@@ -245,9 +409,26 @@ impl AgentHosts {
                     expires: SystemTime::now() + Duration::from_secs(seconds_left.into()),
                 });
             }
+            ApproverClientEvent::PairingRequest {
+                id,
+                seconds_left,
+                request,
+            } => {
+                if self.pairing_requests.iter().any(|known| known.id == id) {
+                    return false;
+                }
+                self.pairing_requests.push(WaitingPairingRequest {
+                    host: host.to_owned(),
+                    host_name,
+                    id,
+                    request,
+                    expires: SystemTime::now() + Duration::from_secs(seconds_left.into()),
+                });
+            }
             ApproverClientEvent::Dismissed { id } => {
                 self.prompts.retain(|prompt| prompt.id != id);
                 self.consents.retain(|consent| consent.id != id);
+                self.pairing_requests.retain(|request| request.id != id);
             }
         }
         true
@@ -259,6 +440,10 @@ impl AgentHosts {
         let front = self
             .front()
             .map(|prompt| prompt.id.clone())
+            .or_else(|| {
+                self.front_pairing_request()
+                    .map(|request| request.id.clone())
+            })
             .or_else(|| self.front_consent().map(|consent| consent.id.clone()));
         let news = front.is_some() && front != self.shown;
         self.shown = front;
@@ -474,6 +659,12 @@ pub fn add(
     Ok(view)
 }
 
+/// Where the certificate of the host `id`, if it has its own, is kept for tools' shells, beside
+/// the hosts' file in `dir`.
+fn certificate_file(dir: &std::path::Path, id: &str) -> PathBuf {
+    dir.join(format!("agent-host-{id}.pem"))
+}
+
 /// Stops being an Approver for the host `id`: its stream closes, its prompts go, and its
 /// token leaves the OS secret store. The host keeps the Approver paired until its operator
 /// runs `keefast-agent pairing revoke-approver`.
@@ -489,7 +680,20 @@ pub fn remove(core: &AppCore, id: &str) -> ApiResult<()> {
         let removed = hosts.hosts.remove(at);
         hosts.prompts.retain(|prompt| prompt.host != id);
         hosts.consents.retain(|consent| consent.host != id);
+        hosts.pairing_requests.retain(|request| request.host != id);
+        for requested in hosts
+            .requested
+            .iter()
+            .filter(|requested| requested.host == id)
+        {
+            requested.cancelled.store(true, Ordering::SeqCst);
+        }
+        hosts.requested.retain(|requested| requested.host != id);
         let _ = hosts.secrets.delete(&secret_name(id));
+        // Its certificate, kept for tools' shells: nothing of the host stays behind.
+        if let Some(dir) = hosts.file.as_ref().and_then(|file| file.parent()) {
+            let _ = std::fs::remove_file(certificate_file(dir, id));
+        }
         hosts.save()?;
         hosts.news();
         removed
@@ -549,6 +753,10 @@ pub fn answer(core: &AppCore, host: &str, id: &str, allow: bool, remember: bool)
         )
         .with_detail(why),
         AnswerPromptError::Refused(why) => ApiError::invalid(why),
+        AnswerPromptError::Failed(why) => ApiError::new(
+            ErrorKind::Unavailable,
+            format!("The Agent host couldn't take the answer: {why}."),
+        ),
     })
 }
 
@@ -609,7 +817,9 @@ pub fn answer_agent_consent(
     let answered = answer_consent(&agent_host, id, answer);
     let done = !matches!(
         answered,
-        Err(AnswerPromptError::Refused(_) | AnswerPromptError::Unreachable(_))
+        Err(AnswerPromptError::Refused(_)
+            | AnswerPromptError::Unreachable(_)
+            | AnswerPromptError::Failed(_))
     );
     if done {
         let news = {
@@ -631,7 +841,113 @@ pub fn answer_agent_consent(
             "The Agent host couldn't be reached. Try again.",
         )
         .with_detail(why),
+        AnswerPromptError::Failed(why) => ApiError::new(
+            ErrorKind::Unavailable,
+            format!(
+                "{} Try again.",
+                sentence(&format!("the Agent host couldn't take the answer: {why}"))
+            ),
+        ),
     })
+}
+
+/// Answers the pairing request `id` from the host `host`. It blocks while the answer travels.
+/// Approving makes the Agent pairing `answer` describes; a pairing the host can't make leaves it
+/// waiting, to try again.
+pub fn answer_agent_pairing_request(
+    core: &AppCore,
+    host: &str,
+    id: &str,
+    answer: &PairingRequestAnswer,
+) -> ApiResult<()> {
+    let mut answer = answer.clone();
+    let agent_host = {
+        let hosts = core.agent_hosts();
+        if !hosts
+            .pairing_requests
+            .iter()
+            .any(|request| request.id == id && request.host == host)
+        {
+            return Err(gone_pairing_request());
+        }
+        // A request this desktop started: it holds the code the host gave it, so the user has
+        // nothing to type. The host checks it all the same.
+        if answer.approve
+            && let Some(requested) = hosts.requested_from(host, id)
+        {
+            answer.code = requested.request.code.clone();
+        }
+        let host = hosts
+            .hosts
+            .iter()
+            .find(|known| known.saved.id == host)
+            .ok_or_else(gone_pairing_request)?;
+        AgentHost {
+            url: host.saved.url.clone(),
+            token: host.token.clone(),
+            certificate: host.saved.certificate.clone(),
+        }
+    };
+    let answered = answer_pairing_request(&agent_host, id, &answer);
+    // Answered, or gone: no longer offered here. A wrong code, or an answer that didn't get
+    // through, leaves it waiting, to try again.
+    let done = !matches!(
+        answered,
+        Err(PairingRequestAnswerError::WrongCode(_)
+            | PairingRequestAnswerError::Answer(
+                AnswerPromptError::Refused(_)
+                    | AnswerPromptError::Unreachable(_)
+                    | AnswerPromptError::Failed(_)
+            ))
+    );
+    if done {
+        let news = {
+            let mut hosts = core.agent_hosts();
+            hosts.pairing_requests.retain(|request| request.id != id);
+            hosts.news()
+        };
+        core.agent_hosts_changed(news);
+    }
+    answered.map_err(|error| match error {
+        PairingRequestAnswerError::WrongCode(why) => {
+            ApiError::new(ErrorKind::WrongCode, sentence(&why))
+        }
+        PairingRequestAnswerError::Denied(why) => {
+            ApiError::new(ErrorKind::Conflict, sentence(&why))
+        }
+        PairingRequestAnswerError::Answer(error) => pairing_answer_error(error),
+    })
+}
+
+/// What the user is told of an answer to a pairing request the host didn't take.
+fn pairing_answer_error(error: AnswerPromptError) -> ApiError {
+    match error {
+        AnswerPromptError::Gone => gone_pairing_request(),
+        AnswerPromptError::Refused(why) => ApiError::invalid(sentence(&why)),
+        AnswerPromptError::Unpaired => ApiError::new(
+            ErrorKind::Unavailable,
+            "The Agent host no longer knows this desktop as an Approver: pair it again.",
+        ),
+        AnswerPromptError::Unreachable(why) => ApiError::new(
+            ErrorKind::Unavailable,
+            "The Agent host couldn't be reached. Try again.",
+        )
+        .with_detail(why),
+        AnswerPromptError::Failed(why) => ApiError::new(
+            ErrorKind::Unavailable,
+            format!(
+                "{} Try again.",
+                sentence(&format!("the Agent host couldn't take the answer: {why}"))
+            ),
+        ),
+    }
+}
+
+fn gone_pairing_request() -> ApiError {
+    ApiError::new(
+        ErrorKind::Conflict,
+        "That request was answered already, or it expired: run keefast-agent connect again.",
+    )
 }
 
 /// The latest `lines` records of the host `id`'s audit log, oldest first, for its Activity view.
@@ -921,6 +1237,24 @@ pub(crate) mod tests {
         );
         assert!(trusting.trusts_own_certificate);
         assert!(!blank.trusts_own_certificate);
+    }
+
+    #[test]
+    fn a_hosts_own_certificate_is_kept_for_tools_while_it_is_known_and_removed_with_it() {
+        let (core, _) = core();
+        let dir = tempfile::tempdir().unwrap();
+        core.agent_hosts().file = Some(dir.path().join("agent-hosts.json"));
+        let pem = include_str!("../../agent/tests/fixtures/tls-cert.pem");
+        let host = add(&core, "", "https://lab.example", "kfapprover_x", Some(pem)).unwrap();
+
+        let (_, _, ca) = core.agent_hosts().remote(&host.id).unwrap();
+        let ca = ca.expect("a host with its own certificate gives it to the tool");
+        let written = std::fs::read_to_string(&ca).unwrap();
+        remove(&core, &host.id).unwrap();
+
+        assert_eq!(ca, dir.path().join(format!("agent-host-{}.pem", host.id)));
+        assert_eq!(written.trim(), pem.trim());
+        assert!(!ca.exists(), "removed with its host");
     }
 
     fn consent_offered(id: &str) -> ApproverClientEvent {

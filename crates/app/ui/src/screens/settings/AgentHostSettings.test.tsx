@@ -96,6 +96,9 @@ function record(overrides: Partial<AgentActivityRecord>): AgentActivityRecord {
     reason: null,
     decidedBy: null,
     claimedFor: null,
+    tool: null,
+    source: null,
+    approver: null,
     ...overrides,
   };
 }

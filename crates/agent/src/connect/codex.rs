@@ -61,6 +61,49 @@ pub(super) fn shell_keeps_only_some(document: &DocumentMut) -> bool {
         .is_some_and(|patterns| !patterns.is_empty())
 }
 
+/// The server `name` under `mcp_servers` as it is written, to put back as it was.
+pub(super) fn server_item(document: &DocumentMut, name: &str) -> Option<Item> {
+    document
+        .get("mcp_servers")
+        .and_then(Item::as_table_like)
+        .and_then(|servers| servers.get(name))
+        .cloned()
+}
+
+/// Puts `item`, the server `name` as it was written, back under `mcp_servers`, where it stood
+/// and with the comments it had; `None` removes the server.
+pub(super) fn put_server_item(
+    document: &mut DocumentMut,
+    name: &str,
+    item: Option<&Item>,
+) -> Result<(), String> {
+    let Some(item) = item else {
+        return set_server(document, name, None);
+    };
+    let root = document.as_table_mut();
+    let servers = root.entry("mcp_servers").or_insert_with(|| {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    });
+    match servers {
+        Item::Table(servers) => {
+            servers.insert(name, item.clone());
+        }
+        other => {
+            let servers = other
+                .as_table_like_mut()
+                .ok_or_else(|| "its mcp_servers isn't a table".to_owned())?;
+            let value = item
+                .clone()
+                .into_value()
+                .map_err(|_| "its mcp_servers can't hold the server as it was".to_owned())?;
+            servers.insert(name, Item::Value(value));
+        }
+    }
+    Ok(())
+}
+
 /// Sets the server `name` to `server`, or removes it when `None`.
 pub(super) fn set_server(
     document: &mut DocumentMut,
@@ -250,6 +293,15 @@ fn inline_of(server: &Json) -> InlineTable {
 
 fn value_for(value: &Json) -> toml_edit::Value {
     match value {
+        // TOML has no null: what a Codex config held before is put back as its own items, so
+        // Connect never writes one.
+        Json::Null => "".into(),
+        Json::Bool(value) => (*value).into(),
+        Json::Num(number) => number
+            .parse::<i64>()
+            .map(toml_edit::Value::from)
+            .or_else(|_| number.parse::<f64>().map(toml_edit::Value::from))
+            .unwrap_or_else(|_| number.as_str().into()),
         Json::Str(string) => string.as_str().into(),
         Json::List(items) => {
             let mut array = Array::new();
