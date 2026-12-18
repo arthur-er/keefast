@@ -145,6 +145,10 @@ export interface MockAgentPairing {
   canCreate: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
   gateway?: boolean;
+  /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since
+   * 1970 UTC, or null for never) and its "also shells and interpreters" box. */
+  /** `unreadable`: one a later keefast wrote, which this version can't read. */
+  standingApprovals?: { group: string; endsAt: number | null; shells: boolean; unreadable?: boolean }[];
 }
 
 /** A day ("2026-10-07", at noon UTC) or a local time ("2026-10-07T14:32:00"), in seconds. */
@@ -341,7 +345,20 @@ export function fakeVaults(): MockVault[] {
       ],
       agentGroup: "agents",
       agentPairings: [
-        { id: "ap-claude", name: "claude", group: "agent-claude", scope: ["agent-shared", "saas", "servers"], canCreate: false },
+        {
+          id: "ap-claude",
+          name: "claude",
+          group: "agent-claude",
+          // Given Servers too, before Servers were hidden.
+          scope: ["agent-shared", "infra", "servers"],
+          canCreate: false,
+          standingApprovals: [
+            { group: "infra", endsAt: Math.floor(Date.parse("2027-01-01T00:00:00") / 1000), shells: false },
+            // Ended, so the Servers' Entries ask whatever Infrastructure's allows.
+            { group: "servers", endsAt: Math.floor(Date.parse("2026-12-01T00:00:00") / 1000), shells: true },
+            { group: "agent-shared", endsAt: null, shells: false, unreadable: true },
+          ],
+        },
         { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],

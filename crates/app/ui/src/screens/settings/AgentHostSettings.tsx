@@ -14,7 +14,7 @@ import { useAgentHosts } from "@/api/queries";
 import { Badge, Button, Dialog, Field, Input, Popover, PopoverTrigger, Segmented, Select, toast } from "@/kit";
 
 import { ConfirmPop } from "./ConfirmPop";
-import { type ActivityFilter, claimText, describeActivity, filterActivity, NO_FILTER, type OutcomeFilter, pairingsIn } from "./activity";
+import { type ActivityFilter, claimText, describeActivity, filterActivity, NO_FILTER, type OutcomeFilter, pairingsIn, ruleText } from "./activity";
 
 import { CrumbSep, SettingsCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
 
@@ -311,6 +311,7 @@ export function ActivityDialog({ host, vault, onClose }: ActivitySource & { onCl
 function ActivityRow({ record }: { record: AgentActivityRecord }) {
   const when = new Date(record.time * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const claim = claimText(record);
+  const rule = ruleText(record);
   return (
     <li className="activity-row">
       <div className="activity-what">
@@ -320,6 +321,7 @@ function ActivityRow({ record }: { record: AgentActivityRecord }) {
       <div className="activity-meta">
         <span>{record.kind === "gateway" ? `${record.pairing} (Gateway)` : record.pairing}</span>
         <span>{when}</span>
+        {rule && <span>{rule}</span>}
         {record.reason && <span>{record.reason}</span>}
       </div>
       {claim && <div className="activity-meta activity-claim">{claim}</div>}

@@ -20,6 +20,7 @@ pub mod history;
 pub mod icons;
 pub mod plugins;
 pub mod settings;
+pub mod standing_approvals;
 pub mod totp;
 pub mod updates;
 pub mod vault_settings;
