@@ -370,6 +370,11 @@ impl FakeClock {
     pub fn advance(&self, by: Duration) {
         *self.0.lock().unwrap() += by;
     }
+
+    /// Moves the clock back, as a machine's clock that ran ahead is when it is corrected.
+    pub fn set_back(&self, by: Duration) {
+        *self.0.lock().unwrap() -= by;
+    }
 }
 
 impl Clock for FakeClock {

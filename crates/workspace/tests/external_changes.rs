@@ -20,6 +20,7 @@ struct Harness {
     storage: Arc<FakeStorage>,
     workspace: Workspace,
     vault: VaultId,
+    clock: Arc<FakeClock>,
     /// The Vaults whose Vault files the Workspace was told changed.
     changed: Arc<Mutex<Vec<VaultId>>>,
 }
@@ -27,7 +28,7 @@ struct Harness {
 fn harness() -> Harness {
     let storage = Arc::new(FakeStorage::default().with_file(&personal_vault(), KEEPASSXC_KDBX4));
     let clock = Arc::new(FakeClock::at_unix_seconds(START));
-    let mut workspace = Workspace::with_clock(storage.clone(), clock);
+    let mut workspace = Workspace::with_clock(storage.clone(), clock.clone());
     let vault = workspace
         .open_vault(&personal_vault(), &secrets())
         .expect("fixture opens");
@@ -38,6 +39,7 @@ fn harness() -> Harness {
         storage,
         workspace,
         vault,
+        clock,
         changed,
     }
 }
@@ -575,4 +577,147 @@ fn a_vault_file_that_cant_be_watched_says_why_and_is_checked_when_asked() {
         0,
         "a check of a saved Vault writes nothing"
     );
+}
+
+/// A setting kept in the Vault's custom data, as the Agents' are.
+const SETTING: &str = "keefast_SETTING";
+
+impl Harness {
+    fn setting_in(vault: &Vault) -> Option<String> {
+        vault
+            .custom_data()
+            .find(|(key, _)| key == SETTING)
+            .map(|(_, value)| value)
+    }
+
+    fn setting(&self) -> Option<String> {
+        Self::setting_in(self.workspace.vault(self.vault).unwrap().vault())
+    }
+
+    fn set_setting(&mut self, value: &str) {
+        self.workspace
+            .set_vault_custom_data(self.vault, &[(SETTING.to_owned(), value.to_owned())])
+            .unwrap();
+        self.workspace.save_vault(self.vault).unwrap();
+    }
+
+    /// Sets the setting with the clock 8 minutes ahead, then changes it to `to` once the clock
+    /// is corrected, 2 minutes after the first change, while another device holds the first
+    /// value. That device puts its copy back in the Vault file and both Merge.
+    fn change_setting_with_the_clock_set_back(&mut self, to: &str) -> Vault {
+        self.clock.advance(Duration::from_secs(8 * 60));
+        self.set_setting("granted");
+        let host = self.other_device();
+        self.clock.set_back(Duration::from_secs(6 * 60));
+        self.set_setting(to);
+        assert_eq!(Self::setting_in(&self.other_device()).as_deref(), Some(to));
+
+        let mut host_merged = host.clone();
+        host_merged.merge(&self.other_device());
+        self.storage
+            .change_elsewhere(&personal_vault(), &host.save().unwrap());
+        self.handle_changes();
+        host_merged
+    }
+}
+
+#[test]
+fn a_vault_setting_changed_with_the_clock_set_back_wins_the_merge_with_the_value_it_replaced() {
+    let mut h = harness();
+
+    let host = h.change_setting_with_the_clock_set_back("revoked");
+
+    assert_eq!(h.setting().as_deref(), Some("revoked"));
+    assert_eq!(
+        Harness::setting_in(&h.other_device()).as_deref(),
+        Some("revoked")
+    );
+    assert_eq!(Harness::setting_in(&host).as_deref(), Some("revoked"));
+}
+
+#[test]
+fn a_vault_setting_emptied_with_the_clock_set_back_stays_empty_after_the_merge() {
+    let mut h = harness();
+
+    let host = h.change_setting_with_the_clock_set_back("");
+
+    assert_eq!(h.setting().as_deref(), Some(""));
+    assert_eq!(Harness::setting_in(&h.other_device()).as_deref(), Some(""));
+    assert_eq!(Harness::setting_in(&host).as_deref(), Some(""));
+}
+
+impl Harness {
+    fn recycle_bin(&self) -> Option<GroupId> {
+        self.workspace
+            .vault(self.vault)
+            .unwrap()
+            .vault()
+            .recycle_bin()
+    }
+
+    fn delete_entry_titled(&mut self, title: &str) -> EntryId {
+        let entry = self.entry_titled(title);
+        self.workspace.delete_entry(self.vault, entry).unwrap();
+        entry
+    }
+}
+
+/// The Groups named "Recycle Bin", anywhere in the Vault.
+fn groups_named_recycle_bin(vault: &Vault) -> Vec<GroupId> {
+    fn walk(group: &keefast_core::Group, found: &mut Vec<GroupId>) {
+        if group.name() == "Recycle Bin" {
+            found.push(group.id());
+        }
+        for child in group.groups() {
+            walk(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    walk(vault.root(), &mut found);
+    found
+}
+
+fn in_group(vault: &Vault, group: GroupId, entry: EntryId) -> bool {
+    vault
+        .group(group)
+        .is_some_and(|group| group.entries().iter().any(|e| e.id() == entry))
+}
+
+#[test]
+fn copies_that_each_made_a_recycle_bin_merge_into_one_holding_both_copies_deletions() {
+    let mut h = harness();
+    // The Vault starts with no Recycle Bin, as the fixture has none.
+    assert_eq!(h.recycle_bin(), None);
+    let mut theirs = h.other_device();
+
+    let deleted_here = h.delete_entry_titled("GitHub");
+    h.workspace.save_vault(h.vault).unwrap();
+    let ours_before = h.other_device();
+    // Another device deletes an Entry later, making its own Recycle Bin, and its sync tool
+    // replaces the Vault file.
+    let deleted_there = h.entry_titled("Email");
+    theirs
+        .delete_entry(deleted_there, elsewhere_later())
+        .unwrap();
+    let bin = theirs.recycle_bin().unwrap();
+    assert_ne!(Some(bin), h.recycle_bin());
+    h.storage
+        .change_elsewhere(&personal_vault(), &theirs.save().unwrap());
+    h.handle_changes();
+
+    let ours = h.workspace.vault(h.vault).unwrap().vault().clone();
+    let saved = h.other_device();
+    // The other device Merges this one's copy as it was before, the other way round.
+    let mut other_way = theirs.clone();
+    other_way.merge(&ours_before);
+    for vault in [&ours, &saved, &other_way] {
+        assert_eq!(vault.recycle_bin(), Some(bin));
+        assert_eq!(groups_named_recycle_bin(vault), [bin]);
+        assert!(in_group(vault, bin, deleted_here));
+        assert!(in_group(vault, bin, deleted_there));
+    }
+    // A further Merge, either way, changes nothing.
+    assert!(!other_way.clone().merge(&saved).changed());
+    let mut saved = saved;
+    assert!(!saved.merge(&other_way).changed());
 }
