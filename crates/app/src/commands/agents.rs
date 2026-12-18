@@ -318,6 +318,10 @@ pub struct AgentDecisionView {
     /// The program's executable name, such as `gh`, or the host, such as `api.github.com`.
     pub name: String,
     pub allow: bool,
+    /// Whether the program is a shell or interpreter, which keefast never remembers a decision
+    /// for. Such a decision was remembered before keefast knew the program as one: an allow no
+    /// longer applies, as every use asks, and a deny still holds.
+    pub never_remembered: bool,
 }
 
 /// What the Entry editor's Agents section shows for an Entry.
@@ -351,42 +355,52 @@ pub async fn get_entry_agent_access(
             .readable_vault(id)
             .ok_or_else(ApiError::vault_not_found)?
             .vault();
-        let settings = AgentSettings::of(open);
-        let mut decisions: Vec<AgentDecisionView> = settings
-            .decisions_on(entry)
-            .filter_map(|decision| {
-                let (kind, name) = match &decision.agent_use {
-                    AgentUse::Program(program) => (AgentUseKind::Program, program),
-                    AgentUse::Host(host) => (AgentUseKind::Host, host),
-                };
-                // A revoked pairing's decisions no longer matter.
-                let pairing = settings.pairing(&decision.pairing)?;
-                Some(AgentDecisionView {
-                    pairing: pairing.id().as_str().to_owned(),
-                    pairing_name: pairing.name().to_owned(),
-                    kind,
-                    name: name.clone(),
-                    allow: decision.decision == AgentDecision::Allow,
-                })
-            })
-            .collect();
-        decisions.sort_by(|a, b| {
-            (a.pairing_name.as_str(), a.kind, a.name.as_str()).cmp(&(
-                b.pairing_name.as_str(),
-                b.kind,
-                b.name.as_str(),
-            ))
-        });
-        Ok(EntryAgentAccess {
-            pairings: pairings_reading(open, entry)
-                .iter()
-                .map(AgentPairingView::of)
-                .collect(),
-            decisions,
-            allowed_hosts: settings.allowed_hosts(entry).to_vec(),
-            agents_may_reveal: settings.agents_may_reveal(entry),
-        })
+        Ok(entry_access(open, entry))
     })
+}
+
+/// What the Entry editor's Agents section shows for `entry`.
+fn entry_access(vault: &Vault, entry: keefast_core::EntryId) -> EntryAgentAccess {
+    let settings = AgentSettings::of(vault);
+    let mut decisions: Vec<AgentDecisionView> = settings
+        .decisions_on(entry)
+        .filter_map(|decision| {
+            let (kind, name, never_remembered) = match &decision.agent_use {
+                AgentUse::Program(program) => (
+                    AgentUseKind::Program,
+                    program,
+                    keefast_agent::programs::is_shell_or_interpreter(program),
+                ),
+                AgentUse::Host(host) => (AgentUseKind::Host, host, false),
+            };
+            // A revoked pairing's decisions no longer matter.
+            let pairing = settings.pairing(&decision.pairing)?;
+            Some(AgentDecisionView {
+                pairing: pairing.id().as_str().to_owned(),
+                pairing_name: pairing.name().to_owned(),
+                kind,
+                name: name.clone(),
+                allow: decision.decision == AgentDecision::Allow,
+                never_remembered,
+            })
+        })
+        .collect();
+    decisions.sort_by(|a, b| {
+        (a.pairing_name.as_str(), a.kind, a.name.as_str()).cmp(&(
+            b.pairing_name.as_str(),
+            b.kind,
+            b.name.as_str(),
+        ))
+    });
+    EntryAgentAccess {
+        pairings: pairings_reading(vault, entry)
+            .iter()
+            .map(AgentPairingView::of)
+            .collect(),
+        decisions,
+        allowed_hosts: settings.allowed_hosts(entry).to_vec(),
+        agents_may_reveal: settings.agents_may_reveal(entry),
+    }
 }
 
 /// Remembers that the Agent pairing `pairing` may (`allow`) or may not use the Entry with a
@@ -528,7 +542,7 @@ mod tests {
     use keefast_agent::AgentSettingsExt;
     use keefast_workspace::{LocalStorage, UnlockSecrets, VaultLocation, Workspace};
 
-    use super::view;
+    use super::{entry_access, view};
 
     /// A Vault whose Agent group `Agents` has the subgroup `shared`, with the Agent pairing
     /// `claude` and the Gateway pairing `agentes`, which reads `shared` and writes.
@@ -586,6 +600,67 @@ mod tests {
         assert_eq!(gateway.group, id_of("Agents/agentes"));
         assert_eq!(gateway.scope, [id_of("Agents/shared")]);
         assert!(gateway.can_create);
+    }
+
+    #[test]
+    fn a_decision_for_a_program_keefast_never_remembers_is_marked() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let open = workspace.readable_vault(vault).unwrap().vault();
+        let entry = open.root().all_entries().next().unwrap().id();
+        let settings = keefast_agent::AgentSettings::of(open);
+        let claude = settings
+            .pairings()
+            .iter()
+            .find(|pairing| pairing.name() == "claude")
+            .unwrap()
+            .id()
+            .clone();
+        // As a keefast that didn't yet know `cargo` and `just` as shells or interpreters
+        // remembered them; it refuses to remember them now.
+        let remembered = |agent_use: &str, decision: &str| {
+            (
+                format!(
+                    "keefast_AGENT_DECISION_{}_{}_{agent_use}",
+                    entry.to_hex(),
+                    claude.as_str()
+                ),
+                decision.to_owned(),
+            )
+        };
+        workspace
+            .set_vault_custom_data(
+                vault,
+                &[
+                    remembered("program:cargo", "allow"),
+                    remembered("program:just", "deny"),
+                    remembered("program:gh", "allow"),
+                    remembered("host:api.github.com", "allow"),
+                ],
+            )
+            .unwrap();
+
+        let shown = entry_access(workspace.readable_vault(vault).unwrap().vault(), entry);
+
+        let marked: Vec<(&str, bool, bool)> = shown
+            .decisions
+            .iter()
+            .map(|decision| {
+                (
+                    decision.name.as_str(),
+                    decision.allow,
+                    decision.never_remembered,
+                )
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("cargo", true, true),
+                ("gh", true, false),
+                ("just", false, true),
+                ("api.github.com", true, false),
+            ]
+        );
     }
 
     #[test]

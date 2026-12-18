@@ -5,7 +5,9 @@
 // `http_request` may send this Entry's secrets to at all: none until the user adds one. Last, the
 // "Agents may reveal" mark, which lets `reveal_secret` hand a value to a model, asking each time.
 // All are kept in the Vault, not in the Entry, so each change applies at once and makes no Entry
-// history.
+// history. A decision for a program keefast never remembers, as one that can run any program,
+// was remembered before keefast knew it as one: its allow no longer applies and its deny still
+// holds. The backend says which (`neverRemembered`), and the only change offered is forgetting it.
 
 import { useState } from "react";
 import { Bot, Globe, Plus, X } from "lucide-react";
@@ -79,16 +81,30 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
             <span className="nm truncate">
               {decision.pairingName} <span className="subtle">{decision.kind === "host" ? "at" : "with"}</span>{" "}
               <code>{decision.name}</code>
+              {decision.neverRemembered && (
+                <span className="why truncate">
+                  {decision.allow
+                    ? `${decision.name} can run any program: this allow no longer applies.`
+                    : `${decision.name} can run any program: this deny still holds.`}
+                </span>
+              )}
             </span>
-            <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            {decision.neverRemembered && decision.allow ? (
+              <Badge tone="warn">Asks every time</Badge>
+            ) : (
+              <Badge tone={decision.allow ? "ok" : "danger"}>{decision.allow ? "Allowed" : "Denied"}</Badge>
+            )}
             <span className="ee-att-acts">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
-              >
-                {decision.allow ? "Deny" : "Allow"}
-              </Button>
+              {/* keefast refuses to remember either answer for a program that can run any program. */}
+              {!decision.neverRemembered && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void remember(decision.pairing, decision.kind, decision.name, !decision.allow)}
+                >
+                  {decision.allow ? "Deny" : "Allow"}
+                </Button>
+              )}
               <Button variant="dangerGhost" size="sm" onClick={() => void forget(decision)}>
                 Forget
               </Button>
@@ -119,7 +135,8 @@ export function AgentAccessSection({ entry, access }: { entry: EntryDetail; acce
       </div>
       <div className="ee-agent-note">
         Agents use this Entry with <code>keefast-agent run</code>, or ask keefast to send it in an HTTP request, only to the
-        hosts above. Shells and interpreters, such as bash or python, are never remembered: they ask every time.
+        hosts above. Shells, interpreters and programs that run others, such as bash, python, cargo or vim, are never remembered:
+        they ask every time.
       </div>
     </div>
   );
