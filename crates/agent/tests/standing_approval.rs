@@ -137,6 +137,19 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Remembers `decision` (`allow` or `deny`) for `program` on `entry`, as a keefast that
+    /// didn't yet know the program as a shell or interpreter wrote it: this one refuses to.
+    fn remembered_before_it_was_listed(&self, entry: EntryId, program: &str, decision: &str) {
+        let key = format!(
+            "keefast_AGENT_DECISION_{}_{}_program:{program}",
+            entry.to_hex(),
+            self.pairing().as_str()
+        );
+        self.workspace()
+            .set_vault_custom_data(self.vault, &[(key, decision.to_owned())])
+            .unwrap();
+    }
+
     fn give(&self, scope: Vec<GroupId>) {
         let pairing = self.pairing();
         self.workspace()
@@ -356,6 +369,64 @@ fn an_approval_allows_until_its_end_date_and_not_from_then_on_without_a_restart(
     assert!(not_allowed(at_the_end.unwrap_err()));
     assert_eq!(fixture.asked_about(), ["GitHub"]);
     assert_eq!(fixture.now(), ends_at);
+}
+
+#[test]
+fn a_deny_remembered_before_its_program_was_listed_as_a_shell_beats_an_approval_covering_shells() {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, true);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "deny");
+
+    let refused = fixture.run("cargo", &[GITHUB]).unwrap_err();
+
+    assert!(matches!(refused, AgentError::Denied { .. }), "{refused:?}");
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "GitHub".to_owned(),
+            AuditOutcome::Denied,
+            Some(DecidingRule::AgentAccessDecision)
+        )]
+    );
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_listed_as_a_shell_leaves_it_to_an_approval_covering_shells()
+ {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, true);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "allow");
+
+    let values = fixture.run("cargo", &[GITHUB]).unwrap();
+
+    assert_eq!(values, ["GitHub-value"]);
+    assert!(fixture.asked_about().is_empty());
+    assert_eq!(fixture.decided(), [by_standing_approval("GitHub")]);
+}
+
+#[test]
+fn an_allow_remembered_before_its_program_was_listed_as_a_shell_asks_under_an_approval_without_shells()
+ {
+    let fixture = Fixture::new();
+    fixture.approve(fixture.dev, None, false);
+    fixture.remembered_before_it_was_listed(fixture.github, "cargo", "allow");
+    fixture.approver.answer(Approval::Allow { remember: true });
+
+    let values = fixture.run("cargo", &[GITHUB]).unwrap();
+
+    assert_eq!(values, ["GitHub-value"]);
+    let prompts = fixture.approver.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].can_remember);
+    assert_eq!(
+        fixture.decided(),
+        [(
+            "GitHub".to_owned(),
+            AuditOutcome::Allowed,
+            Some(DecidingRule::Prompt)
+        )]
+    );
 }
 
 #[test]
