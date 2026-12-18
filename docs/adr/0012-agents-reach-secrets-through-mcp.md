@@ -158,4 +158,4 @@ The "Creating" bullet above says Agents can't edit Entries. They can, within lim
 
 ## Update 2026-12-16: scope and unattended use
 
-A pairing's scope is now any Groups of the Vault, up to the whole Vault, and the Agent group only holds each pairing's own subgroup. Unattended use comes only from a Standing approval, and the Default agent policy no longer allows. See ADR 0016.
+A pairing's scope is now any Groups of the Vault, up to the whole Vault, and the Agent group only holds each pairing's own subgroup. Unattended use comes only from a Standing approval, and the Default agent policy no longer allows. `list_secrets` no longer hints at a password's last four characters: no listing shows any part of a password. See ADR 0016.

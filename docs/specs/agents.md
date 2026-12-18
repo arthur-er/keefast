@@ -67,7 +67,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 
 ### Seeing secrets
 
-33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags, field names and a hint, so that I can pick the right one.
+33. As an Agent, I want to list the secrets my pairing can read, with title, username, URL, tags and field names, so that I can pick the right one.
 34. As an Agent, I want each secret listed with a Secret reference by UUID and by path, so that I can name it reliably and readably.
 35. As a user, I want Agents never to see an Entry's notes, so that text planted in notes can't steer them and secrets kept in notes stay put.
 36. As a user, I want text from Entries marked as untrusted when an Agent sees it, so that a malicious title is less likely to be taken as an instruction.
