@@ -612,7 +612,9 @@ fn agent_refusal(error: &AgentError) -> Response {
     let (status, kind) = match error {
         AgentError::Locked => (StatusCode::SERVICE_UNAVAILABLE, "locked"),
         AgentError::NotPaired => (StatusCode::UNAUTHORIZED, "not_paired"),
-        AgentError::NotAllowed { .. } => (StatusCode::FORBIDDEN, "not_allowed"),
+        AgentError::NotAllowed { .. } | AgentError::AlwaysAskWithNoApprover { .. } => {
+            (StatusCode::FORBIDDEN, "not_allowed")
+        }
         AgentError::Denied { .. } => (StatusCode::FORBIDDEN, "denied"),
         AgentError::Unanswered { .. } => (StatusCode::FORBIDDEN, "unanswered"),
         AgentError::NoLongerAllowed { .. } => (StatusCode::FORBIDDEN, "no_longer_allowed"),

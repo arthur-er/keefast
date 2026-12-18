@@ -402,6 +402,10 @@ pub struct EntryAgentAccess {
     /// Whether it is marked "Agents may reveal": `reveal_secret` may hand its values to a
     /// model, when the user allows it at the prompt, every time.
     pub agents_may_reveal: bool,
+    /// Whether it is marked Always ask: every use by any pairing asks the user, whatever its
+    /// Agent access decisions, a Standing approval or the Default agent policy say, and the
+    /// answer is never remembered.
+    pub always_ask: bool,
 }
 
 #[tauri::command]
@@ -463,6 +467,7 @@ fn entry_access(vault: &Vault, entry: keefast_core::EntryId) -> EntryAgentAccess
         decisions,
         allowed_hosts: settings.allowed_hosts(entry).to_vec(),
         agents_may_reveal: settings.agents_may_reveal(entry),
+        always_ask: settings.always_ask(entry),
     }
 }
 
@@ -575,6 +580,27 @@ pub async fn set_entry_agents_may_reveal(
     core.update(|workspace| {
         workspace
             .set_agents_may_reveal(vault, entry, may_reveal)
+            .map_err(ApiError::from)
+    })?;
+    core.autosave();
+    Ok(())
+}
+
+/// Marks the Entry Always ask, or takes the mark off. While it is on, every use by any pairing
+/// asks, and its Agent access decisions are kept but don't answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_entry_always_ask(
+    core: Core<'_>,
+    vault: VaultId,
+    entry: EntryId,
+    always_ask: bool,
+) -> ApiResult<()> {
+    let entry = entry.resolve()?;
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    core.update(|workspace| {
+        workspace
+            .set_always_ask(vault, entry, always_ask)
             .map_err(ApiError::from)
     })?;
     core.autosave();

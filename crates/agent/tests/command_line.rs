@@ -786,6 +786,50 @@ fn run_under_a_standing_approval_gets_its_value_unattended_and_the_log_says_so()
 }
 
 #[test]
+fn run_of_an_entry_marked_always_ask_is_denied_with_no_approver_even_under_a_standing_approval() {
+    let (file, token) = vault_with_a_github_token();
+    let (mut workspace, vault) = file.open(&FakeClock::at_unix_seconds(1_900_000_100));
+    let settings = workspace.agent_settings(vault).unwrap();
+    let claude = settings.pairings()[0].clone();
+    let github = claude.scope()[0];
+    let entry = workspace
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .group(github)
+        .unwrap()
+        .entries()[0]
+        .id();
+    workspace
+        .set_standing_approval(
+            vault,
+            claude.id(),
+            StandingApproval {
+                group: github,
+                ends_at: None,
+                shells: false,
+            },
+        )
+        .unwrap();
+    workspace.set_always_ask(vault, entry, true).unwrap();
+    workspace.save_vault(vault).unwrap();
+    drop(workspace);
+    let served = serve(&file);
+    run(&served.socket, &["unlock"], &format!("{PASSWORD}\n"));
+    let url = served.url.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let refused = run_with_token(&url, &token);
+
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(!text(&refused).contains("ghp_the-real-token-value"));
+    let log = text(&run(&served.socket, &["log"], ""));
+    assert!(
+        log.contains("with printenv  denied by Always ask: no Approver to ask"),
+        "{log}"
+    );
+}
+
+#[test]
 fn run_is_denied_until_the_desktop_app_allows_it_and_the_log_shows_both() {
     let (file, token) = vault_with_a_github_token();
     let served = serve(&file);

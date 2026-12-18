@@ -10,6 +10,7 @@ const vault = vi.hoisted(() => ({
   decisions: [] as AgentDecisionView[],
   allowedHosts: [] as string[],
   agentsMayReveal: false,
+  alwaysAsk: false,
   toasts: [] as string[],
 }));
 
@@ -21,7 +22,12 @@ vi.mock("@/api", () => ({
       decisions: [...vault.decisions],
       allowedHosts: [...vault.allowedHosts],
       agentsMayReveal: vault.agentsMayReveal,
+      alwaysAsk: vault.alwaysAsk,
     })),
+    setEntryAlwaysAsk: vi.fn(async (_vault: number, _entry: string, alwaysAsk: boolean) => {
+      vault.alwaysAsk = alwaysAsk;
+      return null;
+    }),
     setEntryAgentsMayReveal: vi.fn(async (_vault: number, _entry: string, mayReveal: boolean) => {
       vault.agentsMayReveal = mayReveal;
       return null;
@@ -71,6 +77,7 @@ beforeEach(() => {
   vault.decisions = [];
   vault.allowedHosts = [];
   vault.agentsMayReveal = false;
+  vault.alwaysAsk = false;
   vault.toasts = [];
 });
 
@@ -222,5 +229,52 @@ describe("The Entry editor's Agents section", () => {
     fireEvent.click(mark);
 
     await waitFor(() => expect(api.setEntryAgentsMayReveal).toHaveBeenCalledWith(1, "e1", false));
+  });
+
+  it("marks the Entry Always ask, and takes the mark off", async () => {
+    show();
+
+    const mark = await screen.findByRole("switch", { name: "Always ask" });
+    expect(mark.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/your answer is never remembered/)).toBeTruthy();
+    fireEvent.click(mark);
+
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Always ask" }).getAttribute("aria-checked")).toBe("true"));
+    expect(api.setEntryAlwaysAsk).toHaveBeenLastCalledWith(1, "e1", true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Always ask" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Always ask" }).getAttribute("aria-checked")).toBe("false"));
+    expect(api.setEntryAlwaysAsk).toHaveBeenLastCalledWith(1, "e1", false);
+  });
+
+  it("says the Agent access decisions don't answer while the Entry is marked Always ask", async () => {
+    vault.decisions = [{ pairing: "p1", pairingName: "claude", kind: "program", name: "gh", allow: true, neverRemembered: false }];
+    vault.alwaysAsk = true;
+    show();
+
+    expect(await screen.findByText(/Always ask is on: these Agent access decisions are kept/)).toBeTruthy();
+    expect(screen.getByText("Allowed")).toBeTruthy();
+  });
+
+  it("still adds an Agent access decision ahead of time while the Entry is marked Always ask", async () => {
+    vault.alwaysAsk = true;
+    show();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Host" }));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "api.github.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(api.rememberAgentDecision).toHaveBeenCalledWith(1, "e1", "p1", "host", "api.github.com", false);
+  });
+
+  it("shows a marked Entry's section even when no Agent can read it any more, to take Always ask off", async () => {
+    vault.pairings = [];
+    vault.alwaysAsk = true;
+    show();
+
+    fireEvent.click(await screen.findByRole("switch", { name: "Always ask" }));
+
+    await waitFor(() => expect(api.setEntryAlwaysAsk).toHaveBeenCalledWith(1, "e1", false));
   });
 });

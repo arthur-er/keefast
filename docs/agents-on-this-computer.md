@@ -135,6 +135,11 @@ keep working; shells and interpreters then ask, including those keefast has list
 as `cargo`. The change is autosaved like any other, and dated from when always allow was set, so
 it never undoes a change you made since on another machine.
 
+In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
+ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry
+asks you, whatever a decision or a Standing approval allows, and never remembers the answer
+([Always ask](headless-host.md#always-ask)).
+
 What Agents asked for, and whether they got it, is under Vault settings → Agents → Activity…:
 each Vault's own log, kept in keefast's data directory, never with a value. A use a Standing
 approval allowed reads "by Standing approval".

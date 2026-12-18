@@ -144,7 +144,8 @@ your proxy set them (Caddy does by default; with nginx, `proxy_set_header`), or 
 A Gateway pairing is for another program's vault, such as agentes-chat's, which resolves values
 for its own agents rather than using them through keefast: `keefast-agent pairing add --gateway
 <name>`. Its token works only at `/gateway/v1/`, never at `/mcp`, and it gets the values in its
-scope without a prompt. [Connecting agentes-chat](agentes-chat.md) covers it.
+scope without a prompt, except an Entry marked [Always ask](#always-ask), whose resolve is
+refused for now. [Connecting agentes-chat](agentes-chat.md) covers it.
 
 ## Self-signed certificates
 
@@ -182,12 +183,14 @@ effort: a program that encodes a value, or writes it to a file, gets past it.
 The host decides every use of each Entry by these rules, in order; the first that answers
 decides:
 
-1. The **Agent access decision** remembered for that pairing, Entry and program (by its
+1. **Always ask**, a mark on the Entry: every use asks, whatever comes after (see
+   [Always ask](#always-ask)).
+2. The **Agent access decision** remembered for that pairing, Entry and program (by its
    executable's name: `gh`, whether it is `/usr/bin/gh` or `gh.exe`). Approving `gh` doesn't
    approve `curl`, and a remembered deny wins over a Standing approval.
-2. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
+3. A **Standing approval** for the pairing on the nearest Group, at or above the Entry, that
    carries one (see [Working unattended](#working-unattended)).
-3. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
+4. The Vault's **Default agent policy**: ask, or always deny. It never allows anything by
    itself; set it in keefast on a desktop, under Vault settings → Agents.
 
 Shells and interpreters can run anything, so no decision for them is ever remembered, and they ask
@@ -211,8 +214,27 @@ are allowed without asking and one that is asked about, the others are decided a
 answers, and nothing is handed out unless each is still allowed: an approval that ended, or was
 removed, while the prompt was open refuses the use, and a retry asks about that Entry too. A
 program can also be allowed ahead of time in the desktop app: open the Entry, and under **Agents**
-add the program for the pairing. The decision is saved in the Vault, and the host picks it up
-when it Merges the Vault file.
+add the program for the pairing (**+ Program**, or **+ Host** for an `http_request`). The decision
+is saved in the Vault, and the host picks it up when it Merges the Vault file.
+
+### Always ask
+
+A few secrets should be asked about every time, whatever was allowed before. In the desktop app,
+open the Entry and turn on **Agents → Always ask**. Every use of it by any pairing then asks an
+Approver: `run` and `http_request` each time, whatever Agent access decision is remembered for
+the program or host, allow or deny, whatever a Standing approval on its Group allows, with or
+without "also shells and interpreters", one migrated from always allow included, and whatever the
+Default agent policy says, ask or always deny. The prompt offers to allow once or deny, never to remember, and the decisions already
+remembered are kept for when you turn the mark off. With no Approver online, the use is denied at
+once. A `run` that names several Entries asks about each one marked Always ask; the others are
+decided as usual. The log records each such use as decided by Always ask. `reveal_secret` keeps
+its own rule ([below](#revealing-a-secret)), which the mark doesn't loosen, and an Entry that is
+also Hidden from Agents is unknown to every pairing, so nothing is asked about it.
+
+A [Gateway pairing](#gateway-pairings) can't be asked yet, so its resolve of an Entry marked
+Always ask is refused, as `not_found`, and logged as denied by Always ask; the gateway still lists
+the Entry. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
+settings.
 
 ## Working unattended
 
@@ -329,7 +351,8 @@ what an Agent changed in the desktop app.
 An Approver is a desktop keefast paired with the host, which shows its prompts: the pairing, the
 Entry, and the whole command line. Allow or deny, once or remembered for that program; a
 remembered answer is saved in the Vault as an Agent access decision, so it reaches every host
-serving it, and the prompt doesn't come back. Shells and interpreters ask every time. A prompt
+serving it, and the prompt doesn't come back. Shells and interpreters ask every time, and so does
+an Entry marked [Always ask](#always-ask), whose prompt says so and offers no remembering. A prompt
 nobody answers within 60 seconds is denied. With several Approvers, the first answer wins and
 the others dismiss the prompt.
 
@@ -363,9 +386,9 @@ keeps showing prompts, which it can no longer answer, until it reconnects (withi
 
 Every list, use, `http_request`, `create_entry`, `store` and `reveal_secret` is recorded, with
 the time, the pairing, the Entry, the program (or an HTTP request's method and host, or the
-field stored or revealed), whether it was allowed and what decided it (a prompt's answer, a
-remembered decision, a Standing approval, the Default agent policy), never a value, in `audit.log`
-in the state
+field stored or revealed), whether it was allowed and what decided it (a prompt's answer, the
+answer at an Always ask prompt, a remembered decision, a Standing approval, the Default agent
+policy), never a value, in `audit.log` in the state
 directory (`--state-dir`). A [Gateway pairing](#gateway-pairings)'s lists, resolves and login
 writes are recorded too, with whom the gateway said they were for, marked unverified. The log is
 append-only and readable only by the host's user. Read it over the admin socket:

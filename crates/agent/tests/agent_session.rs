@@ -1313,6 +1313,7 @@ fn a_use_that_would_ask_prompts_the_approver_with_the_pairing_the_entry_and_the_
             can_remember: true,
             host: None,
             reveal: false,
+            always_ask: false,
         }]
     );
 }

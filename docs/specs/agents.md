@@ -172,6 +172,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
   - The Default agent policy.
   - Each Entry's allowed hosts and its "Agents may reveal" flag.
   - *(Since ADR 0016.)* Each Group's and Entry's Hidden from Agents mark: `keefast_AGENT_HIDDEN_GROUP_<UUID>` and `keefast_AGENT_HIDDEN_ENTRY_<UUID>`, `true`, or empty once cleared. Read failing closed: any value but the empty one hides.
+  - *(Since ADR 0016.)* Each Entry's Always ask mark: `keefast_AGENT_ALWAYS_ASK_<UUID>`, `true`, or `false` once cleared. Read failing closed: any value but `false` and the empty one asks. Every use by any pairing then asks, before any other rule, and the answer is never remembered.
 
   Items are timed so Merge keeps the newest, following the tag-colour precedent. Unknown keys survive other KeePass clients (ADR 0002).
 - **Secret reference format**: an Entry UUID or a path from the Vault's root Group (relative to the Agent group before ADR 0016), followed by `#<field>` (`password`, `username`, `url`, or a custom field name). A path matching two Entries in the pairing's scope is an error.
@@ -193,7 +194,7 @@ Any MCP client can pair, with a bearer token or with MCP's own OAuth 2.1 flow, w
 - **Connect** (ADR 0016): the agent crate's `connect` module adds, replaces and removes a `keefast` MCP server in each supported tool's config, under a home directory it is given, keeping every other byte (an edit-preserving JSON/JSONC parser, `toml_edit` for Codex). It backs a file up before changing it, reads the new text as the tool would and writes nothing if the tool wouldn't see its server, writes beside the file and renames, keeps the file's line endings and byte order mark, leaves a file it puts a token in readable by the user only (an existing one loses its group's and others' bits; Disconnect keeps the mode it finds), never follows a link out of the home directory, makes backups readable by the user only, refuses a config it can't parse, and never names a `keefast-agent` that isn't there (from the Nix store, the first on `PATH` outside it). The desktop app checks the config, pairs, then writes, revoking the new pairing if the write fails. Which pairing a config belongs to is read from the token it holds, so keefast keeps no list of connections. `keefast-agent connect` reuses the module (#225).
 - **Desktop UI**:
   - Vault settings → Agents: the Agent group, the Default agent policy, pairings, and the AI tools card, with Connect and Disconnect.
-  - The Entry editor's Agents section: decisions, allowed hosts, and "Agents may reveal".
+  - The Entry editor's Agents section: decisions, added ahead of time or remembered at a prompt, allowed hosts, Always ask (ADR 0016), and "Agents may reveal".
   - Settings → Agent hosts: Approver pairing and the per-host Activity view.
   - The approval prompt.
 - **NixOS module** `services.keefast-agent`: a system service with a dedicated user, a state directory and hardening. It has options for the Vault, the listen address, the TLS files, the admin group, unattended unlock, and log retention.
