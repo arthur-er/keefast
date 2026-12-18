@@ -1,7 +1,12 @@
 //! The gateway API, `/gateway/v1/` on `keefast-agent serve`, run in-process on loopback and
 //! reached with a plain HTTP client, as agentes-chat's keefast source reaches it (spec "Testing
 //! Decisions"): `whoami`, the list with its `ETag` and `304`, `423` while locked, tokens refused
-//! across kinds both ways, errors as `{ code, message }`, and one audit record per list.
+//! across kinds both ways, errors as `{ code, message }`, and one audit record per list. A resolve
+//! of an Entry marked Always ask waits for a connected Approver's answer (ADR 0016), for less
+//! than a gateway's own minute, without holding the Workspace: an allow returns the value; a deny
+//! answers `403 not_approved` and no answer in time, no Approver online or too many of the
+//! pairing's resolves waiting `429 not_approved`, each with its `reason`; a gateway that hangs
+//! up withdraws its prompt.
 
 mod support;
 
@@ -98,6 +103,11 @@ fn vault_file() -> (VaultFile, String, String, String) {
 
 impl Served {
     async fn locked() -> Self {
+        Self::start(keefast_agent::ApproverHub::new()).await
+    }
+
+    /// The host serving the Vault file, locked, asking `approvers`.
+    async fn start(approvers: Arc<keefast_agent::ApproverHub>) -> Self {
         support::install_tls_provider();
         let (file, gateway, agent, writer) = vault_file();
         let (host, _) = HeadlessHost::start(
@@ -107,7 +117,7 @@ impl Served {
                 unattended: None,
                 secret_store: Arc::new(FakeSecretStore::default()),
                 audit_log: file.audit_log(),
-                approvers: keefast_agent::ApproverHub::new(),
+                approvers,
                 approver_credentials: keefast_agent::ApproverCredentials::in_memory(),
                 oauth: keefast_agent::oauth::OAuthServer::in_memory(),
                 pairing_requests: true,
@@ -128,7 +138,11 @@ impl Served {
     }
 
     async fn unlocked() -> Self {
-        let served = Self::locked().await;
+        Self::unlocked_asking(keefast_agent::ApproverHub::new()).await
+    }
+
+    async fn unlocked_asking(approvers: Arc<keefast_agent::ApproverHub>) -> Self {
+        let served = Self::start(approvers).await;
         let host = Arc::clone(&served.host);
         tokio::task::spawn_blocking(move || {
             host.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
@@ -896,4 +910,994 @@ async fn writes_answer_locked_while_the_host_is() {
         assert_eq!(status, StatusCode::LOCKED, "{body}");
         assert_eq!(body["code"], "locked");
     }
+}
+
+impl Served {
+    /// Turns "may write in its scope" on or off for the pairing named `name`.
+    async fn writes_in_scope(&self, name: &'static str, on: bool) {
+        let host = Arc::clone(&self.host);
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                let settings = workspace.agent_settings(vault).unwrap();
+                let id = settings
+                    .pairings()
+                    .iter()
+                    .find(|pairing| pairing.name() == name)
+                    .unwrap()
+                    .id()
+                    .clone();
+                workspace.set_may_write_in_scope(vault, &id, on).unwrap();
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_says_whether_the_pairing_writes_in_its_scope_only_with_the_right_to_write() {
+    let served = Served::unlocked().await;
+    let can_write_in_scope = |token: String| {
+        let served = &served;
+        async move {
+            let (_, body) = json_of(served.get("whoami", Some(&token), &[]).await).await;
+            body["canWriteInScope"].clone()
+        }
+    };
+    assert_eq!(can_write_in_scope(served.writer.clone()).await, false);
+
+    served.writes_in_scope("builder", true).await;
+
+    assert_eq!(can_write_in_scope(served.writer.clone()).await, true);
+    // `agentes` doesn't write at all, so the switch can't be turned on for it.
+    let host = Arc::clone(&served.host);
+    let refused = tokio::task::spawn_blocking(move || {
+        host.with_vault(|workspace, vault| {
+            let settings = workspace.agent_settings(vault).unwrap();
+            let agentes = settings
+                .pairings()
+                .iter()
+                .find(|pairing| pairing.name() == "agentes")
+                .unwrap()
+                .id()
+                .clone();
+            workspace.set_may_write_in_scope(vault, &agentes, true)
+        })
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        refused,
+        Err(keefast_agent::AgentSettingsError::NoCreateRight)
+    );
+    assert_eq!(can_write_in_scope(served.gateway.clone()).await, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_goes_in_a_group_of_the_scope_only_with_the_switch_and_a_group_it_cant_reach_is_not_found()
+ {
+    let served = Served::unlocked().await;
+    let github = served.ref_of("GitHub").await;
+    let fly = served.ops_login().await;
+    let in_ops = r#"{"title":"Render","password":"render-secret-value","group":"Ops"}"#;
+    let in_agentes = r#"{"title":"Fly.io","password":"fly-secret-value","group":"Agents/agentes"}"#;
+    let refused = |status: StatusCode, answer: &Value, code: &str| {
+        assert_eq!(answer["code"], code, "{status} {answer}");
+        assert!(!answer.to_string().contains("secret-value"), "{answer}");
+    };
+    let patch = |reference: String| {
+        let served = &served;
+        async move {
+            json_of(
+                served
+                    .send(
+                        Method::PATCH,
+                        &format!("logins/{reference}"),
+                        &served.writer,
+                        r#"{"password":"new-secret-value"}"#,
+                    )
+                    .await,
+            )
+            .await
+        }
+    };
+
+    // Without the switch: as before, only its own subgroup.
+    for body in [in_ops, in_agentes] {
+        let (status, answer) = json_of(
+            served
+                .send(Method::POST, "logins", &served.writer, body)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        refused(status, &answer, "not_writable");
+    }
+    for login in [&github, &fly] {
+        let (status, answer) = patch(login.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        refused(status, &answer, "not_writable");
+        assert!(served.history_of(login).await.is_empty());
+    }
+
+    served.writes_in_scope("builder", true).await;
+
+    // A Group the pairing doesn't reach answers as one that doesn't exist, and writes nothing.
+    for group in [
+        "Agents/shared",
+        "Agents",
+        "Nope",
+        "Agents/agentes/../shared",
+        "/",
+    ] {
+        let body = format!(r#"{{"title":"Leak","password":"x-secret-value","group":"{group}"}}"#);
+        let (status, answer) = json_of(
+            served
+                .send(Method::POST, "logins", &served.writer, &body)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{group}: {answer}");
+        refused(status, &answer, "not_found");
+    }
+    // Another pairing's own subgroup, and the Agent group itself, which it reads, are the other
+    // pairings' to write: refused as not writable, writing nothing.
+    let (status, answer) = json_of(
+        served
+            .send(Method::POST, "logins", &served.writer, in_agentes)
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    refused(status, &answer, "not_writable");
+    let (status, answer) = patch(github.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    refused(status, &answer, "not_writable");
+    assert!(served.history_of(&github).await.is_empty());
+
+    let (status, created) = json_of(
+        served
+            .send(Method::POST, "logins", &served.writer, in_ops)
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["title"], "Render", "{created}");
+    let (status, changed) = patch(fly.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(served.history_of(&fly).await, ["fly-old-secret-value"]);
+    let writes: Vec<_> = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            matches!(
+                record.action,
+                AuditAction::CreateLogin | AuditAction::UpdateLogin
+            ) && record.outcome == keefast_agent::AuditOutcome::Allowed
+        })
+        .collect();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(
+        writes
+            .iter()
+            .all(|record| record.decided_by == Some(keefast_agent::DecidingRule::StandingApproval)),
+        "{writes:?}"
+    );
+    assert!(
+        !serde_json::to_string(&served.audit())
+            .unwrap()
+            .contains("secret-value")
+    );
+}
+
+impl Served {
+    /// Adds a top Group `Ops` to `builder`'s scope, with a login `Fly` in it that no pairing
+    /// created, and answers its ref.
+    async fn ops_login(&self) -> String {
+        let host = Arc::clone(&self.host);
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+                let ops = workspace.create_group(vault, root, "Ops").unwrap();
+                let fly = workspace
+                    .create_entry(
+                        vault,
+                        ops,
+                        &EntryFields {
+                            title: "Fly".to_owned(),
+                            password: SecretString::from("fly-old-secret-value".to_owned()),
+                            url: "https://fly.io".to_owned(),
+                            ..EntryFields::default()
+                        },
+                    )
+                    .unwrap();
+                let settings = workspace.agent_settings(vault).unwrap();
+                let builder = settings
+                    .pairings()
+                    .iter()
+                    .find(|pairing| pairing.name() == "builder")
+                    .unwrap()
+                    .clone();
+                let mut scope = builder.scope().to_vec();
+                scope.push(ops);
+                workspace
+                    .set_agent_pairing_access(vault, builder.id(), scope, true)
+                    .unwrap();
+                reference(fly)
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap()
+    }
+}
+
+/// An Approver's stream of prompts, as a desktop keefast holds it.
+struct ApproverStream {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl ApproverStream {
+    /// The next event: its name and its JSON.
+    async fn next(&mut self) -> (String, Value) {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let block: String = self.buffer.drain(..end + 2).collect();
+                let field = |name: &str| -> String {
+                    block
+                        .lines()
+                        .filter_map(|line| line.strip_prefix(name))
+                        .map(str::trim_start)
+                        .collect()
+                };
+                let data = field("data:");
+                // Keep-alive comments carry no data.
+                if data.is_empty() {
+                    continue;
+                }
+                return (field("event:"), serde_json::from_str(&data).unwrap());
+            }
+            let chunk =
+                tokio::time::timeout(std::time::Duration::from_secs(10), self.response.chunk())
+                    .await
+                    .expect("an event within 10 s")
+                    .unwrap()
+                    .expect("the stream stays open");
+            self.buffer.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+}
+
+impl Served {
+    /// Pairs an Approver called `name` with the host and opens its prompt stream: its token and
+    /// the stream.
+    async fn approver(&self, name: &str) -> (String, ApproverStream) {
+        let (_, token) = self.host.approver_credentials().pair(name, 0).unwrap();
+        let token = token.to_string();
+        let response = reqwest::Client::new()
+            .get(self.url("/approver/events"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let stream = ApproverStream {
+            response,
+            buffer: String::new(),
+        };
+        (token, stream)
+    }
+
+    /// Answers the prompt `id` as the Approver with `token`: the status.
+    async fn answer(&self, token: &str, id: &Value, allow: bool) -> StatusCode {
+        reqwest::Client::new()
+            .post(self.url(&format!("/approver/prompts/{}", id.as_str().unwrap())))
+            .bearer_auth(token)
+            .body(json!({ "allow": allow, "remember": true }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// Marks the listed item titled `title` Always ask, as the desktop would, and returns its
+    /// ref.
+    async fn always_ask(&self, title: &str) -> String {
+        let item = self.ref_of(title).await;
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&item).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| workspace.set_always_ask(vault, entry, true))
+                .unwrap()
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        item
+    }
+
+    /// agentes-chat's resolve of `item`, on a task of its own, since it may wait for an
+    /// Approver: the status and the body.
+    fn resolve_later(&self, item: &str) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        self.resolve_later_as(&self.gateway, item)
+    }
+
+    /// The pairing of `token`'s resolve of `item`, as [`Self::resolve_later`] does.
+    fn resolve_later_as(
+        &self,
+        token: &str,
+        item: &str,
+    ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let url = self.url(&format!("/gateway/v1/items/{item}/resolve"));
+        let token = token.to_owned();
+        tokio::spawn(async move {
+            let response = reqwest::Client::new()
+                .post(url)
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(r#"{"field":"password","for":{"agent":"deployer","run":"r-7"}}"#)
+                .send()
+                .await
+                .unwrap();
+            json_of(response).await
+        })
+    }
+
+    /// The deciding rule, outcome and reason of the last resolve the log records.
+    fn last_resolve(&self) -> (Option<keefast_agent::DecidingRule>, String, Option<String>) {
+        let record = self
+            .audit()
+            .into_iter()
+            .rev()
+            .find(|record| record.action == AuditAction::Resolve)
+            .unwrap();
+        (
+            record.decided_by,
+            format!("{:?}", record.outcome),
+            record.reason,
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolve_of_an_always_ask_entry_waits_for_the_approvers_allow_and_returns_the_value() {
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    let resolve = served.resolve_later(&github);
+    let (event, prompt) = stream.next().await;
+    // While it waits, the Workspace is free: the gateway lists and resolves other items at once.
+    let listed = std::time::Instant::now();
+    let (listing, _) = json_of(served.get("items", Some(&served.gateway), &[]).await).await;
+    let openai = served.ref_of("OPENAI_API_KEY").await;
+    let other = served.resolve_later(&openai).await.unwrap().0;
+    let free_for = listed.elapsed();
+    let answered = served.answer(&laptop, &prompt["id"], true).await;
+    let (status, body) = resolve.await.unwrap();
+
+    assert_eq!(listing, StatusCode::OK);
+    assert_eq!(other, StatusCode::OK);
+    assert!(free_for < std::time::Duration::from_secs(5), "{free_for:?}");
+
+    assert_eq!(event, "prompt");
+    // A gateway's resolve waits 45 s, not the hub's minute, and the Approver is told so.
+    assert_eq!(prompt["seconds_left"], 45);
+    let asked = &prompt["prompt"];
+    assert_eq!(asked["pairing"], "agentes");
+    assert_eq!(asked["entry_title"], "GitHub");
+    assert_eq!(asked["reference"], "Agents/agentes/GitHub#password");
+    assert_eq!(asked["resolve"], true);
+    assert_eq!(asked["always_ask"], true);
+    assert_eq!(asked["can_remember"], false);
+    assert_eq!(
+        asked["claimed_for"],
+        json!({ "agent": "deployer", "run": "r-7" })
+    );
+    assert!(!asked.to_string().contains("secret-value"), "{asked}");
+    assert_eq!(answered, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "value": "github-secret-value" }));
+    assert_eq!(stream.next().await.0, "dismissed");
+    assert_eq!(
+        served.last_resolve(),
+        (
+            Some(keefast_agent::DecidingRule::AlwaysAsk),
+            "Allowed".to_owned(),
+            Some("allowed once at a prompt".to_owned())
+        )
+    );
+
+    // The next resolve asks again: the answer wasn't remembered, though the Approver asked to.
+    let again = served.resolve_later(&github);
+    let (event, prompt) = stream.next().await;
+    served.answer(&laptop, &prompt["id"], false).await;
+    assert_eq!(event, "prompt");
+    let (status, body) = again.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["reason"], "denied", "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolve_of_an_always_ask_entry_denied_or_unanswered_answers_not_approved_with_its_reason()
+ {
+    for deny in [true, false] {
+        let served = Served::unlocked_asking(keefast_agent::ApproverHub::with_timeout(
+            std::time::Duration::from_secs(3),
+        ))
+        .await;
+        let github = served.always_ask("GitHub").await;
+        let (laptop, mut stream) = served.approver("laptop").await;
+
+        let resolve = served.resolve_later(&github);
+        let (_, prompt) = stream.next().await;
+        if deny {
+            served.answer(&laptop, &prompt["id"], false).await;
+        }
+        let (status, body) = resolve.await.unwrap();
+
+        // A client that doesn't know `not_approved` hears a refusal for a deny, and "try again
+        // later" for a prompt nobody answered.
+        let (expected, reason) = if deny {
+            (StatusCode::FORBIDDEN, "denied")
+        } else {
+            (StatusCode::TOO_MANY_REQUESTS, "unanswered")
+        };
+        assert_eq!(status, expected, "{body}");
+        assert_eq!(body["code"], "not_approved", "{body}");
+        assert_eq!(body["reason"], reason, "{body}");
+        assert!(!body.to_string().contains("secret-value"), "{body}");
+        assert_eq!(stream.next().await.0, "dismissed");
+        let reason = if deny {
+            "denied once at a prompt"
+        } else {
+            "nobody answered the prompt in time"
+        };
+        assert_eq!(
+            served.last_resolve(),
+            (
+                Some(keefast_agent::DecidingRule::AlwaysAsk),
+                "Denied".to_owned(),
+                Some(reason.to_owned())
+            )
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_approver_online_a_resolve_of_an_always_ask_entry_answers_not_approved_at_once() {
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+
+    let asked = std::time::Instant::now();
+    let (status, body) = served.resolve_later(&github).await.unwrap();
+
+    // The hub's timeout is a minute: nothing waited for it.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], "not_approved", "{body}");
+    assert_eq!(body["reason"], "no_approver", "{body}");
+    // Unmarked Entries still resolve, unasked.
+    let openai = served.ref_of("OPENAI_API_KEY").await;
+    assert_eq!(
+        served.resolve_later(&openai).await.unwrap().0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_prompts_and_stalls_nothing()
+ {
+    use keefast_agent::gateway::MAX_WAITING_RESOLVES;
+    const FLOOD: usize = 40;
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+    let openai = served.ref_of("OPENAI_API_KEY").await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    let flood: Vec<_> = (0..FLOOD).map(|_| served.resolve_later(&github)).collect();
+    let mut prompts = Vec::new();
+    for _ in 0..MAX_WAITING_RESOLVES {
+        let (event, prompt) = stream.next().await;
+        assert_eq!(event, "prompt");
+        prompts.push(prompt["id"].clone());
+    }
+    // Every resolve past the cap is refused at once, while the others wait.
+    let flooded = std::time::Instant::now();
+    while flood.iter().filter(|resolve| resolve.is_finished()).count()
+        < FLOOD - MAX_WAITING_RESOLVES
+        && flooded.elapsed() < std::time::Duration::from_secs(10)
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let (finished, waiting): (Vec<_>, Vec<_>) =
+        flood.into_iter().partition(|resolve| resolve.is_finished());
+    let mut refused = Vec::new();
+    for resolve in finished {
+        refused.push(resolve.await.unwrap());
+    }
+    let refused_in = flooded.elapsed();
+    // An unrelated resolve, and the list, answer at once meanwhile.
+    let unrelated = std::time::Instant::now();
+    let (status, _) = served.resolve_later(&openai).await.unwrap();
+    let (listed, _) = json_of(served.get("items", Some(&served.gateway), &[]).await).await;
+    let unrelated = unrelated.elapsed();
+    for id in &prompts {
+        assert_eq!(
+            served.answer(&laptop, id, false).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let mut answered = Vec::new();
+    for resolve in waiting {
+        answered.push(resolve.await.unwrap());
+    }
+    answered.extend(refused);
+
+    assert!(
+        refused_in < std::time::Duration::from_secs(10),
+        "{refused_in:?}"
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed, StatusCode::OK);
+    assert!(
+        unrelated < std::time::Duration::from_secs(2),
+        "{unrelated:?}"
+    );
+    let reasons = |reason: &str| {
+        answered
+            .iter()
+            .filter(|(_, body)| body["reason"] == reason)
+            .count()
+    };
+    assert_eq!(reasons("denied"), MAX_WAITING_RESOLVES);
+    assert_eq!(reasons("too_many_waiting"), FLOOD - MAX_WAITING_RESOLVES);
+    for (status, body) in &answered {
+        let expected = if body["reason"] == "denied" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(*status, expected, "{body}");
+    }
+    // The Approver was shown only the waiting ones: the next events are their dismissals.
+    for _ in 0..MAX_WAITING_RESOLVES {
+        assert_eq!(stream.next().await.0, "dismissed");
+    }
+    let too_many = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            record.decided_by == Some(keefast_agent::DecidingRule::AlwaysAsk)
+                && record.reason.as_deref()
+                    == Some(
+                        "not asked: too many of the pairing's resolves were waiting for an answer",
+                    )
+        })
+        .count();
+    assert_eq!(too_many, FLOOD - MAX_WAITING_RESOLVES);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_hangs_up_withdraws_its_prompt_and_a_late_answer_is_gone() {
+    let served = Served::unlocked().await;
+    let github = served.always_ask("GitHub").await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    // agentes-chat gives up after a second.
+    let impatient = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap()
+        .post(served.url(&format!("/gateway/v1/items/{github}/resolve")))
+        .bearer_auth(&served.gateway)
+        .header("content-type", "application/json")
+        .body(r#"{"field":"password"}"#)
+        .send();
+    let (gave_up, (event, prompt)) = tokio::join!(impatient, stream.next());
+    assert!(gave_up.is_err(), "the client gave up");
+    assert_eq!(event, "prompt");
+
+    let (event, dismissed) = stream.next().await;
+    assert_eq!(event, "dismissed");
+    assert_eq!(dismissed["id"], prompt["id"]);
+    assert_eq!(
+        served.answer(&laptop, &prompt["id"], true).await,
+        StatusCode::CONFLICT
+    );
+    // The record is written as the waiting resolve ends, on its own thread.
+    let mut logged = None;
+    for _ in 0..100 {
+        let withdrawn = served.audit().into_iter().any(|record| {
+            record.action == AuditAction::Resolve
+                && record.outcome == keefast_agent::AuditOutcome::Denied
+        });
+        if withdrawn {
+            logged = Some(served.last_resolve());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        logged.unwrap(),
+        (
+            Some(keefast_agent::DecidingRule::AlwaysAsk),
+            "Denied".to_owned(),
+            Some(
+                "the gateway went away before anyone answered: the prompt was withdrawn".to_owned()
+            )
+        )
+    );
+
+    // Its retry is the one prompt waiting, and resolves.
+    let retry = served.resolve_later(&github);
+    let (event, again) = stream.next().await;
+    assert_eq!(event, "prompt");
+    assert_ne!(again["id"], prompt["id"]);
+    assert_eq!(
+        served.answer(&laptop, &again["id"], true).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(retry.await.unwrap().0, StatusCode::OK);
+    let allowed = served
+        .audit()
+        .into_iter()
+        .filter(|record| {
+            record.action == AuditAction::Resolve
+                && record.outcome == keefast_agent::AuditOutcome::Allowed
+        })
+        .count();
+    assert_eq!(allowed, 1, "only the retry handed out a value");
+}
+
+impl Served {
+    /// `builder`'s login `Shop`, created in its own subgroup and marked Always ask: its ref.
+    async fn always_ask_login(&self) -> String {
+        let (status, created) = json_of(
+            self.send(
+                Method::POST,
+                "logins",
+                &self.writer,
+                r#"{"title":"Shop","password":"shop-old-secret-value"}"#,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let item = created["ref"].as_str().unwrap().to_owned();
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&item.replace('-', "")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| workspace.set_always_ask(vault, entry, true))
+                .unwrap()
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        item
+    }
+
+    /// `builder`'s change of `item`'s password, on a task of its own, since it may wait for an
+    /// Approver: the status and the body.
+    fn patch_later(&self, item: &str) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let url = self.url(&format!("/gateway/v1/logins/{item}"));
+        let token = self.writer.clone();
+        tokio::spawn(async move {
+            let response = reqwest::Client::new()
+                .patch(url)
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(r#"{"password":"agent-secret-value","for":{"person":"ana"}}"#)
+                .send()
+                .await
+                .unwrap();
+            json_of(response).await
+        })
+    }
+
+    /// The deciding rule, outcome and reason of the last change of a login the log records.
+    fn last_update(&self) -> (Option<keefast_agent::DecidingRule>, String, Option<String>) {
+        let record = self
+            .audit()
+            .into_iter()
+            .rev()
+            .find(|record| record.action == AuditAction::UpdateLogin)
+            .unwrap();
+        (
+            record.decided_by,
+            format!("{:?}", record.outcome),
+            record.reason,
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateways_change_to_an_always_ask_login_asks_as_its_resolve_does() {
+    let served = Served::unlocked_asking(keefast_agent::ApproverHub::with_timeout(
+        std::time::Duration::from_secs(3),
+    ))
+    .await;
+    let shop = served.always_ask_login().await;
+
+    // No Approver online: refused at once, writing nothing.
+    let (status, body) = served.patch_later(&shop).await.unwrap();
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(
+        (&body["code"], &body["reason"]),
+        (&json!("not_approved"), &json!("no_approver"))
+    );
+    assert!(served.history_of(&shop).await.is_empty());
+
+    let (laptop, mut stream) = served.approver("laptop").await;
+    // Denied, or unanswered: refused as a resolve is, writing nothing.
+    for deny in [true, false] {
+        let change = served.patch_later(&shop);
+        let (event, prompt) = stream.next().await;
+        assert_eq!(event, "write_prompt");
+        if deny {
+            served.answer(&laptop, &prompt["id"], false).await;
+        }
+        let (status, body) = change.await.unwrap();
+        let (expected, reason) = if deny {
+            (StatusCode::FORBIDDEN, "denied")
+        } else {
+            (StatusCode::TOO_MANY_REQUESTS, "unanswered")
+        };
+        assert_eq!(status, expected, "{body}");
+        assert_eq!(
+            (&body["code"], &body["reason"]),
+            (&json!("not_approved"), &json!(reason))
+        );
+        assert!(!body.to_string().contains("secret-value"), "{body}");
+        assert_eq!(stream.next().await.0, "dismissed");
+        assert!(served.history_of(&shop).await.is_empty());
+        assert_eq!(
+            served.last_update().0,
+            Some(keefast_agent::DecidingRule::AlwaysAsk)
+        );
+    }
+
+    // Allowed: written, keeping the old version.
+    let change = served.patch_later(&shop);
+    let (event, prompt) = stream.next().await;
+    let answered = served.answer(&laptop, &prompt["id"], true).await;
+    let (status, body) = change.await.unwrap();
+
+    assert_eq!(event, "write_prompt");
+    assert_eq!(prompt["seconds_left"], 3, "the hub's shorter timeout");
+    let asked = &prompt["prompt"];
+    assert_eq!(asked["pairing"], "builder");
+    assert_eq!(asked["entry_title"], "Shop");
+    assert_eq!(asked["always_ask"], true);
+    assert_eq!(asked["can_remember"], false);
+    assert_eq!(asked["write"]["action"], "update_login");
+    assert_eq!(asked["write"]["fields"], json!(["password"]));
+    assert_eq!(asked["claimed_for"], json!({ "person": "ana" }));
+    assert!(!asked.to_string().contains("secret-value"), "{asked}");
+    assert_eq!(answered, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(served.history_of(&shop).await, ["shop-old-secret-value"]);
+    assert_eq!(
+        served.last_update(),
+        (
+            Some(keefast_agent::DecidingRule::AlwaysAsk),
+            "Allowed".to_owned(),
+            Some("allowed once at a prompt".to_owned())
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateways_writes_and_resolves_share_its_cap_on_waiting_prompts() {
+    use keefast_agent::gateway::MAX_WAITING_RESOLVES;
+    let served = Served::unlocked().await;
+    let shop = served.always_ask_login().await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    // Half resolves, half writes, all waiting: a cap of the writes' own would let the next
+    // write through, and one of the resolves' own the next resolve.
+    let waiting: Vec<_> = (0..MAX_WAITING_RESOLVES)
+        .map(|n| match n % 2 {
+            0 => served.resolve_later_as(&served.writer, &shop),
+            _ => served.patch_later(&shop),
+        })
+        .collect();
+    let mut prompts = Vec::new();
+    for _ in 0..MAX_WAITING_RESOLVES {
+        prompts.push(stream.next().await.1["id"].clone());
+    }
+    let (write, write_body) = served.patch_later(&shop).await.unwrap();
+    let (resolve, resolve_body) = served
+        .resolve_later_as(&served.writer, &shop)
+        .await
+        .unwrap();
+    for id in &prompts {
+        served.answer(&laptop, id, false).await;
+    }
+    for waited in waiting {
+        assert_eq!(waited.await.unwrap().1["reason"], "denied");
+    }
+
+    for (status, body) in [(write, write_body), (resolve, resolve_body)] {
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["reason"], "too_many_waiting", "{body}");
+    }
+    assert!(served.history_of(&shop).await.is_empty());
+    assert!(served.audit().iter().any(|record| record.reason.as_deref()
+        == Some(
+            "not asked: too many of the pairing's resolves and writes were waiting for an answer"
+        )));
+}
+
+impl Served {
+    /// Edits the Entry `reference` names as the user does in keefast.
+    async fn user_edits(
+        &self,
+        reference: &str,
+        edit: impl FnOnce(&mut EntryFields) + Send + 'static,
+    ) {
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&reference.replace('-', "")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                let mut fields = EntryFields::from(workspace.entry(vault, entry).unwrap());
+                edit(&mut fields);
+                workspace.update_entry(vault, entry, &fields).unwrap();
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The current password of the Entry `reference` names.
+    async fn password_now(&self, reference: &str) -> String {
+        let host = Arc::clone(&self.host);
+        let entry = keefast_core::EntryId::from_hex(&reference.replace('-', "")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            host.with_vault(|workspace, vault| {
+                workspace
+                    .entry(vault, entry)
+                    .unwrap()
+                    .password()
+                    .expose_secret()
+                    .to_owned()
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateways_write_whose_login_changed_while_asked_is_answered_changed_and_writes_nothing() {
+    let served = Served::unlocked().await;
+    let shop = served.always_ask_login().await;
+    let fly = served.ops_login().await;
+    served.writes_in_scope("builder", true).await;
+    // Fly, outside its own subgroup, marked Always ask, nine versions in its history.
+    let entry = keefast_core::EntryId::from_hex(&fly.replace('-', "")).unwrap();
+    let host = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        host.with_vault(|workspace, vault| workspace.set_always_ask(vault, entry, true))
+            .unwrap()
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    for edit in 0..9 {
+        served
+            .user_edits(&fly, move |fields| fields.notes = format!("edit {edit}"))
+            .await;
+    }
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    // Renamed while asked; and, for Fly, edited so that its history is full by the answer.
+    let cases = [
+        (
+            shop.clone(),
+            "shop-old-secret-value",
+            "the Entry's title or its Group's path was no longer what the prompt showed",
+        ),
+        (
+            fly.clone(),
+            "fly-old-secret-value",
+            "it would by then push more out of the Entry's history than the prompt said",
+        ),
+    ];
+    for (item, password, why) in cases {
+        let change = served.patch_later(&item);
+        let (event, prompt) = stream.next().await;
+        assert_eq!(event, "write_prompt");
+        assert!(
+            prompt["prompt"]["write"].get("drops_history").is_none(),
+            "{prompt}"
+        );
+        if item == shop {
+            served
+                .user_edits(&item, |fields| fields.title = "Shop (old)".to_owned())
+                .await;
+        } else {
+            served
+                .user_edits(&item, |fields| {
+                    fields.notes = "edited by the user".to_owned()
+                })
+                .await;
+        }
+        assert_eq!(
+            served.answer(&laptop, &prompt["id"], true).await,
+            StatusCode::NO_CONTENT
+        );
+        let (status, body) = change.await.unwrap();
+
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(
+            (&body["code"], &body["reason"]),
+            (&json!("not_approved"), &json!("changed"))
+        );
+        assert!(!body.to_string().contains("secret-value"), "{body}");
+        assert_eq!(served.password_now(&item).await, password);
+        assert_eq!(
+            served.last_update(),
+            (
+                Some(keefast_agent::DecidingRule::AlwaysAsk),
+                "Denied".to_owned(),
+                Some(format!(
+                    "allowed once at a prompt, but by the time it was written: {why}"
+                ))
+            )
+        );
+        assert_eq!(stream.next().await.0, "dismissed");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_hangs_up_on_its_write_withdraws_the_prompt_and_writes_nothing() {
+    let served = Served::unlocked().await;
+    let shop = served.always_ask_login().await;
+    let (laptop, mut stream) = served.approver("laptop").await;
+
+    let impatient = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap()
+        .patch(served.url(&format!("/gateway/v1/logins/{shop}")))
+        .bearer_auth(&served.writer)
+        .header("content-type", "application/json")
+        .body(r#"{"password":"agent-secret-value"}"#)
+        .send();
+    let (gave_up, (event, prompt)) = tokio::join!(impatient, stream.next());
+    assert!(gave_up.is_err(), "the client gave up");
+    assert_eq!(event, "write_prompt");
+
+    let (event, dismissed) = stream.next().await;
+    assert_eq!(event, "dismissed");
+    assert_eq!(dismissed["id"], prompt["id"]);
+    assert_eq!(
+        served.answer(&laptop, &prompt["id"], true).await,
+        StatusCode::CONFLICT
+    );
+    let mut logged = None;
+    for _ in 0..100 {
+        let (by, outcome, reason) = served.last_update();
+        if outcome == "Denied" {
+            logged = Some((by, reason));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        logged.unwrap(),
+        (
+            Some(keefast_agent::DecidingRule::AlwaysAsk),
+            Some(
+                "the gateway went away before anyone answered: the prompt was withdrawn".to_owned()
+            )
+        )
+    );
+    assert!(served.history_of(&shop).await.is_empty());
 }

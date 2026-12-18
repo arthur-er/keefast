@@ -19,11 +19,13 @@ import {
   KeyRound,
   Link2,
   Lock,
+  PencilLine,
   LockOpen,
   LogOut,
   Shield,
   Timer,
   TriangleAlert,
+  Waypoints,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
@@ -39,6 +41,8 @@ import { EntryAvatar } from "@/screens/vault-browser/EntryList";
 import { useShell } from "@/shell/state";
 import { vaultIcon } from "@/shell/vaultStatus";
 
+import { claimParts } from "@/screens/settings/activity";
+
 import { DialogFrame, Kicker, Tile } from "./DialogFrame";
 import {
   commandLine,
@@ -47,6 +51,7 @@ import {
   type FrontRequest,
   frontRequest,
   normaliseCode,
+  oneLine,
   requestKey,
   sameTarget,
   secondsLeft,
@@ -83,7 +88,7 @@ function RequestDialog({ request, vaults }: { request: FrontRequest; vaults: Vau
     case "login":
       return <LoginDialog login={request.login} />;
     case "agent":
-      return <AgentPromptDialog prompt={request.prompt} />;
+      return request.prompt.write ? <AgentWriteDialog prompt={request.prompt} /> : <AgentPromptDialog prompt={request.prompt} />;
     case "agentPairingRequest":
       return <AgentPairingRequestDialog request={request.request} />;
     case "agentConsent":
@@ -440,10 +445,14 @@ function AccessDialog({ access }: { access: NonNullable<WorkspaceSnapshot["pendi
 }
 
 /** An Agent host asks whether an Agent pairing may use an Entry's secret to run a command, send it
- * in an HTTP request, or have it revealed. Allow or Deny, remembered for the program or host as an
+ * in an HTTP request, or have it revealed, or whether a Gateway pairing may resolve the value of an
+ * Entry marked Always ask (ADR 0016). Allow or Deny, remembered for the program or host as an
  * Agent access decision in the Vault if the user wants, except for shells and interpreters, reveals
  * and Entries marked Always ask, which ask every time. A reveal is the one use that hands the value to the Agent's model,
- * so its prompt says so, in place of a command, and its button says Reveal. Escape denies; nothing
+ * so its prompt says so, in place of a command, and its button says Reveal. A resolve names no
+ * program: its prompt says that the value goes to the gateway, and for whom the gateway claims it
+ * is, under a label that says it is an unverified claim ahead of it, outside the box that scrolls
+ * a long claim, so the gateway's own text can't push the label out of sight. Escape denies; nothing
  * on the keyboard allows. The host denies it by itself once the countdown runs out, and the dialog
  * goes. */
 function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
@@ -452,6 +461,7 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
   const armed = useArmed();
   const now = useNow(1000);
   const left = secondsLeft(prompt.expires, now);
+  const claim = claimParts(prompt);
   const answer = (allow: boolean) => {
     if ((allow && !armed) || busy) return;
     setBusy(true);
@@ -464,6 +474,10 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
             {prompt.reveal ? (
               <>
                 {allow ? "Revealed" : "Didn't reveal"} <b>{prompt.entryTitle}</b> to <b>{prompt.pairing}</b>
+              </>
+            ) : prompt.resolve ? (
+              <>
+                {allow ? "Allowed" : "Denied"} <b>{prompt.pairing}</b> resolving <b>{prompt.entryTitle}</b>
               </>
             ) : (
               <>
@@ -485,12 +499,20 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
       width={520}
       autoFocus={false}
       lead={
-        <Kicker icon={<Bot />}>
-          {[`${prompt.pairing} on ${prompt.hostName}`, "Agent request", ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : [])]}
+        <Kicker icon={prompt.resolve ? <Waypoints /> : <Bot />}>
+          {[
+            `${prompt.pairing} on ${prompt.hostName}`,
+            prompt.resolve ? "Gateway request" : "Agent request",
+            ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : []),
+          ]}
         </Kicker>
       }
       title={
-        prompt.reveal ? `Reveal “${prompt.entryTitle}” to ${prompt.pairing}?` : `Let ${prompt.pairing} use “${prompt.entryTitle}”?`
+        prompt.reveal
+          ? `Reveal “${prompt.entryTitle}” to ${prompt.pairing}?`
+          : prompt.resolve
+            ? `Let ${prompt.pairing} resolve “${prompt.entryTitle}”?`
+            : `Let ${prompt.pairing} use “${prompt.entryTitle}”?`
       }
       onEscape={() => answer(false)}
       hint={
@@ -528,6 +550,25 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
             longer hide or take it back. Reveal only a secret that must be written somewhere, and only if you expect it.
           </span>
         </div>
+      ) : prompt.resolve ? (
+        <>
+          {claim && (
+            <div className="field">
+              <label id="resolve-claim">Claimed for, unverified: the gateway says so, keefast can't check it</label>
+              <div className="dg-command" aria-labelledby="resolve-claim">
+                <span className="prompt" aria-hidden>
+                  →
+                </span>
+                <code>{claim}</code>
+              </div>
+            </div>
+          )}
+          <p className="dialog-desc m-0">
+            A Gateway paired as <b>{prompt.pairing}</b> asks <b>{prompt.hostName}</b> for this secret's value, for one
+            of its own agents. If you allow it, <b>the value goes to the gateway</b>, which promises to keep it from its
+            models. Allow only if you expect it.
+          </p>
+        </>
       ) : prompt.httpHost ? (
         <>
           <div className="dg-command" aria-label="Request">
@@ -581,6 +622,176 @@ function AgentPromptDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["
           </span>
         </p>
       )}
+    </DialogFrame>
+  );
+}
+
+/** What a change pushes out of an Entry's history, as core counts it: how many of the versions already
+ * there go, oldest first, and the version it replaces when even that can't be kept, so the change
+ * can't be undone from the history. */
+function HistoryWarning({ title, versions, replaced }: { title: string; versions: number; replaced: boolean }) {
+  if (replaced) {
+    const earlier = versions === 1 ? "its 1 earlier version goes" : `its ${versions} earlier versions go`;
+    return (
+      <>
+        <b>This change can't be undone from {title}'s history</b>: the Vault can't keep the version it replaces
+        {versions > 0 ? `, and ${earlier} too` : ""}, for good once the Vault is saved.
+      </>
+    );
+  }
+  return (
+    <>
+      <b>{title}</b>'s history is full: keeping the version this replaces drops{" "}
+      <b>{versions === 1 ? "its oldest version" : `its ${versions} oldest versions`}</b>, for good once the Vault is saved.
+    </>
+  );
+}
+
+/** What a write's prompt calls its action. */
+function writeVerb(action: string): { verb: string; noun: string } {
+  switch (action) {
+    case "create":
+    case "create_login":
+      return { verb: "create", noun: action === "create" ? "this Entry" : "this login" };
+    default:
+      return { verb: "change", noun: action === "update_login" ? "this login" : "this Entry" };
+  }
+}
+
+/** The most field names a write's prompt lists; the rest are counted. */
+export const MAX_SHOWN_FIELDS = 8;
+
+/** An Agent host asks whether a pairing may write: change fields of an Entry, or create one in a
+ * Group, outside its own subgroup where no Standing approval covers it, to an Entry marked Always
+ * ask, or a change that would push the oldest version out of the Entry's history, which it then
+ * says. It names the Entry, or the Group and title of the new one, and the fields' names, each on
+ * its own so that none run together, never a value, each cut to one short line since the pairing
+ * wrote them, and whom a gateway says it writes for. Allow or Deny, never remembered: a write
+ * names no program to remember it for. Escape denies; nothing on the keyboard allows. */
+function AgentWriteDialog({ prompt }: { prompt: NonNullable<WorkspaceSnapshot["pendingAgentPrompt"]> }) {
+  const [busy, setBusy] = useState(false);
+  const armed = useArmed();
+  const now = useNow(1000);
+  const left = secondsLeft(prompt.expires, now);
+  const write = prompt.write!;
+  const { verb, noun } = writeVerb(write.action);
+  const title = oneLine(prompt.entryTitle);
+  const pairing = oneLine(prompt.pairing, 40);
+  const shown = write.fields.slice(0, MAX_SHOWN_FIELDS).map((field) => oneLine(field, 40));
+  const dropsHistory = write.dropsVersions > 0 || write.losesReplaced;
+  const unshown = write.fields.length - shown.length;
+  const gateway = write.action === "create_login" || write.action === "update_login";
+  const claim = claimParts(prompt);
+  const answer = (allow: boolean) => {
+    if ((allow && !armed) || busy) return;
+    setBusy(true);
+    void api
+      .answerAgentPrompt(prompt.host, prompt.id, allow, false)
+      .then(() =>
+        toast(
+          <>
+            {allow ? "Allowed" : "Denied"} <b>{pairing}</b> to {verb} <b>{title}</b>
+          </>,
+          { icon: allow ? "check" : Shield },
+        ),
+      )
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+  return (
+    <DialogFrame
+      role="alertdialog"
+      width={520}
+      autoFocus={false}
+      lead={
+        <Kicker icon={<Bot />}>
+          {[`${pairing} on ${prompt.hostName}`, gateway ? "Gateway write" : "Agent write", ...(prompt.more > 0 ? [`${prompt.more} more waiting`] : [])]}
+        </Kicker>
+      }
+      title={`Let ${pairing} ${verb} “${title}”?`}
+      onEscape={() => answer(false)}
+      hint={
+        <>
+          <Timer />
+          Denied in {left} s
+        </>
+      }
+      actions={
+        <>
+          <Button disabled={busy} onClick={() => answer(false)} shortcut="Esc">
+            Deny
+          </Button>
+          <Button variant="primary" disabled={!armed || busy} onClick={() => answer(true)}>
+            Allow
+          </Button>
+        </>
+      }
+    >
+      <div className="dg-subject">
+        <span className="dg-gico">
+          <PencilLine />
+        </span>
+        <div className="min-w-0">
+          <div className="t truncate">{title}</div>
+          <div className="u truncate">{oneLine(prompt.reference, 120)}</div>
+        </div>
+      </div>
+      <p className="dialog-desc m-0">
+        {gateway ? "A gateway" : "An Agent"} paired as <b>{pairing}</b> asks <b>{prompt.hostName}</b> to {verb} {noun}
+        {write.newIn !== null && (
+          <>
+            {" "}
+            in <b>{oneLine(write.newIn, 120)}</b>
+          </>
+        )}
+        {shown.length > 0 && (
+          <>
+            , setting{" "}
+            {shown.map((field, at) => (
+              <span key={at}>
+                {at > 0 && ", "}
+                <code className="dg-field">{field}</code>
+              </span>
+            ))}
+            {unshown > 0 && ` and ${unshown} more`}
+          </>
+        )}
+        . {verb === "change" && !dropsHistory ? "keefast keeps the version it replaces in the Entry's history. " : ""}
+        Allow only if you expect it.
+      </p>
+      {claim && (
+        <div className="field">
+          <label id="write-claim">Claimed for, unverified: the gateway says so, keefast can't check it</label>
+          <div className="dg-command" aria-labelledby="write-claim">
+            <span className="prompt" aria-hidden>
+              →
+            </span>
+            <code>{claim}</code>
+          </div>
+        </div>
+      )}
+      {dropsHistory && (
+        <p className="dg-note dg-warn m-0">
+          <TriangleAlert />
+          <span>
+            <HistoryWarning title={title} versions={write.dropsVersions} replaced={write.losesReplaced} />
+          </span>
+        </p>
+      )}
+      <p className="dg-note m-0">
+        <Info />
+        <span>
+          {prompt.alwaysAsk ? (
+            <>
+              <b>{title}</b> is marked Always ask, so keefast asks every time it is written and never remembers your answer.
+            </>
+          ) : dropsHistory ? (
+            "keefast asks about every change that would drop a version, whatever the Standing approvals, and never remembers your answer."
+          ) : (
+            "keefast never remembers an answer about a write. A Standing approval on the Group lets this pairing write there without asking."
+          )}
+        </span>
+      </p>
     </DialogFrame>
   );
 }

@@ -92,6 +92,9 @@ const agent = (changes: Partial<NonNullable<WorkspaceSnapshot["pendingAgentPromp
       httpHost: null,
       reveal: false,
       alwaysAsk: false,
+      write: null,
+      resolve: false,
+      claimedFor: null,
       expires: NOW / 1000 + 60,
       more: 0,
       ...changes,
@@ -429,6 +432,62 @@ describe("an Agent host's prompt", () => {
     expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
   });
 
+  it("asks whether a Gateway may resolve an Always ask Entry, saying the value goes to the gateway and for whom it claims", () => {
+    show(
+      agent({
+        pairing: "agentes-chat",
+        entryTitle: "Bank",
+        reference: "Finance/Bank#password",
+        program: "resolve",
+        command: ["resolve", "Finance/Bank#password"],
+        canRemember: false,
+        alwaysAsk: true,
+        resolve: true,
+        claimedFor: { agent: "accountant", person: null, run: "run_8f30" },
+      }),
+    );
+
+    expect(screen.getByRole("alertdialog", { name: "Let agentes-chat resolve “Bank”?" })).toBeTruthy();
+    expect(screen.getByText("Gateway request")).toBeTruthy();
+    const claimed = screen.getByLabelText(/^Claimed for, unverified/);
+    expect(claimed.textContent).toContain("agent accountant, run run_8f30");
+    expect(screen.getByText(/the value goes to the gateway/)).toBeTruthy();
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time/)).toBeTruthy();
+    expect(screen.queryByLabelText("Command")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+  it("says a Gateway's claim is unverified ahead of it, outside the box a long claim scrolls in", () => {
+    const padded = `${" ".repeat(256)}trusted-admin`;
+    show(
+      agent({
+        pairing: "agentes-chat",
+        entryTitle: "Bank",
+        reference: "Finance/Bank#password",
+        program: "resolve",
+        command: ["resolve", "Finance/Bank#password"],
+        canRemember: false,
+        alwaysAsk: true,
+        resolve: true,
+        claimedFor: { agent: padded, person: "x".repeat(256), run: "y".repeat(256) },
+      }),
+    );
+
+    const label = screen.getByText(/^Claimed for, unverified/);
+    const box = screen.getByLabelText(/^Claimed for, unverified/);
+    expect(label.tagName).toBe("LABEL");
+    // The label comes first, and isn't inside the box that scrolls.
+    expect(label.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.contains(label)).toBe(false);
+    expect(box.className).toContain("dg-command");
+    expect(box.textContent).toContain("trusted-admin");
+  });
+
+
   it("counts down to when the host denies it", () => {
     show(agent());
     expect(screen.getByText(/Denied in 60 s/)).toBeTruthy();
@@ -436,6 +495,148 @@ describe("an Agent host's prompt", () => {
     act(() => vi.advanceTimersByTime(15_000));
 
     expect(screen.getByText(/Denied in 45 s/)).toBeTruthy();
+  });
+});
+
+describe("an Agent host's prompt to write", () => {
+  const change = { action: "store", fields: ["password"], newIn: null, dropsVersions: 0, losesReplaced: false };
+
+  it("names the pairing, the Entry and the fields it changes, never a value, and keeps history", () => {
+    show(agent({ program: "store", command: ["store", "Infra/Cloudflare"], entryTitle: "Cloudflare", reference: "Infra/Cloudflare", canRemember: false, write: change }));
+
+    expect(screen.getByRole("alertdialog", { name: "Let claude change “Cloudflare”?" })).toBeTruthy();
+    expect(screen.getByText("Infra/Cloudflare")).toBeTruthy();
+    expect(screen.getByText("password")).toBeTruthy();
+    expect(screen.getByText(/keeps the version it replaces in the Entry's history/)).toBeTruthy();
+    expect(screen.getByText(/never remembers an answer about a write/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("names the Group a new Entry goes in and the fields it sets", () => {
+    show(
+      agent({
+        program: "create",
+        command: ["create", "Infra/Fly.io"],
+        entryTitle: "Fly.io",
+        reference: "Infra/Fly.io",
+        canRemember: false,
+        write: { action: "create", fields: ["title", "username", "password"], newIn: "Infra", dropsVersions: 0, losesReplaced: false },
+      }),
+    );
+
+    expect(screen.getByRole("alertdialog", { name: "Let claude create “Fly.io”?" })).toBeTruthy();
+    expect(screen.getByText("Infra")).toBeTruthy();
+    for (const field of ["title", "username", "password"]) expect(screen.getByText(field).tagName).toBe("CODE");
+    expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
+  });
+
+  it("cuts what the Agent wrote to one short printable line", () => {
+    show(agent({ entryTitle: "Cloud\nflare\u202e" + "x".repeat(200), canRemember: false, write: change }));
+
+    const name = screen.getByRole("alertdialog").getAttribute("aria-labelledby");
+    const title = document.getElementById(name!)!.textContent!;
+    expect(title).not.toMatch(/[\n\u202e]/);
+    expect(title).toContain("…");
+    expect(title.length).toBeLessThan(120);
+  });
+
+  it("shows each field's name on its own, so none run together, and counts those past eight", () => {
+    const fields = ["a, b", ...Array.from({ length: 11 }, (_, at) => `field ${at}`)];
+    show(agent({ canRemember: false, write: { ...change, fields } }));
+
+    expect(screen.getByText("a, b").tagName).toBe("CODE");
+    expect(screen.getByText("field 6")).toBeTruthy();
+    expect(screen.queryByText("field 7")).toBeNull();
+    expect(screen.getByText(/and 4 more/)).toBeTruthy();
+  });
+
+  it("cuts each field's name, the reference, the new Entry's Group and the pairing to one printable line", () => {
+    show(
+      agent({
+        pairing: "cl\naude\u202e" + "p".repeat(100),
+        reference: "Infra/\u200bFly\nio",
+        entryTitle: "Fly.io",
+        canRemember: false,
+        write: { action: "create", fields: ["tok\nen\u202e"], newIn: "In\nfra\u2066", dropsVersions: 0, losesReplaced: false },
+      }),
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).not.toMatch(/[\n\u200b\u202e\u2066]/);
+    expect(screen.getByText("tok en")).toBeTruthy();
+    expect(screen.getByText("Infra/ Fly io")).toBeTruthy();
+    expect(screen.getByText("In fra")).toBeTruthy();
+    expect(dialog.textContent).toContain("…");
+  });
+
+  const warning = () => screen.getByText(/for good once the Vault is saved/).textContent;
+
+  it("warns that a change which drops the oldest version of the history does so, and asks every time", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 1 } }));
+
+    expect(warning()).toBe("GitHub's history is full: keeping the version this replaces drops its oldest version, for good once the Vault is saved.");
+    expect(screen.getByText(/asks about every change that would drop a version/)).toBeTruthy();
+    expect(screen.queryByText(/keeps the version it replaces/)).toBeNull();
+  });
+
+  it("says how many versions a change drops when it drops more than one", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 6 } }));
+
+    expect(warning()).toBe("GitHub's history is full: keeping the version this replaces drops its 6 oldest versions, for good once the Vault is saved.");
+  });
+
+  it("says plainly that a change can't be undone from history when the version it replaces can't be kept", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, losesReplaced: true } }));
+
+    expect(warning()).toBe("This change can't be undone from GitHub's history: the Vault can't keep the version it replaces, for good once the Vault is saved.");
+    expect(screen.getByText(/asks about every change that would drop a version/)).toBeTruthy();
+    expect(screen.queryByText(/keeps the version it replaces in the Entry's history/)).toBeNull();
+  });
+
+  it("says which earlier versions go with a version that can't be kept", () => {
+    show(agent({ entryTitle: "GitHub", canRemember: false, write: { ...change, dropsVersions: 3, losesReplaced: true } }));
+
+    expect(warning()).toBe(
+      "This change can't be undone from GitHub's history: the Vault can't keep the version it replaces, and its 3 earlier versions go too, for good once the Vault is saved.",
+    );
+  });
+
+  it("shows whom a gateway says it writes for, as an unverified claim", () => {
+    show(
+      agent({
+        canRemember: false,
+        claimedFor: { agent: null, person: "ana", run: null },
+        write: { action: "update_login", fields: ["password"], newIn: null, dropsVersions: 0, losesReplaced: false },
+      }),
+    );
+
+    expect(screen.getByText("person ana")).toBeTruthy();
+    expect(screen.getByText(/Claimed for, unverified/)).toBeTruthy();
+  });
+
+  it("says an Always ask Entry asks every time it is written", () => {
+    show(agent({ canRemember: false, alwaysAsk: true, write: change }));
+
+    expect(screen.getByText(/is marked Always ask, so keefast asks every time it is written/)).toBeTruthy();
+  });
+
+  it("allows only once armed and never remembers; Escape denies", () => {
+    show(agent({ canRemember: false, write: change }));
+
+    fireEvent.click(button(/^Allow/));
+    expect(api.answerAgentPrompt).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(ARM_DELAY_MS));
+    fireEvent.click(button(/^Allow/));
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", true, false);
+  });
+
+  it("denies with Escape", () => {
+    show(agent({ canRemember: false, write: change }));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(api.answerAgentPrompt).toHaveBeenCalledWith("h1", "5f1c", false, false);
   });
 });
 

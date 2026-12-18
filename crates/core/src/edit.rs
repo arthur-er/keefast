@@ -321,6 +321,43 @@ impl Vault {
         Ok(EntryId(id))
     }
 
+    /// What setting `entry`'s fields to `fields` would cost its history: keeping the version it
+    /// replaces, as [`Self::update_entry`] does, then trimming the history to the Vault's
+    /// `HistoryMaxItems` and `HistoryMaxSize`, may drop earlier versions, oldest first, and even
+    /// the version just kept, when that alone is past the limits. Setting the fields it already
+    /// has keeps nothing, and drops nothing.
+    pub fn update_history_loss(
+        &self,
+        entry: EntryId,
+        fields: &EntryFields,
+    ) -> Result<HistoryLoss, EditError> {
+        let path = self.path_to(Kind::Entry, entry.0)?;
+        let current = self.entry(entry).expect("the path leads to it");
+        if fields.match_entry(current) && current.attachments() == fields.attachments.as_slice() {
+            return Ok(HistoryLoss::default());
+        }
+        let limits = self.history_limits();
+        let element = self.at(&path);
+        let mut previous = element.clone();
+        previous.take_child("History");
+        let mut sizes: Vec<u64> = element
+            .child("History")
+            .map(|history| {
+                history
+                    .children_named("Entry")
+                    .map(|version| limits.size(version))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let earlier = sizes.len();
+        sizes.push(limits.size(&previous));
+        let excess = limits.excess(&sizes);
+        Ok(HistoryLoss {
+            dropped: excess.min(earlier),
+            replaced_lost: excess > earlier,
+        })
+    }
+
     /// Sets an Entry's fields. The version it replaces goes to the Entry's history, which is
     /// trimmed to the Vault's `HistoryMaxItems`. Setting the fields it already has changes
     /// nothing, and answers `false`, so a caller doesn't count it as an edit to save.
@@ -861,6 +898,30 @@ impl Vault {
     }
 }
 
+/// What a change to an Entry would cost its history, as [`Vault::update_history_loss`] says:
+/// nothing, by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HistoryLoss {
+    /// How many of the versions already in its history, oldest first, would be dropped.
+    pub dropped: usize,
+    /// Whether the version the change replaces would be dropped too, the moment it is kept:
+    /// then nothing in the history undoes the change.
+    pub replaced_lost: bool,
+}
+
+impl HistoryLoss {
+    /// Whether the change drops any version at all.
+    pub fn drops(&self) -> bool {
+        self.dropped > 0 || self.replaced_lost
+    }
+
+    /// Whether this drops more than `shown` said: more earlier versions, or the replaced one
+    /// where `shown` kept it.
+    pub fn exceeds(&self, shown: &Self) -> bool {
+        self.dropped > shown.dropped || (self.replaced_lost && !shown.replaced_lost)
+    }
+}
+
 /// How many earlier versions of an Entry, and how much of them, the Vault keeps.
 pub(crate) struct HistoryLimits {
     /// `None` when unlimited.
@@ -879,22 +940,29 @@ impl HistoryLimits {
             .children_named("Entry")
             .map(|version| self.size(version))
             .collect();
-        let mut excess = self
-            .max_items
-            .map_or(0, |max| sizes.len().saturating_sub(max));
-        if let Some(max) = self.max_size {
-            let mut total: u64 = sizes[excess..].iter().sum();
-            while total > max {
-                total -= sizes[excess];
-                excess += 1;
-            }
-        }
+        let mut excess = self.excess(&sizes);
         history.children.retain(|node| {
             let is_version = matches!(node, Node::Element(e) if e.name == "Entry");
             let drop = is_version && excess > 0;
             excess -= usize::from(drop);
             !drop
         });
+    }
+
+    /// How many of the oldest versions [`Self::trim`] drops from a history whose versions, oldest
+    /// first, weigh `sizes`.
+    fn excess(&self, sizes: &[u64]) -> usize {
+        let mut excess = self
+            .max_items
+            .map_or(0, |max| sizes.len().saturating_sub(max));
+        if let Some(max) = self.max_size {
+            let mut total: u64 = sizes[excess..].iter().sum();
+            while total > max && excess < sizes.len() {
+                total -= sizes[excess];
+                excess += 1;
+            }
+        }
+        excess
     }
 
     /// Roughly what KeePass's `PwEntry.GetSize` counts: the fields and attachments, by name

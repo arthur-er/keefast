@@ -5,7 +5,8 @@
 //! Every route sits behind [`require_gateway`], which answers `401 unauthorized` for no token,
 //! one nobody has, or an Agent pairing's, without saying that a token works elsewhere, and
 //! `423 locked` while the Vault is locked, when no token can be checked. Errors are
-//! `{ "code", "message" }`. No route redirects: agentes-chat's client treats a 3xx as failure.
+//! `{ "code", "message" }`, and `not_approved` adds its `reason`. No route redirects:
+//! agentes-chat's client treats a 3xx as failure.
 //!
 //! Each route is a handler that takes the [`GatewaySession`] the bearer check left in the
 //! request, in [`router`]. A body that doesn't parse is `400 invalid_input` with keefast's own
@@ -26,7 +27,8 @@ use secrecy::ExposeSecret;
 use serde_json::json;
 
 use crate::AuditAction;
-use crate::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin, Resolve};
+use crate::approver::{CallOff, CallOffOnDrop};
+use crate::gateway::{GatewayError, GatewaySession, LoginChange, NewLogin, Resolve, Unapproved};
 use crate::host::HeadlessHost;
 use crate::serve::bearer;
 
@@ -104,7 +106,11 @@ async fn items(
     json_response(StatusCode::OK, &listing, [(header::ETAG, etag)])
 }
 
-/// `POST /items/{ref}/resolve` with `{ field, for? }`: `{ value }`, the Entry's password.
+/// `POST /items/{ref}/resolve` with `{ field, for? }`: `{ value }`, the Entry's password. For
+/// an Entry marked Always ask it waits, on a blocking thread, for an Approver's answer, up to
+/// the gateway's wait, and answers `not_approved` unless the user allows it. If the gateway
+/// hangs up first, the server drops this future, which calls off the prompt: every Approver is
+/// told to dismiss it, and nothing is read.
 async fn resolve(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -117,7 +123,12 @@ async fn resolve(
              \"run\"? } } as JSON",
         ));
     };
-    match tokio::task::spawn_blocking(move || session.resolve(&*host, &reference, &request)).await {
+    let call_off = CallOff::new();
+    let _hang_up = CallOffOnDrop(call_off.clone());
+    let resolved = tokio::task::spawn_blocking(move || {
+        session.resolve_until(&*host, &reference, &request, &call_off)
+    });
+    match resolved.await {
         Ok(Ok(value)) => json_response(
             StatusCode::OK,
             &json!({ "value": value.expose_secret() }),
@@ -128,8 +139,9 @@ async fn resolve(
     }
 }
 
-/// `POST /logins` with `{ title, username?, password, website?, notes?, for? }`: `201` and the
-/// login, as `/items` lists it.
+/// `POST /logins` with `{ title, group?, username?, password, website?, notes?, for? }`: `201`
+/// and the login, as `/items` lists it. A write that asks the user waits as a resolve does, and
+/// a gateway that hangs up calls off its prompt, writing nothing.
 async fn create_login(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -146,7 +158,12 @@ async fn create_login(
         )
         .await;
     };
-    match tokio::task::spawn_blocking(move || session.create_login(&*host, &request)).await {
+    let call_off = CallOff::new();
+    let _hang_up = CallOffOnDrop(call_off.clone());
+    let created = tokio::task::spawn_blocking(move || {
+        session.create_login_until(&*host, &request, &call_off)
+    });
+    match created.await {
         Ok(Ok(item)) => json_response(StatusCode::CREATED, &item, []),
         Ok(Err(error)) => refusal(&error),
         Err(error) => internal(&error),
@@ -154,6 +171,8 @@ async fn create_login(
 }
 
 /// `PATCH /logins/{ref}` with `{ username?, password?, for? }`: the login, as `/items` lists it.
+/// A change that asks the user waits as a resolve does, and a gateway that hangs up calls off
+/// its prompt, writing nothing.
 async fn update_login(
     State(host): State<Arc<HeadlessHost>>,
     Extension(session): Extension<GatewaySession>,
@@ -171,9 +190,12 @@ async fn update_login(
         )
         .await;
     };
-    match tokio::task::spawn_blocking(move || session.update_login(&*host, &reference, &request))
-        .await
-    {
+    let call_off = CallOff::new();
+    let _hang_up = CallOffOnDrop(call_off.clone());
+    let updated = tokio::task::spawn_blocking(move || {
+        session.update_login_until(&*host, &reference, &request, &call_off)
+    });
+    match updated.await {
         Ok(Ok(item)) => json_response(StatusCode::OK, &item, []),
         Ok(Err(error)) => refusal(&error),
         Err(error) => internal(&error),
@@ -215,11 +237,27 @@ fn refusal(error: &GatewayError) -> Response {
     let status = match error {
         GatewayError::Unauthorized => StatusCode::UNAUTHORIZED,
         GatewayError::Locked => StatusCode::LOCKED,
-        GatewayError::NotFound => StatusCode::NOT_FOUND,
+        GatewayError::NotFound | GatewayError::NoSuchGroup => StatusCode::NOT_FOUND,
         GatewayError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         GatewayError::ReadOnly | GatewayError::NotWritable => StatusCode::FORBIDDEN,
+        GatewayError::NotApproved(unapproved) | GatewayError::WriteNotApproved(unapproved) => {
+            match unapproved {
+                Unapproved::Denied | Unapproved::Withdrawn => StatusCode::FORBIDDEN,
+                // Worth trying again later: a client that doesn't know `not_approved` hears
+                // "wait and try again", rather than that its token was refused.
+                Unapproved::Unanswered
+                | Unapproved::NoApprover
+                | Unapproved::TooManyWaiting
+                | Unapproved::Changed => StatusCode::TOO_MANY_REQUESTS,
+            }
+        }
     };
-    let body = json!({ "code": error.code(), "message": error.to_string() });
+    let body = match error.reason() {
+        Some(reason) => {
+            json!({ "code": error.code(), "reason": reason, "message": error.to_string() })
+        }
+        None => json!({ "code": error.code(), "message": error.to_string() }),
+    };
     let challenge = match error {
         GatewayError::Unauthorized => Some(HeaderValue::from_static("Bearer")),
         _ => None,

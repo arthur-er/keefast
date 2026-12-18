@@ -57,6 +57,10 @@ ed25519-dalek = { version = "2", default-features = false, features = ["fast", "
 flate2 = "1"
 getrandom = "0.4"
 hmac = "0.13"
+# Names a pairing writes are compared as Unicode reads them (crates/agent/src/names.rs): NFKC,
+# which `url` already brings in for international domain names, then full case folding.
+icu_casemap = "2"
+icu_normalizer = "2.3"
 # Favicons come as ICO, PNG and more; only the formats sites use are read.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 interprocess = "2.4"

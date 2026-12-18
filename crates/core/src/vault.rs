@@ -65,6 +65,13 @@ impl EntryId {
 /// KeePassXC reads every field whose name starts with this as another URL for the Entry.
 pub(crate) const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
 
+/// Whether the field `name` says where the Entry is for: its URL (`URL`), or one of the other
+/// URLs KeePassXC keeps in fields named `KP2A_URL…`. Browser filling and a Gateway's websites
+/// read exactly these, so what one says is where the Entry's password goes.
+pub fn names_a_website(name: &str) -> bool {
+    name == "URL" || name.starts_with(ADDITIONAL_URL_PREFIX)
+}
+
 /// A field of an Entry besides its title, username, password, URL and notes.
 #[derive(Clone)]
 pub struct CustomField {
@@ -350,7 +357,7 @@ impl Entry {
             url: field("URL"),
             notes: field("Notes"),
             additional_urls: strings()
-                .filter(|(key, _)| key.starts_with(ADDITIONAL_URL_PREFIX))
+                .filter(|(key, _)| *key != "URL" && names_a_website(key))
                 .map(|(_, element)| value(element))
                 .filter(|url| !url.is_empty())
                 .collect(),
@@ -414,7 +421,9 @@ impl Entry {
     /// whether one is protected is the field's to say.
     pub fn additional_url_fields(&self) -> impl Iterator<Item = &CustomField> {
         self.custom_fields.iter().filter(|field| {
-            field.name.starts_with(ADDITIONAL_URL_PREFIX) && !field.value.expose_secret().is_empty()
+            field.name != "URL"
+                && names_a_website(&field.name)
+                && !field.value.expose_secret().is_empty()
         })
     }
 

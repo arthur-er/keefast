@@ -101,14 +101,16 @@ auth replaced by the value, and returns the response with the values redacted. A
 only to the hosts its Entry allows; the user sets those in keefast.
 
 If your pairing may create Entries, create_entry makes one in your own subgroup, and can have \
-keefast generate its password, which you never see. To save a secret you minted yourself, pipe \
+keefast generate its password, which you never see. If the user also lets it write in its scope, \
+create_entry takes a group to create in, and store changes Entries anywhere in your scope; such \
+writes may ask the user first. To save a secret you minted yourself, pipe \
 it to keefast-agent rather than putting it in a tool call:
 
     mint-token | keefast-agent store <your subgroup's path>/<title>#<field>
 
 It sets that field, creating the Entry if needed. Your subgroup's path is the one create_entry \
-answers with, without the title. You can change Entries only in your own subgroup, and never \
-delete them.
+answers with, without the title. You change Entries only in your own subgroup unless the user \
+lets your pairing write in its scope, and never delete them.
 
 Only when a value itself must end up somewhere you write, such as a config file, call \
 reveal_secret. It works only on Entries the user marked \"Agents may reveal\", and asks them every \
@@ -270,6 +272,7 @@ async fn approver_events(State(host): State<Arc<HeadlessHost>>, headers: HeaderM
         let _connected = &connection;
         let name = match &event {
             ApproverEvent::Prompt { .. } => "prompt",
+            ApproverEvent::WritePrompt { .. } => "write_prompt",
             ApproverEvent::Consent { .. } => "consent",
             ApproverEvent::PairingRequest { .. } => "pairing_request",
             ApproverEvent::Dismissed { .. } => "dismissed",
@@ -708,6 +711,11 @@ struct RevealSecretParams {
 struct CreateEntryParams {
     /// The Entry's title: the last step of its Secret reference's path, without /.
     title: String,
+    /// The Group to create it in, by its path from the Vault's root group, as the paths
+    /// list_secrets shows begin, or its UUID. Leave it out for your own subgroup; another Group
+    /// works only if the user lets your pairing write in its scope.
+    #[serde(default)]
+    group: Option<String>,
     #[serde(default)]
     username: String,
     #[serde(default)]
@@ -794,6 +802,7 @@ impl From<CreateEntryParams> for CreateEntry {
     fn from(params: CreateEntryParams) -> Self {
         Self {
             title: params.title,
+            group: params.group,
             username: params.username,
             url: params.url,
             tags: params.tags,
@@ -899,8 +908,9 @@ impl AgentTools {
 
     #[tool(
         description = "Create an Entry in this Agent pairing's own subgroup, if the user let it \
-                       create Entries: a title, and optionally a username, URL, tags and \
-                       non-secret custom fields. keefast can generate its password, which is \
+                       create Entries, or in another Group of its scope given as group, if the \
+                       user also let it write in its scope: a title, and optionally a username, \
+                       URL, tags and non-secret custom fields. keefast can generate its password, which is \
                        saved but never returned to you. Answers with the new Entry's Secret \
                        references. To save a secret you minted, pipe it to `keefast-agent store \
                        <your subgroup's path>/<title>#<field>` instead of passing it here."

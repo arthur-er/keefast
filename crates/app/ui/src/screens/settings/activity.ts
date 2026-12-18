@@ -3,7 +3,7 @@
 // Gateway said it was for (ADR 0015), what became of a tool's pairing request (ticket #225), and
 // the filters by pairing, Entry and outcome.
 
-import type { AgentActivityRecord } from "@/bindings";
+import type { AgentActivityClaim, AgentActivityRecord } from "@/bindings";
 
 export type OutcomeFilter = "all" | "allowed" | "denied";
 
@@ -91,11 +91,19 @@ export function ruleText(record: AgentActivityRecord): string | null {
   }
 }
 
-/** Whom a Gateway said the request was for, as `keefast-agent log` shows it: its own claim,
- * which keefast can't verify. Null when it named nobody. */
-export function claimText(record: AgentActivityRecord): string | null {
+/** Whom a Gateway said the request was for, part by part: `agent accountant, run run_8f30`.
+ * Null when it named nobody. A record, or a Gateway's prompt. */
+export function claimParts(record: { claimedFor: AgentActivityClaim | null }): string | null {
   const claim = record.claimedFor;
   if (!claim) return null;
   const parts = (["agent", "person", "run"] as const).flatMap((part) => (claim[part] ? [`${part} ${claim[part]}`] : []));
-  return parts.length > 0 ? `For ${parts.join(", ")} (claimed, unverified)` : null;
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
+/** Whom a Gateway said the request was for: its own claim, which keefast can't verify, marked
+ * so ahead of the claim, which the gateway writes, so that no claim can push the mark out of
+ * sight. Null when it named nobody. */
+export function claimText(record: { claimedFor: AgentActivityClaim | null }): string | null {
+  const parts = claimParts(record);
+  return parts && `Claimed, unverified: for ${parts}`;
 }

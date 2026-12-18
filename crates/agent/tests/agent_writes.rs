@@ -162,6 +162,7 @@ fn create_entry_makes_an_entry_in_the_pairings_own_subgroup_with_what_the_agent_
             &fixture.claude,
             CreateEntry {
                 title: "Fly.io".to_owned(),
+                group: None,
                 username: "deploy-bot".to_owned(),
                 url: "https://fly.io".to_owned(),
                 tags: vec!["deploy".to_owned()],
@@ -601,10 +602,11 @@ fn writes_are_audited_with_the_entry_and_field_but_never_the_value() {
                 Some("password".to_owned()),
                 AuditOutcome::Denied
             ),
+            // No Entry is there: the record names what the pairing named.
             (
                 "codex".to_owned(),
                 "store".to_owned(),
-                None,
+                Some("Agents/codex/x".to_owned()),
                 Some("token".to_owned()),
                 AuditOutcome::Denied
             ),

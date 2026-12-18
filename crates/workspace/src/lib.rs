@@ -1885,7 +1885,19 @@ impl Workspace {
         vault: VaultId,
         items: &[(String, String)],
     ) -> Result<(), EditVaultError> {
-        self.set_vault_custom_data_as_of(vault, items, None)
+        self.set_vault_custom_data_as_of(vault, items, None, &[])
+    }
+
+    /// [`Self::set_vault_custom_data`], but the items keyed in `stamped` are written and timed
+    /// now even when they already hold their value: for a setting decided afresh, which a Merge
+    /// must keep over any copy that changed it since the value was first written.
+    pub fn set_vault_custom_data_stamping(
+        &mut self,
+        vault: VaultId,
+        items: &[(String, String)],
+        stamped: &[&str],
+    ) -> Result<(), EditVaultError> {
+        self.set_vault_custom_data_as_of(vault, items, None, stamped)
     }
 
     /// [`Self::set_vault_custom_data`], recording the items as changed at `at` rather than now,
@@ -1897,7 +1909,7 @@ impl Workspace {
         items: &[(String, String)],
         at: Timestamp,
     ) -> Result<(), EditVaultError> {
-        self.set_vault_custom_data_as_of(vault, items, Some(at))
+        self.set_vault_custom_data_as_of(vault, items, Some(at), &[])
     }
 
     fn set_vault_custom_data_as_of(
@@ -1905,15 +1917,17 @@ impl Workspace {
         vault: VaultId,
         items: &[(String, String)],
         at: Option<Timestamp>,
+        stamped: &[&str],
     ) -> Result<(), EditVaultError> {
         let open = self.vault(vault).ok_or(EditVaultError::VaultNotOpen)?;
         let changed: Vec<&(String, String)> = items
             .iter()
             .filter(|(key, value)| {
-                !open
-                    .vault
-                    .custom_data()
-                    .any(|(known, held)| known == *key && held == *value)
+                stamped.contains(&key.as_str())
+                    || !open
+                        .vault
+                        .custom_data()
+                        .any(|(known, held)| known == *key && held == *value)
             })
             .collect();
         if changed.is_empty() {

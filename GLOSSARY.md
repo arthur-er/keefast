@@ -191,7 +191,7 @@ The Group in a Vault that holds each pairing's own subgroup, `Agent group/<pairi
 _Avoid_: Agent folder, shared secrets
 
 **Pairing scope**:
-What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
+What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope, and then nowhere under the Agent group but its own subgroup. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
 _Avoid_: Permissions, ACL, access list
 
 **Hidden from Agents**:
@@ -207,7 +207,7 @@ The hosts an Entry's secrets may be sent to by `http_request`: host names, IP ad
 _Avoid_: Allow-list, whitelist, domains
 
 **Standing approval**:
-A pairing's approval, given by the user ahead of time, to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking, until the user removes it or until a date they chose. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it. A pairing with one in force is Unattended there.
+A pairing's approval to use the Entries in one Group of its Pairing scope, and in its subgroups, without asking. An Agent pairing's is given by the user ahead of time and lasts until they remove it or until a date they chose; a Gateway pairing's isn't given or stored, as every Group of its scope, and its own subgroup, carries one for as long as it is in the scope, with no end date. It covers only uses and writes that keep the value from the model, never a reveal, and covers shells and interpreters only when the user said so. A remembered Agent access decision for the Entry, or Always ask, wins over it. A pairing with one in force is Unattended there.
 _Avoid_: Auto-allow, trusted subgroup, pre-authorization
 
 **Unattended**:
@@ -219,7 +219,7 @@ What an Agent gets for a value the user typed into a prompt for one use, in plac
 _Avoid_: Token, secret ref, placeholder
 
 **Always ask**:
-A mark on an Entry, set in its Agents section, that makes every use by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow. With no Approver online, such a use is denied.
+A mark on an Entry, set in its Agents section, that makes every use of it, and every write to it, by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow, even in the pairing's own subgroup. With no Approver online, such a use or write is denied.
 _Avoid_: Protected, sensitive, locked Entry
 
 **Agents may reveal**:

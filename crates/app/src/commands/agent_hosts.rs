@@ -82,6 +82,15 @@ pub struct PendingAgentPrompt {
     /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
     /// remembered, whatever the program.
     pub always_ask: bool,
+    /// For a write, what it writes: allowing it changes the Vault. `entryTitle` is then the
+    /// Entry changed, or the title of the one created, and it can never be remembered.
+    pub write: Option<PendingWrite>,
+    /// For a Gateway pairing's resolve: allowing it hands the value to the gateway, such as
+    /// agentes-chat, which keeps it from its models. `pairing` is then the Gateway pairing's,
+    /// and it names no program.
+    pub resolve: bool,
+    /// For a resolve, whom the gateway says it is for: its claim, which keefast can't verify.
+    pub claimed_for: Option<AgentActivityClaim>,
     /// When the host denies it unanswered, in seconds since 1970 UTC.
     pub expires: u32,
     /// How many prompts wait besides this one.
@@ -104,10 +113,38 @@ impl PendingAgentPrompt {
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
             always_ask: prompt.always_ask,
+            write: prompt.write.as_ref().map(|write| PendingWrite {
+                action: write.action.as_str().to_owned(),
+                fields: write.fields.clone(),
+                new_in: write.new_in.clone(),
+                drops_versions: write.drops_history.versions,
+                loses_replaced: write.drops_history.replaced,
+            }),
+            resolve: prompt.resolve,
+            claimed_for: prompt.claimed_for.clone().map(AgentActivityClaim::from),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
     }
+}
+
+/// What a write an Approver is asked about writes, never with a value.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWrite {
+    /// `store`, `create`, `create_login` or `update_login`, as the Activity names it.
+    pub action: String,
+    /// The names of the fields it sets.
+    pub fields: Vec<String>,
+    /// For a write that creates an Entry, the path of the Group it goes in, `/` for the root
+    /// Group.
+    pub new_in: Option<String>,
+    /// For a change, how many of the versions already in the Entry's history, oldest first,
+    /// keeping the one it replaces pushes out.
+    pub drops_versions: u32,
+    /// For a change, whether the version it replaces is dropped too, the moment it is kept, so
+    /// nothing in the history undoes it.
+    pub loses_replaced: bool,
 }
 
 /// An MCP client pairing with a Headless host by OAuth, which this Approver may let in by
@@ -397,9 +434,8 @@ pub enum AgentActivityRule {
     AlwaysAsk,
     /// An Agent access decision remembered for the Entry and the program or host.
     AgentAccessDecision,
-    /// A Gateway pairing's Groups.
-    GatewayGroups,
-    /// A Standing approval on the Entry's Group or one above it.
+    /// A Standing approval on the Entry's Group or one above it: for a Gateway pairing, the one
+    /// each of its Groups carries.
     StandingApproval,
     /// The Default agent policy.
     DefaultAgentPolicy,
@@ -415,7 +451,6 @@ impl From<keefast_agent::DecidingRule> for AgentActivityRule {
         match rule {
             DecidingRule::AlwaysAsk => Self::AlwaysAsk,
             DecidingRule::AgentAccessDecision => Self::AgentAccessDecision,
-            DecidingRule::GatewayGroups => Self::GatewayGroups,
             DecidingRule::StandingApproval => Self::StandingApproval,
             DecidingRule::DefaultAgentPolicy => Self::DefaultAgentPolicy,
             DecidingRule::Prompt => Self::Prompt,
@@ -432,6 +467,16 @@ pub struct AgentActivityClaim {
     pub agent: Option<String>,
     pub person: Option<String>,
     pub run: Option<String>,
+}
+
+impl From<keefast_agent::ClaimedFor> for AgentActivityClaim {
+    fn from(claim: keefast_agent::ClaimedFor) -> Self {
+        Self {
+            agent: claim.agent,
+            person: claim.person,
+            run: claim.run,
+        }
+    }
 }
 
 /// One record of a Headless host's audit log: something an Agent or a Gateway did, or was
@@ -472,8 +517,12 @@ pub struct AgentActivityRecord {
 
 impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
     fn from(record: keefast_agent::AuditRecord) -> Self {
+        // A write that found no Entry names what it named, with no UUID.
         let (entry_uuid, entry_title) = match record.entry {
-            Some(entry) => (Some(entry.uuid), Some(entry.title)),
+            Some(entry) => (
+                Some(entry.uuid).filter(|uuid| !uuid.is_empty()),
+                Some(entry.title),
+            ),
             None => (None, None),
         };
         Self {
@@ -493,11 +542,7 @@ impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
             },
             reason: record.reason,
             decided_by: record.decided_by.map(Into::into),
-            claimed_for: record.claimed_for.map(|claim| AgentActivityClaim {
-                agent: claim.agent,
-                person: claim.person,
-                run: claim.run,
-            }),
+            claimed_for: record.claimed_for.map(Into::into),
             tool: record.tool,
             source: record.source,
             approver: record.approver,

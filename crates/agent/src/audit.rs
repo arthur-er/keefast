@@ -92,14 +92,14 @@ impl std::fmt::Display for AuditAction {
 #[serde(rename_all = "snake_case")]
 pub enum DecidingRule {
     /// The Entry is marked Always ask: the user's answer at a prompt that is never remembered,
-    /// or the lack of one. A gateway's resolve of such an Entry is refused by it, as gateways
-    /// can't be asked yet.
+    /// or the lack of one, for any pairing's use, a gateway's resolve included.
     AlwaysAsk,
     /// An Agent access decision remembered for the Entry, the pairing and the program or host.
     AgentAccessDecision,
-    /// A Gateway pairing's Groups, which are its approval to resolve their Entries (ADR 0015).
-    GatewayGroups,
-    /// A Standing approval on the Entry's Group, or a Group above it.
+    /// A Standing approval on the Entry's Group, or a Group above it: for a Gateway pairing,
+    /// the one each of its Groups carries. A resolve an older keefast logged as allowed by the
+    /// gateway's Groups, `gateway_groups`, reads as this.
+    #[serde(alias = "gateway_groups")]
     StandingApproval,
     /// The Default agent policy.
     DefaultAgentPolicy,
@@ -111,11 +111,24 @@ pub enum DecidingRule {
     Other,
 }
 
-/// The Entry a record is about.
+/// The Entry a record is about. A write that found no Entry, one it would create or one it
+/// named and didn't reach, is about what it named: no UUID, and as its title the path it gave,
+/// on one line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub uuid: String,
     pub title: String,
+}
+
+impl AuditEntry {
+    /// What a write named but didn't find, by `path`: `None` when it named nothing.
+    pub(crate) fn named(path: &str) -> Option<Self> {
+        let title = crate::approver::one_line(path, crate::approver::MAX_SHOWN_REFERENCE);
+        (!title.is_empty()).then(|| Self {
+            uuid: String::new(),
+            title,
+        })
+    }
 }
 
 /// Whom a Gateway says a call was for: the agent, person and run it names, as free text. It is
@@ -134,17 +147,22 @@ impl ClaimedFor {
     /// The longest each part is logged, in characters; the rest is cut off.
     pub const MAX_CHARS: usize = 256;
 
-    /// This claim as the log keeps it: each part cut to [`Self::MAX_CHARS`], on one line, and
-    /// `None` when it names nothing. A control character, such as a line break, reads as a
-    /// space, so that a claim can't pass for another line of the log.
+    /// This claim as the log keeps it and an Approver is shown it: each part cut to
+    /// [`Self::MAX_CHARS`], on one line, and `None` when it names nothing. A control character,
+    /// such as a line break, reads as a space, so that a claim can't pass for another line of
+    /// the log; a character that shows as nothing or reorders what follows, such as a
+    /// bidirectional override or a zero-width space, is dropped, so that a claim can't hide or
+    /// turn around what an Approver reads after it.
     pub fn capped(&self) -> Option<Self> {
         let cap = |part: &Option<String>| {
-            part.as_deref().filter(|text| !text.is_empty()).map(|text| {
-                text.chars()
-                    .take(Self::MAX_CHARS)
-                    .map(|c| if c.is_control() { ' ' } else { c })
-                    .collect::<String>()
-            })
+            let text: String = part
+                .as_deref()?
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .filter(|&c| !crate::pairing_request::hidden(c))
+                .take(Self::MAX_CHARS)
+                .collect();
+            (!text.is_empty()).then_some(text)
         };
         let capped = Self {
             agent: cap(&self.agent),
