@@ -2,10 +2,11 @@
 //! [`AgentSession`](crate::AgentSession) handles an Agent pairing's.
 //!
 //! A Gateway sees what an Agent pairing would (the Entries in its Pairing scope, never their
-//! notes), through the same [`PairingScope`], and lists
-//! them as the Entry mapping says. Each request reads the pairing afresh from the Vault, so a
-//! revoked one stops at once, and a pairing of the other kind is refused as unknown. Every call
-//! but `whoami` goes to the audit log, never with a value.
+//! notes), through the same [`PairingScope`], and lists them as the Entry mapping says. Each
+//! request reads the pairing afresh from the Vault, so a revoked one stops at once, and a
+//! pairing of the other kind is refused as unknown. A resolve is decided by the one decision
+//! Agent pairings' uses share ([`crate::decision`]), where the pairing's Groups are its
+//! approval. Every call but `whoami` goes to the audit log, never with a value.
 
 use std::sync::Arc;
 
@@ -16,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::items::{GatewayItem, gateway_item};
-use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor};
+use crate::audit::{
+    AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule,
+};
+use crate::decision::{self, Verdict};
 use crate::scope::{PairingScope, ScopeError, scope_group_path};
 use crate::{AgentPairing, AgentPairingId, PairingKind, VaultAccess};
 
@@ -159,6 +163,19 @@ impl GatewaySession {
         entry: Option<(EntryId, &str)>,
         refusal: Option<&str>,
     ) {
+        self.audit_decided(workspace, pairing, call, entry, refusal, None);
+    }
+
+    /// As [`Self::audit`], for a call `decided_by` a rule of the one decision.
+    fn audit_decided(
+        &self,
+        workspace: &Workspace,
+        pairing: &AgentPairing,
+        call: &Call<'_>,
+        entry: Option<(EntryId, &str)>,
+        refusal: Option<&str>,
+        decided_by: Option<DecidingRule>,
+    ) {
         let outcome = match refusal {
             Some(_) => AuditOutcome::Denied,
             None => AuditOutcome::Allowed,
@@ -174,6 +191,7 @@ impl GatewaySession {
             title: title.to_owned(),
         });
         record.reason = refusal.map(str::to_owned);
+        record.decided_by = decided_by;
         record.claimed_for = call.claimed_for.and_then(ClaimedFor::capped);
         self.audit.record(record);
     }
@@ -219,8 +237,8 @@ impl GatewaySession {
     }
 
     /// The value of the item `reference`: the Entry's password, whichever field is asked for.
-    /// Being in the pairing's subgroups is the approval: nothing is asked, and neither Agent
-    /// access decisions nor the Default agent policy apply.
+    /// The one decision allows it: being in the pairing's Pairing scope is the approval, so nothing
+    /// is asked, and neither Agent access decisions nor the Default agent policy apply.
     pub fn resolve(
         &self,
         vault: &impl VaultAccess,
@@ -241,13 +259,26 @@ impl GatewaySession {
                 self.audit(workspace, pairing, &call, None, Some("not found"));
                 return Err(GatewayError::NotFound);
             };
-            self.audit(
+            let decision = decision::decide(scope, entry.id(), &decision::Use::Resolve);
+            let refusal = match decision.verdict {
+                Verdict::Allow => None,
+                // Unreachable today: no rule denies or asks about a gateway's resolve, because
+                // its Groups allow every one. `NotFound` below is a placeholder, not the
+                // intended answer to a denied resolve; it stands until gateways get a refusal
+                // of their own and an Approver to ask (#220).
+                Verdict::Deny | Verdict::Ask { .. } => Some("denied"),
+            };
+            self.audit_decided(
                 workspace,
                 pairing,
                 &call,
                 Some((entry.id(), entry.title())),
-                None,
+                refusal,
+                Some(decision.by),
             );
+            if refusal.is_some() {
+                return Err(GatewayError::NotFound);
+            }
             Ok(SecretString::from(
                 entry.password().expose_secret().to_owned(),
             ))

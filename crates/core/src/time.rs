@@ -31,6 +31,10 @@ impl Timestamp {
         Self(seconds)
     }
 
+    pub(crate) fn plus_seconds(self, seconds: i64) -> Self {
+        Self(self.0.saturating_add(seconds))
+    }
+
     /// The KDBX 4 encoding: Base64 of the little-endian seconds.
     pub(crate) fn encode(self) -> String {
         BASE64.encode(self.0.to_le_bytes())
@@ -134,6 +138,13 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+/// When to time a change made `now` to something last changed at `previous`: `now`, or a
+/// second after `previous` when that is later, so the change wins a Merge against what it
+/// replaced even when this machine's clock is behind the one that made that.
+pub(crate) fn after(now: Timestamp, previous: Option<Timestamp>) -> Timestamp {
+    previous.map_or(now, |previous| now.max(previous.plus_seconds(1)))
 }
 
 #[cfg(test)]

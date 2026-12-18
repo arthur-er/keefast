@@ -160,7 +160,7 @@ pub enum AgentSettingsError {
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
     #[error(
-        "{0} is a shell or interpreter, which can run anything: it asks every time, and is \
+        "{0} can run any program, as a shell or interpreter does: it asks every time, and is \
          never remembered"
     )]
     NeverRemembered(String),
