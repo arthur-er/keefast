@@ -82,6 +82,9 @@ pub struct PendingAgentPrompt {
     /// The Entry is marked Always ask: that is why it asks, and why the answer can never be
     /// remembered, whatever the program.
     pub always_ask: bool,
+    /// For a write, what it writes: allowing it changes the Vault. `entryTitle` is then the
+    /// Entry changed, or the title of the one created, and it can never be remembered.
+    pub write: Option<PendingWrite>,
     /// For a Gateway pairing's resolve: allowing it hands the value to the gateway, such as
     /// agentes-chat, which keeps it from its models. `pairing` is then the Gateway pairing's,
     /// and it names no program.
@@ -110,12 +113,38 @@ impl PendingAgentPrompt {
             http_host: prompt.host.clone(),
             reveal: prompt.reveal,
             always_ask: prompt.always_ask,
+            write: prompt.write.as_ref().map(|write| PendingWrite {
+                action: write.action.as_str().to_owned(),
+                fields: write.fields.clone(),
+                new_in: write.new_in.clone(),
+                drops_versions: write.drops_history.versions,
+                loses_replaced: write.drops_history.replaced,
+            }),
             resolve: prompt.resolve,
             claimed_for: prompt.claimed_for.clone().map(AgentActivityClaim::from),
             expires: unix_seconds(waiting.expires),
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
     }
+}
+
+/// What a write an Approver is asked about writes, never with a value.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWrite {
+    /// `store`, `create`, `create_login` or `update_login`, as the Activity names it.
+    pub action: String,
+    /// The names of the fields it sets.
+    pub fields: Vec<String>,
+    /// For a write that creates an Entry, the path of the Group it goes in, `/` for the root
+    /// Group.
+    pub new_in: Option<String>,
+    /// For a change, how many of the versions already in the Entry's history, oldest first,
+    /// keeping the one it replaces pushes out.
+    pub drops_versions: u32,
+    /// For a change, whether the version it replaces is dropped too, the moment it is kept, so
+    /// nothing in the history undoes it.
+    pub loses_replaced: bool,
 }
 
 /// An MCP client pairing with a Headless host by OAuth, which this Approver may let in by
@@ -488,8 +517,12 @@ pub struct AgentActivityRecord {
 
 impl From<keefast_agent::AuditRecord> for AgentActivityRecord {
     fn from(record: keefast_agent::AuditRecord) -> Self {
+        // A write that found no Entry names what it named, with no UUID.
         let (entry_uuid, entry_title) = match record.entry {
-            Some(entry) => (Some(entry.uuid), Some(entry.title)),
+            Some(entry) => (
+                Some(entry.uuid).filter(|uuid| !uuid.is_empty()),
+                Some(entry.title),
+            ),
             None => (None, None),
         };
         Self {

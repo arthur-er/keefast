@@ -2,9 +2,11 @@
 //!
 //! An [`AgentSession`](crate::AgentSession) asks its [`Approver`] when no Agent access decision
 //! and no Default agent policy answers a use, for every use by a shell or interpreter, and for
-//! every use of an Entry marked Always ask (ADR 0016); a
-//! [`GatewaySession`](crate::gateway::GatewaySession), for every resolve of an Entry marked so.
-//! The ask blocks the calling thread until someone answers or [`APPROVAL_TIMEOUT`] passes, so the
+//! every use of an Entry marked Always ask (ADR 0016), and about a write that no Standing
+//! approval covers outside a pairing's own subgroup, or to an Entry marked Always ask; a
+//! [`GatewaySession`](crate::gateway::GatewaySession), for every resolve, and every write, of an
+//! Entry marked so. The ask blocks the calling thread until someone answers or
+//! [`APPROVAL_TIMEOUT`] passes, so the
 //! session lets go of the Workspace first: a Headless host keeps serving while its user decides.
 //!
 //! On a Headless host the Approver is an [`ApproverHub`]: the desktop keefasts paired with the
@@ -80,6 +82,11 @@ pub struct AgentPrompt {
     /// answer can't be remembered, whatever the program.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// For a write, what it writes: allowing it changes the Vault, not hands out a value. It
+    /// reaches Approvers as a [`ApproverEvent::WritePrompt`], which one that doesn't know writes
+    /// never shows, so it can't be allowed there as a use. It can't be remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<WritePrompt>,
     /// For a Gateway pairing's resolve, true: allowing it hands the value to the gateway, such
     /// as agentes-chat, which keeps it from its models. Only Always ask asks about a resolve,
     /// so `always_ask` is true too. It names no program: its `program` is then
@@ -91,6 +98,51 @@ pub struct AgentPrompt {
     /// can't verify.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_for: Option<ClaimedFor>,
+}
+
+/// What a write's prompt shows of it, besides the Entry: never a value or any part of one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WritePrompt {
+    /// `store`, `create`, `create_login` or `update_login`, as the audit log names it.
+    pub action: crate::audit::AuditAction,
+    /// The names of the fields it sets.
+    pub fields: Vec<String>,
+    /// For a write that creates an Entry, the path of the Group it goes in, `/` for the root
+    /// Group; the prompt's `entry_title` is then the new Entry's title, and its `entry_uuid`
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_in: Option<String>,
+    /// For a change, what keeping the version it replaces costs the Entry's history, which the
+    /// Vault keeps to a number of versions and a size: nothing, unless the prompt says so.
+    #[serde(default, skip_serializing_if = "HistoryDrop::is_none")]
+    pub drops_history: HistoryDrop,
+}
+
+/// What a change pushes out of an Entry's history, as its prompt tells the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HistoryDrop {
+    /// How many of the versions already in it, oldest first.
+    #[serde(default)]
+    pub versions: u32,
+    /// Whether the version the change replaces goes too, the moment it is kept, so nothing in
+    /// the history undoes the change.
+    #[serde(default)]
+    pub replaced: bool,
+}
+
+impl HistoryDrop {
+    pub fn is_none(&self) -> bool {
+        self.versions == 0 && !self.replaced
+    }
+}
+
+impl From<keefast_core::HistoryLoss> for HistoryDrop {
+    fn from(loss: keefast_core::HistoryLoss) -> Self {
+        Self {
+            versions: u32::try_from(loss.dropped).unwrap_or(u32::MAX),
+            replaced: loss.replaced_lost,
+        }
+    }
 }
 
 /// What a resolve is called where a prompt would name a program.
@@ -329,6 +381,14 @@ pub enum ApproverEvent {
         seconds_left: u32,
         request: PairingRequestPrompt,
     },
+    /// A prompt about a write, whose `prompt` has its [`AgentPrompt::write`]: as a `prompt`, but
+    /// its own event, so that an Approver too old to know writes ignores it, and the write goes
+    /// unanswered, rather than shows it as a use it could allow.
+    WritePrompt {
+        id: String,
+        seconds_left: u32,
+        prompt: AgentPrompt,
+    },
     /// The prompt was answered (here or by another Approver) or timed out: stop showing it.
     Dismissed { id: String },
 }
@@ -551,10 +611,20 @@ impl ApproverHub {
         let left = waiting
             .until
             .saturating_duration_since(std::time::Instant::now());
-        ApproverEvent::Prompt {
-            id: id.to_owned(),
-            seconds_left: whole_seconds(left),
-            prompt: waiting.prompt.clone(),
+        let (id, seconds_left, prompt) =
+            (id.to_owned(), whole_seconds(left), waiting.prompt.clone());
+        if prompt.write.is_some() {
+            ApproverEvent::WritePrompt {
+                id,
+                seconds_left,
+                prompt,
+            }
+        } else {
+            ApproverEvent::Prompt {
+                id,
+                seconds_left,
+                prompt,
+            }
         }
     }
 

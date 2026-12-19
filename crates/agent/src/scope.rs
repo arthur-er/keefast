@@ -8,10 +8,12 @@
 //! any Entry in a Group so marked, at any depth, is left out of the walk as the Recycle Bin is,
 //! so every pairing is told of it exactly what it is told of an Entry that doesn't exist, and
 //! never writes it. The Agent group only holds the own subgroups: it bounds nothing. A pairing
-//! writes only Entries directly in its own subgroup, and only while that subgroup is still in
-//! the Agent group. That subgroup is known by its Group, never by its name or its path: two
-//! Groups may share a path, and an Entry in the one the pairing only reads then has a path that
-//! looks like one of its own.
+//! with the create right writes Entries directly in its own subgroup, while that subgroup is
+//! still in the Agent group; with "may write in its scope" too, it also writes anywhere else in
+//! its scope: in each Group it reaches ([`PairingScope::group`]) and each Entry it reads, and
+//! nowhere else, so no path, UUID or name it gives can take a write out of its scope. Its own
+//! subgroup is known by its Group, never by its name or its path: two Groups may share a path,
+//! and an Entry in the one the pairing only reads then has a path that looks like one of its own.
 //!
 //! A Secret reference's path starts at the root Group, which it leaves out: the names of the
 //! Groups below it, then the Entry's title, joined by `/`.
@@ -70,6 +72,25 @@ pub struct Readable<'v> {
     pub path: String,
     /// Whether it is directly in the pairing's own subgroup, so the pairing may write it.
     pub own: bool,
+    /// Whether it is anywhere under the Agent group but in the pairing's own subgroup, where
+    /// "may write in its scope" never writes: in another pairing's own subgroup, even one
+    /// nested in this pairing's, one a revoked pairing left, or any other Group there.
+    pub others: bool,
+}
+
+/// A Group a pairing reaches: one of its Pairing scope, below one, or its own subgroup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachedGroup {
+    pub id: GroupId,
+    /// The names of the Groups below the root Group down to it, joined by `/`: empty for the
+    /// root Group itself, which is shown as [`WHOLE_VAULT`].
+    pub path: String,
+    /// Whether it is the pairing's own subgroup, in the Agent group.
+    pub own: bool,
+    /// Whether it is the Agent group itself, or any Group under it but the pairing's own
+    /// subgroup and the Groups in that up to another pairing's own subgroup nested there, where
+    /// "may write in its scope" never writes.
+    pub others: bool,
 }
 
 /// What one pairing can reach in a Vault, as the Vault is now.
@@ -78,6 +99,7 @@ pub struct PairingScope<'v> {
     settings: AgentSettings,
     pairing: AgentPairing,
     readable: Vec<Readable<'v>>,
+    groups: Vec<ReachedGroup>,
     own_path: Option<String>,
 }
 
@@ -105,17 +127,22 @@ impl<'v> PairingScope<'v> {
             pairing: &pairing,
             agent_group: settings.agent_group(),
             readable: Vec::new(),
+            groups: Vec::new(),
             own_path: None,
         };
-        walk.group(vault.root(), None, false, false);
+        walk.group(vault.root(), None, false, false, None);
         let Walk {
-            readable, own_path, ..
+            readable,
+            groups,
+            own_path,
+            ..
         } = walk;
         Some(Self {
             vault,
             settings,
             pairing,
             readable,
+            groups,
             own_path,
         })
     }
@@ -188,6 +215,55 @@ impl<'v> PairingScope<'v> {
         .filter(|value| !value.is_empty())
         .ok_or_else(|| ReferenceError::UnknownField(reference.to_owned()))?;
         Ok((entry, Zeroizing::new(value.to_owned())))
+    }
+
+    /// The one Group `name` names among those the pairing reaches: by its UUID, or else by its
+    /// path from the root Group as [`ReachedGroup::path`] has it, or [`WHOLE_VAULT`] for the root
+    /// Group. A path is matched whole, never resolved step by step, so `..`, an empty step or a
+    /// leading `/` names no Group unless one is really called so, and a Group the pairing doesn't
+    /// reach (outside its scope, in the Recycle Bin, or Hidden from Agents) is [`Lookup::Unknown`]
+    /// as one that doesn't exist is.
+    pub fn group(&self, name: &str) -> Result<&ReachedGroup, Lookup> {
+        let path = if name == WHOLE_VAULT { "" } else { name };
+        self.group_where(|group| match GroupId::from_hex(name) {
+            Some(id) => group.id == id,
+            None => group.path == path,
+        })
+    }
+
+    /// The one Group the pairing reaches at `path`, as [`ReachedGroup::path`] has it: where a
+    /// Secret reference's path puts a new Entry.
+    pub fn group_at(&self, path: &str) -> Result<&ReachedGroup, Lookup> {
+        self.group_where(|group| group.path == path)
+    }
+
+    fn group_where(
+        &self,
+        matches: impl Fn(&ReachedGroup) -> bool,
+    ) -> Result<&ReachedGroup, Lookup> {
+        let mut found = self.groups.iter().filter(|group| matches(group));
+        let group = found.next().ok_or(Lookup::Unknown)?;
+        if found.next().is_some() {
+            return Err(Lookup::Ambiguous);
+        }
+        Ok(group)
+    }
+
+    /// Whether the pairing writes outside its own subgroup: it has the create right and "may
+    /// write in its scope". Without the create right it writes nowhere, whatever the switch.
+    pub fn writes_in_scope(&self) -> bool {
+        self.pairing.can_create() && self.pairing.may_write_in_scope()
+    }
+
+    /// Whether the pairing may write an Entry it reads, or create one in a Group it reaches:
+    /// `own` says whether that is directly in its own subgroup, and `others` whether it is under
+    /// the Agent group but outside its own subgroup, which "may write in its scope" never
+    /// reaches, whatever the scope says (decided 2026-12-18 on #223): a Group there may be
+    /// another pairing's, or become one's, as a new pairing takes the subgroup of its name.
+    /// Whether the write is then allowed, asked or denied is the write decision's
+    /// ([`crate::decision`]).
+    pub fn may_write(&self, own: bool, others: bool) -> bool {
+        self.pairing.can_create() && (own || (self.pairing.may_write_in_scope() && !others))
     }
 
     /// The path of the pairing's own subgroup from the root Group, ending in `/` as Secret
@@ -343,19 +419,23 @@ struct Walk<'v, 'p> {
     pairing: &'p AgentPairing,
     agent_group: Option<GroupId>,
     readable: Vec<Readable<'v>>,
+    groups: Vec<ReachedGroup>,
     own_path: Option<String>,
 }
 
 impl<'v> Walk<'v, '_> {
     /// Walks `group`, whose path is `parent_path` and its name, or `None` for the root Group,
-    /// whose path is empty. `parent_read` says a Group above it is in scope, and
-    /// `in_agent_group` that one above it is the Agent group.
+    /// whose path is empty. `parent_read` says a Group above it is in scope, `in_agent_group`
+    /// that one above it is the Agent group, and `in_own` whether the nearest pairing's own
+    /// subgroup above it is this pairing's (`Some(true)`), another's (`Some(false)`), or there is
+    /// none (`None`).
     fn group(
         &mut self,
         group: &'v Group,
         parent_path: Option<&str>,
         parent_read: bool,
         in_agent_group: bool,
+        in_own: Option<bool>,
     ) {
         // Neither the Recycle Bin nor a Group Hidden from Agents is walked into: no pairing
         // reaches them, their subgroups or any of their Entries, nor finds its own subgroup
@@ -372,11 +452,34 @@ impl<'v> Walk<'v, '_> {
         // Its own subgroup counts as its own only while it is in the Agent group, as it was
         // made: moved out, it is just another Group.
         let own = in_agent_group && group.id() == self.pairing.group();
+        // Under the Agent group, the nearest pairing's own subgroup decides for itself and all
+        // beneath it, down to the next one: another pairing's own subgroup nested in this one's
+        // is that pairing's alone, and this one's nested in another's is this one's.
+        let anothers = in_agent_group
+            && !own
+            && self
+                .settings
+                .pairings()
+                .iter()
+                .any(|pairing| pairing.group() == group.id());
+        let in_own = match (own, anothers) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => in_own,
+        };
+        let others =
+            in_own != Some(true) && (in_agent_group || self.agent_group == Some(group.id()));
         if own {
             self.own_path = Some(path.clone());
         }
         let read = parent_read || own || self.pairing.scope().contains(&group.id());
         if read {
+            self.groups.push(ReachedGroup {
+                id: group.id(),
+                path: path.strip_suffix('/').unwrap_or_default().to_owned(),
+                own,
+                others,
+            });
             self.readable.extend(
                 group
                     .entries()
@@ -386,12 +489,13 @@ impl<'v> Walk<'v, '_> {
                         entry,
                         path: format!("{path}{}", entry.title()),
                         own,
+                        others,
                     }),
             );
         }
         let in_agent_group = in_agent_group || self.agent_group == Some(group.id());
         for subgroup in group.groups() {
-            self.group(subgroup, Some(&path), read, in_agent_group);
+            self.group(subgroup, Some(&path), read, in_agent_group, in_own);
         }
     }
 }

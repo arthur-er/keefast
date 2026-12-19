@@ -14,6 +14,8 @@
 //     | "plugin-keefast" | "plugin-fill" | "plugin-cancel" | "plugins-installed" | "plugins-dev-build"   (the Plugin scenes: ./plugin-store.ts)
 //     | "agentHosts" | "agentPrompt" | "agentPrompt-shell" | "agentPrompt-http" | "agentPrompt-reveal"
 //     | "agentPrompt-alwaysAsk" | "agentPrompt-resolve" (a Gateway's resolve of an Always ask Entry) | "agentPrompt-many"
+//     | "agentPrompt-write" | "agentPrompt-create" | "agentPrompt-write-history" (a Gateway's change that drops a version)
+//     | "agentPrompt-write-lost" (a change the history can't keep the replaced version of)
 //     | "agentConsent" | "agentConsent-again"   (an MCP client pairing by OAuth; its code is ABCD-EFGH)
 //     | "agentPairingRequest"   (Cursor on another machine asking the build server for a pairing;
 //       the code keefast-agent connect printed there is W4TN-8HRC)
@@ -56,6 +58,7 @@ import type {
   PendingAgentConsent,
   PendingAgentPairingRequest,
   PendingAgentPrompt,
+  PendingWrite,
   Location,
   LocationView,
   LoginOption,
@@ -471,6 +474,10 @@ export type MockScene =
   | "agentPrompt-http"
   | "agentPrompt-reveal"
   | "agentPrompt-alwaysAsk"
+  | "agentPrompt-write"
+  | "agentPrompt-create"
+  | "agentPrompt-write-history"
+  | "agentPrompt-write-lost"
   | "agentPrompt-resolve"
   | "agentPrompt-many"
   | "agentConsent"
@@ -2133,6 +2140,14 @@ export function createMockBackend(): Backend & {
       edited(v);
       return null;
     }),
+    setPairingWritesInScope: command((id, pairingId, on) => {
+      const v = vault(id);
+      const pairing = v.agentPairings?.find((p) => p.id === pairingId);
+      if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+      pairing.mayWriteInScope = on;
+      edited(v);
+      return null;
+    }),
     getStandingApprovals: command((id, pairingId) => {
       const v = vault(id);
       const pairing = agentPairing(v, pairingId);
@@ -2725,7 +2740,14 @@ export function createMockBackend(): Backend & {
 
   /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
   function pairingView(pairing: MockAgentPairing) {
-    return { id: pairing.id, name: pairing.name, group: pairing.group, scope: [...pairing.scope], canCreate: pairing.canCreate };
+    return {
+      id: pairing.id,
+      name: pairing.name,
+      group: pairing.group,
+      scope: [...pairing.scope],
+      canCreate: pairing.canCreate,
+      mayWriteInScope: pairing.mayWriteInScope ?? false,
+    };
   }
 
   /** Whether the Group `groupId`, or one above it, is marked Hidden from Agents. */
@@ -2844,27 +2866,36 @@ export function createMockBackend(): Backend & {
   /** A prompt from the build server, denied by itself after a minute as the host would. A
    * Gateway's resolve, `["resolve", reference]`, comes from agentes-chat, for whom it claims,
    * and waits 45 seconds, as a gateway's resolve does. */
-  function agentPrompt(command: string[], reference: string, title: string, httpHost: string | null = null, alwaysAsk = false) {
+  function agentPrompt(
+    command: string[],
+    reference: string,
+    title: string,
+    httpHost: string | null = null,
+    alwaysAsk = false,
+    write: PendingWrite | null = null,
+  ) {
     mockAgentHosts();
     const program = httpHost ?? command[0]!;
     const reveal = program === "reveal_secret";
     const resolve = program === "resolve";
+    const gateway = resolve || write?.action === "update_login" || write?.action === "create_login";
     const prompt = {
       id: `p${state.nextId++}`,
       host: "h-build",
       hostName: "Build server",
-      pairing: resolve ? "agentes-chat" : "claude",
+      pairing: gateway ? "agentes-chat" : "claude",
       entryTitle: title,
       reference,
       program,
       command,
-      canRemember: !alwaysAsk && !reveal && !resolve && (httpHost !== null || !isShellOrInterpreter(program)),
+      canRemember: !write && !alwaysAsk && !reveal && !resolve && (httpHost !== null || !isShellOrInterpreter(program)),
       httpHost,
       reveal,
       alwaysAsk: alwaysAsk || resolve,
+      write,
       resolve,
-      claimedFor: resolve ? { agent: "accountant (agt_5d1e)", person: "Arthur (usr_0c4a)", run: "run_8f30" } : null,
-      expires: Date.now() / 1000 + (resolve ? 45 : 60),
+      claimedFor: gateway ? { agent: "accountant (agt_5d1e)", person: "Arthur (usr_0c4a)", run: "run_8f30" } : null,
+      expires: Date.now() / 1000 + (gateway ? 45 : 60),
     };
     state.agentPrompts.push(prompt);
     setTimeout(
@@ -2872,7 +2903,7 @@ export function createMockBackend(): Backend & {
         state.agentPrompts = state.agentPrompts.filter((p) => p.id !== prompt.id);
         changed();
       },
-      resolve ? 45_000 : 60_000,
+      gateway ? 45_000 : 60_000,
     );
   }
 
@@ -2996,6 +3027,48 @@ export function createMockBackend(): Backend & {
         break;
       case "agentPrompt-alwaysAsk":
         agentPrompt(["gh", "release", "create", "v2.4.0"], "Agents/claude/deploy token#password", "deploy token", null, true);
+        break;
+      case "agentPrompt-write":
+        // A change to an Entry outside the pairing's own subgroup, which only "May write in its
+        // scope" allows, and only at a prompt without a Standing approval on its Group.
+        agentPrompt(["store", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "store",
+          fields: ["password"],
+          newIn: null,
+          dropsVersions: 0,
+          losesReplaced: false,
+        });
+        break;
+      case "agentPrompt-write-history":
+        // A Gateway's change under the Standing approval its Groups carry, which asks all the same
+        // since keeping the version it replaces would push the user's oldest one out of history.
+        agentPrompt(["update_login", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "update_login",
+          fields: ["username", "password"],
+          newIn: null,
+          dropsVersions: 1,
+          losesReplaced: false,
+        });
+        break;
+      case "agentPrompt-write-lost":
+        // A change to an Entry bigger than the Vault's history holds: the version it replaces
+        // can't be kept, so nothing in the history undoes it, and three earlier versions go too.
+        agentPrompt(["store", "Infrastructure/Cloudflare"], "Infrastructure/Cloudflare", "Cloudflare", null, false, {
+          action: "store",
+          fields: ["password"],
+          newIn: null,
+          dropsVersions: 3,
+          losesReplaced: true,
+        });
+        break;
+      case "agentPrompt-create":
+        agentPrompt(["create_entry", "Infrastructure/Fly.io deploy"], "Infrastructure/Fly.io deploy", "Fly.io deploy", null, false, {
+          action: "create",
+          fields: ["title", "username", "password", "url", "Region", "Deploy hook"],
+          newIn: "Infrastructure",
+          dropsVersions: 0,
+          losesReplaced: false,
+        });
         break;
       case "agentPrompt-resolve":
         agentPrompt(["resolve", "Finance/Bank#password"], "Finance/Bank#password", "Bank");

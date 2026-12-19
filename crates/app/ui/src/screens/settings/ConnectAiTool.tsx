@@ -452,7 +452,7 @@ export function ConnectDialog({
 function remoteConnected(remote: ConnectedRemoteAiTool): ConnectedAiTool {
   return {
     // Only its name is shown: the host keeps the rest.
-    pairing: { id: "", name: remote.pairingName, group: "", scope: [], canCreate: false },
+    pairing: { id: "", name: remote.pairingName, group: "", scope: [], canCreate: false, mayWriteInScope: false },
     configPath: remote.configPath,
     snippet: null,
     linkTarget: remote.linkTarget,

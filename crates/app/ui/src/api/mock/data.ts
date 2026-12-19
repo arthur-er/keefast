@@ -147,6 +147,8 @@ export interface MockAgentPairing {
   scope: string[];
   /** For a Gateway pairing, whether it creates and changes logins in its own subgroup. */
   canCreate: boolean;
+  /** "May write in its scope": with `canCreate`, it also writes anywhere in its Pairing scope. */
+  mayWriteInScope?: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
   gateway?: boolean;
   /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since

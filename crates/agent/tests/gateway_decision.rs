@@ -349,6 +349,7 @@ fn resolving_an_always_ask_entry_asks_the_approver_and_its_allow_returns_the_val
             host: None,
             reveal: false,
             always_ask: true,
+            write: None,
             resolve: true,
             claimed_for: Some(claim.clone()),
         }]

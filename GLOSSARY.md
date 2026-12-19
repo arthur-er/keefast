@@ -191,7 +191,7 @@ The Group in a Vault that holds each pairing's own subgroup, `Agent group/<pairi
 _Avoid_: Agent folder, shared secrets
 
 **Pairing scope**:
-What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
+What one pairing, an Agent pairing or a Gateway pairing, can reach in a Vault: the Entries in its own subgroup of the Agent group and in the Groups it was given, anywhere in the Vault and up to the whole Vault, and in their subgroups, never in the Recycle Bin and never Hidden from Agents. Entries outside it don't exist as far as that pairing can tell. It writes to Entries directly in its own subgroup, and elsewhere in its scope only when its pairing may write in its scope, and then nowhere under the Agent group but its own subgroup. Its own subgroup is known by the Group itself, not by its name or path, since two subgroups may share a name.
 _Avoid_: Permissions, ACL, access list
 
 **Hidden from Agents**:
@@ -219,7 +219,7 @@ What an Agent gets for a value the user typed into a prompt for one use, in plac
 _Avoid_: Token, secret ref, placeholder
 
 **Always ask**:
-A mark on an Entry, set in its Agents section, that makes every use by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow. With no Approver online, such a use is denied.
+A mark on an Entry, set in its Agents section, that makes every use of it, and every write to it, by any pairing ask the user, whatever a Standing approval or an Agent access decision would allow, even in the pairing's own subgroup. With no Approver online, such a use or write is denied.
 _Avoid_: Protected, sensitive, locked Entry
 
 **Agents may reveal**:

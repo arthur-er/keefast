@@ -583,6 +583,11 @@ export const commands = {
 	 */
 	setAgentPairingAccess: (vault: VaultId, pairing: string, scope: GroupId[], canCreate: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_pairing_access", { vault, pairing, scope, canCreate })),
 	/**
+	 *  Turns an Agent or Gateway pairing's "may write in its scope" switch on or off: whether,
+	 *  besides its own subgroup, it creates Entries in and changes those of any Group of its scope.
+	 */
+	setPairingWritesInScope: (vault: VaultId, pairing: string, on: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_pairing_writes_in_scope", { vault, pairing, on })),
+	/**
 	 *  Revokes an Agent or Gateway pairing: its token is refused from now on. Its subgroup and
 	 *  Entries stay. Ask the user first.
 	 */
@@ -926,6 +931,12 @@ export type AgentPairingView = {
 	 *  pairing, whether it creates and changes logins there.
 	 */
 	canCreate: boolean,
+	/**
+	 *  Its "may write in its scope" switch: whether it also creates Entries in, and changes
+	 *  those of, any Group of its scope. It writes nothing without `can_create`, whatever this
+	 *  says.
+	 */
+	mayWriteInScope: boolean,
 };
 
 /**
@@ -2051,6 +2062,11 @@ export type PendingAgentPrompt = {
 	 */
 	alwaysAsk: boolean,
 	/**
+	 *  For a write, what it writes: allowing it changes the Vault. `entryTitle` is then the
+	 *  Entry changed, or the title of the one created, and it can never be remembered.
+	 */
+	write: PendingWrite | null,
+	/**
 	 *  For a Gateway pairing's resolve: allowing it hands the value to the gateway, such as
 	 *  agentes-chat, which keeps it from its models. `pairing` is then the Gateway pairing's,
 	 *  and it names no program.
@@ -2106,6 +2122,29 @@ export type PendingPairing = {
  */
 export type PendingQuit = {
 	vaults: UnsavedVault[],
+};
+
+/**  What a write an Approver is asked about writes, never with a value. */
+export type PendingWrite = {
+	/**  `store`, `create`, `create_login` or `update_login`, as the Activity names it. */
+	action: string,
+	/**  The names of the fields it sets. */
+	fields: string[],
+	/**
+	 *  For a write that creates an Entry, the path of the Group it goes in, `/` for the root
+	 *  Group.
+	 */
+	newIn: string | null,
+	/**
+	 *  For a change, how many of the versions already in the Entry's history, oldest first,
+	 *  keeping the one it replaces pushes out.
+	 */
+	dropsVersions: number,
+	/**
+	 *  For a change, whether the version it replaces is dropped too, the moment it is kept, so
+	 *  nothing in the history undoes it.
+	 */
+	losesReplaced: boolean,
 };
 
 /**  Something a Plugin may do, granted when it is installed. Its Owned fields are listed apart. */

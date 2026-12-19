@@ -51,6 +51,7 @@ pub mod http;
 pub mod installed;
 pub mod listen;
 pub mod local;
+mod names;
 pub mod oauth;
 #[cfg(feature = "serve")]
 mod oauth_endpoint;
@@ -71,15 +72,15 @@ pub mod trust;
 
 pub use approver::{
     AgentPrompt, Approval, Approver, ApproverCredentials, ApproverHub, Ask, Asked, CallOff,
-    CallOffOnDrop, ConsentAnswer, ConsentPrompt, NoApprover,
+    CallOffOnDrop, ConsentAnswer, ConsentPrompt, HistoryDrop, NoApprover, WritePrompt,
 };
 pub use audit::{
     AuditAction, AuditEntry, AuditLog, AuditOutcome, AuditRecord, AuditSink, ClaimedFor,
     DecidingRule,
 };
 pub use scope::{
-    GroupPathError, Lookup, PairingScope, Readable, ReferenceError, ScopeError, WHOLE_VAULT,
-    group_at_path, group_path, hidden_group, in_hidden_group,
+    GroupPathError, Lookup, PairingScope, ReachedGroup, Readable, ReferenceError, ScopeError,
+    WHOLE_VAULT, group_at_path, group_path, hidden_group, in_hidden_group,
 };
 pub use session::{
     AgentError, AgentReply, AgentRequest, AgentSession, CreateEntry, SecretListing,

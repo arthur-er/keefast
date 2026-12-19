@@ -48,15 +48,24 @@ const GATEWAY_SCOPE_NOTE = `${SCOPE_NOTE} Each Group carries a Standing approval
 const WRITE_LABEL = "Creates and changes logins in its own subgroup";
 const WRITE_NOTE = "It can save logins its agents make and change their passwords. It never deletes, and its changes stay in each Entry's history.";
 
-/** What an Agent pairing reaches, its own subgroup first, and whether it creates Entries. */
+const IN_SCOPE_LABEL = "May write in its scope";
+const IN_SCOPE_NOTE =
+  "Also creates Entries in any Group it reaches and changes fields of the Entries there, never one Hidden from Agents. Each such write asks you unless a Standing approval covers its Group, and an Always ask Entry always asks. It never deletes, and its changes stay in each Entry's history.";
+const GATEWAY_IN_SCOPE_NOTE =
+  "Also creates logins in any Group it reaches and changes the logins it lists, never one Hidden from Agents, without asking, as its Groups' Standing approvals allow. An Always ask Entry is never written by it. Its changes stay in each Entry's history.";
+const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
+
+/** What an Agent pairing reaches, its own subgroup first, and where it writes. */
 export function readsText(pairing: AgentPairingView, settings: AgentSettingsView): string {
   const reaches = scopeSummary(settings, pairing.group, pairing.scope);
-  return pairing.canCreate ? `${reaches} · creates Entries` : reaches;
+  if (!pairing.canCreate) return reaches;
+  return `${reaches} · ${pairing.mayWriteInScope ? "writes in its scope" : "creates Entries"}`;
 }
 
-/** What a Gateway pairing reaches, its own subgroup first, and whether it writes. */
+/** What a Gateway pairing reaches, its own subgroup first, and where it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${pairing.canCreate ? "writes logins" : "read only"}`;
+  const writes = !pairing.canCreate ? "read only" : pairing.mayWriteInScope ? "writes logins in its scope" : "writes logins";
+  return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${writes}`;
 }
 
 /** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
@@ -475,6 +484,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
               checked={pairing.canCreate}
               onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.scope, on).catch(fail)}
             />
+            <InScopeCheck vault={vault} pairing={pairing} gateway />
           </RowPop>
         </Popover>
         <Popover open={revoking} onOpenChange={setRevoking}>
@@ -496,6 +506,23 @@ function OwnSubgroupHidden({ text }: { text: string | null }) {
     <div className="desc pair-meta pair-hidden">
       <EyeOff className="ico-sm flex-none" aria-hidden />
       {text}
+    </div>
+  );
+}
+
+/** A pairing's "may write in its scope" switch, with what it allows: off, and unchangeable, while
+ * the pairing doesn't write in its own subgroup, since it writes nowhere then. */
+function InScopeCheck({ vault, pairing, gateway }: { vault: VaultId; pairing: AgentPairingView; gateway: boolean }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <Check
+        checked={pairing.canCreate && pairing.mayWriteInScope}
+        disabled={!pairing.canCreate}
+        onCheckedChange={(on) => void api.setPairingWritesInScope(vault, pairing.id, on).catch(fail)}
+      >
+        {IN_SCOPE_LABEL}
+      </Check>
+      <div className="hint">{!pairing.canCreate ? IN_SCOPE_OFF_NOTE : gateway ? GATEWAY_IN_SCOPE_NOTE : IN_SCOPE_NOTE}</div>
     </div>
   );
 }
@@ -559,6 +586,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
               checked={pairing.canCreate}
               onChange={(on) => void api.setAgentPairingAccess(vault, pairing.id, pairing.scope, on).catch(fail)}
             />
+            <InScopeCheck vault={vault} pairing={pairing} gateway={false} />
           </RowPop>
         </Popover>
         <Popover open={revoking} onOpenChange={setRevoking}>

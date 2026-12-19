@@ -799,9 +799,16 @@ fn writes_refused_as_invalid_input_are_audited_as_denied_with_their_claim_and_ne
         assert_eq!(record.action, AuditAction::CreateLogin);
         assert_eq!(record.outcome, AuditOutcome::Denied);
         assert_eq!(record.kind, PairingKind::Gateway);
-        assert!(record.entry.is_none());
         assert!(record.reason.is_some());
     }
+    // A refused create is logged with the login it named, by its title and no UUID; one that
+    // named none, with none.
+    let named = http.entry.as_ref().unwrap();
+    assert_eq!(
+        (named.uuid.as_str(), named.title.as_str()),
+        ("", "intranet")
+    );
+    assert!(untitled.entry.is_none());
     assert_eq!(
         http.claimed_for.as_ref().unwrap().agent.as_deref(),
         Some("deploy-bot")

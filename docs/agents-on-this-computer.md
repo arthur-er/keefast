@@ -158,6 +158,21 @@ keep working; shells and interpreters then ask, including those keefast has list
 as `cargo`. The change is autosaved like any other, and dated from when always allow was set, so
 it never undoes a change you made since on another machine.
 
+An Agent writes only in its own subgroup unless you turn on **May write in its scope** in its
+row's **Access…**, beside **Creates Entries in its own subgroup**, which it needs. Then
+`create_entry` (with a `group`) and `keefast-agent store` also create Entries in any Group of its
+scope and change fields of Entries it reaches, each change kept in the Entry's history. Such a
+write goes ahead unattended under a Standing approval on its Group; otherwise it asks you, or is
+refused if the Default agent policy is Always deny. An Entry marked Always ask asks every time it
+is written, even in the own subgroup. The prompt names the Entry or the Group and the fields,
+never a value, and never offers to remember: an allow or deny remembered for a program doesn't
+apply to writes. Whatever its Standing approvals, it writes nowhere under the Agent group but
+its own subgroup, never changes an Entry's URLs outside its own subgroup, and a change there that
+would push versions out of the Entry's history always asks, saying how many go and whether the
+change can be undone from history at all.
+Groups and Entries Hidden from Agents are never written, and nothing is ever deleted
+([Writing anywhere in its scope](headless-host.md#writing-anywhere-in-its-scope)).
+
 In the Entry editor, under **Agents**, you can allow or deny a program or host for a pairing
 ahead of time, so that no prompt comes, or turn on **Always ask**, so that every use of that Entry
 asks you, whatever a decision or a Standing approval allows, and never remembers the answer

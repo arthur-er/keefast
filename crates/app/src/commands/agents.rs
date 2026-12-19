@@ -68,6 +68,10 @@ pub struct AgentPairingView {
     /// Whether it creates Entries in its own subgroup, and sets their fields: for a Gateway
     /// pairing, whether it creates and changes logins there.
     pub can_create: bool,
+    /// Its "may write in its scope" switch: whether it also creates Entries in, and changes
+    /// those of, any Group of its scope. It writes nothing without `can_create`, whatever this
+    /// says.
+    pub may_write_in_scope: bool,
 }
 
 impl AgentPairingView {
@@ -78,6 +82,7 @@ impl AgentPairingView {
             group: pairing.group().into(),
             scope: pairing.scope().iter().copied().map(Into::into).collect(),
             can_create: pairing.can_create(),
+            may_write_in_scope: pairing.may_write_in_scope(),
         }
     }
 }
@@ -322,6 +327,30 @@ pub async fn set_agent_pairing_access(
         let pairing = self::pairing(&settings, &pairing)?;
         workspace
             .set_agent_pairing_access(vault, pairing.id(), scope, can_create)
+            .map_err(ApiError::from)
+    })?;
+    core.autosave();
+    Ok(())
+}
+
+/// Turns an Agent or Gateway pairing's "may write in its scope" switch on or off: whether,
+/// besides its own subgroup, it creates Entries in and changes those of any Group of its scope.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_pairing_writes_in_scope(
+    core: Core<'_>,
+    vault: VaultId,
+    pairing: String,
+    on: bool,
+) -> ApiResult<()> {
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    core.update(|workspace| {
+        let settings = workspace
+            .agent_settings(vault)
+            .ok_or_else(ApiError::vault_not_found)?;
+        let pairing = self::pairing(&settings, &pairing)?;
+        workspace
+            .set_may_write_in_scope(vault, pairing.id(), on)
             .map_err(ApiError::from)
     })?;
     core.autosave();
@@ -689,6 +718,23 @@ mod tests {
         assert_eq!(gateway.group, id_of("Agents/agentes"));
         assert_eq!(gateway.scope, [id_of("Agents/shared")]);
         assert!(gateway.can_create);
+        assert!(!gateway.may_write_in_scope);
+    }
+
+    #[test]
+    fn a_pairings_may_write_in_its_scope_switch_is_shown_on_its_row() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let settings = workspace.agent_settings(vault).unwrap();
+        let gateway = settings.pairings().iter().find(|p| p.name() == "agentes");
+        let gateway = gateway.unwrap().id().clone();
+        workspace
+            .set_may_write_in_scope(vault, &gateway, true)
+            .unwrap();
+
+        let shown = view(workspace.readable_vault(vault).unwrap().vault());
+
+        assert!(shown.gateways[0].may_write_in_scope);
+        assert!(!shown.pairings[0].may_write_in_scope);
     }
 
     #[test]

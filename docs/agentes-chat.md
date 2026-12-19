@@ -117,7 +117,8 @@ Group, such as `Agents/shared` or `Logins/Shopping`; `--whole-vault` gives it ev
 the Recycle Bin. Without `--write` the pairing only reads. With it, agentes-chat
 may create logins in its own subgroup and change the username or password of the ones there, each
 change kept in Entry history; it never deletes anything, and never changes an Entry in a
-Group it only reads. Revoking leaves the subgroup and its Entries where they are.
+Group it only reads unless you let it write in its scope (below). Revoking leaves the subgroup
+and its Entries where they are.
 
 Or, in the desktop app, open Vault settings → **Gateways** → **Pair a Gateway…**, name it, tick
 the Groups of its scope, or **Whole Vault**, and whether it **Creates and changes logins in its
@@ -125,6 +126,23 @@ own subgroup**,
 and copy the token it shows once. The pairing is saved in the Vault, and the host picks it up when
 it Merges the Vault file. The Gateways section lists each Gateway pairing with what it reads and
 whether it writes, and revokes it.
+
+To let a pairing that writes also create logins in any Group of its scope and change those it
+reads, turn on **May write in its scope** in its row's **Access…** in Vault settings →
+**Gateways**. Its scope's Groups stand as its Standing approval, as for resolves, so these writes
+run without a prompt, with two exceptions that ask you on an Approver, as a resolve of an Always
+ask login does, and wait up to 45 seconds: a write to a login marked **Always ask**, in the own
+subgroup too and with the switch off too, and a change outside its own subgroup that would push
+a version out of the login's history; the prompt says how many versions go, and says plainly
+when the change can't be undone from history. Unless you allow it, the write answers
+`not_approved` with its `reason` and changes nothing; `changed` means you allowed it, but by then
+the login's title or its Group's path was no longer what the prompt showed. Under the Agent group
+it writes only in its own subgroup (`not_writable` anywhere else there). `POST /logins` then takes a `group`, the
+Group's path from the root Group or its UUID; one the pairing doesn't reach answers `not_found`.
+Outside its own subgroup, a login's title can't have a `/` (`invalid_input`): name the Group as
+`group` instead.
+`whoami`'s `canWriteInScope` says whether the switch is on. Groups and Entries Hidden from
+Agents are never written, and nothing is deleted.
 
 A Gateway pairing's token works only at `/gateway/v1/`, and an Agent pairing's never does: a
 Gateway pairing can't be used as an MCP server, and an Agent can't resolve values.

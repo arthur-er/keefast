@@ -23,6 +23,8 @@ base64.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 hyper-util = { workspace = true, optional = true }
+icu_casemap.workspace = true
+icu_normalizer.workspace = true
 jsonc-parser.workspace = true
 keefast-core.workspace = true
 # The socket or pipe `keefast-agent` reaches the desktop app at, made and checked as the

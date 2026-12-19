@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ vi.mock("@/api", () => ({
     createGatewayPairing: vi.fn(),
     revokeAgentPairing: vi.fn(),
     setAgentPairingAccess: vi.fn(),
+    setPairingWritesInScope: vi.fn(),
     setDefaultAgentPolicy: vi.fn(),
     copyText: vi.fn(),
   },
@@ -19,9 +21,9 @@ const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, read
   await import("./AgentSettings");
 const { api } = await import("@/api");
 
-const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false };
+const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false, mayWriteInScope: false };
 
-const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", scope: ["shared"], canCreate: true };
+const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", scope: ["shared"], canCreate: true, mayWriteInScope: false };
 
 const settings: AgentSettingsView = {
   agentGroup: "agents",
@@ -47,6 +49,7 @@ afterEach(() => {
   vi.mocked(api.createGatewayPairing).mockReset();
   vi.mocked(api.revokeAgentPairing).mockReset();
   vi.mocked(api.setAgentPairingAccess).mockReset();
+  vi.mocked(api.setPairingWritesInScope).mockReset();
   vi.mocked(api.copyText).mockReset();
   vi.mocked(api.setDefaultAgentPolicy).mockReset();
 });
@@ -81,7 +84,7 @@ describe("the Default agent policy", () => {
 describe("Pair an Agent", () => {
   it("pairs the Agent with the Groups it was given, anywhere in the Vault, then shows its token once", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: ["shared", "github"], canCreate: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["shared", "github"], canCreate: false, mayWriteInScope: false },
       token: "kfa_secret-token",
     });
     const onClose = vi.fn();
@@ -108,7 +111,7 @@ describe("Pair an Agent", () => {
 
   it("lets the Agent create Entries in its own subgroup when asked to", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: [], canCreate: true },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: [], canCreate: true, mayWriteInScope: false },
       token: "kfa_secret-token",
     });
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -134,7 +137,7 @@ describe("Pair an Agent", () => {
 
   it("gives the Agent the Whole Vault in one choice", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: ["root"], canCreate: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["root"], canCreate: false, mayWriteInScope: false },
       token: "kfa_secret-token",
     });
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -168,15 +171,59 @@ describe("an Agent pairing's row", () => {
   it("says which Groups it reaches by path, its own subgroup first, and whether it creates Entries", () => {
     expect(readsText(claude, settings)).toBe("Reaches Agents/claude, Agents/shared");
     expect(readsText({ ...claude, scope: [] }, settings)).toBe("Reaches Agents/claude");
-    expect(readsText({ ...claude, scope: ["github"], canCreate: true }, settings)).toBe("Reaches Agents/claude, Dev/GitHub · creates Entries");
+    expect(readsText({ ...claude, scope: ["github"], canCreate: true, mayWriteInScope: false }, settings)).toBe("Reaches Agents/claude, Dev/GitHub · creates Entries");
     expect(readsText({ ...claude, scope: ["root"] }, settings)).toBe("Reaches the Whole Vault");
+  });
+
+  it("says when it may write in its scope, and only while it may write at all", () => {
+    expect(readsText({ ...claude, canCreate: true, mayWriteInScope: true }, settings)).toBe(
+      "Reaches Agents/claude, Agents/shared · writes in its scope",
+    );
+    expect(readsText({ ...claude, canCreate: false, mayWriteInScope: true }, settings)).toBe("Reaches Agents/claude, Agents/shared");
+  });
+
+  function openAccess(pairing: AgentPairingView) {
+    vi.mocked(api.setPairingWritesInScope).mockResolvedValue(null);
+    const card = agentsSection(1, { ...settings, pairings: [pairing] }, "Work")
+      .cards.flat()
+      .filter((item) => item.id !== "agentPolicy");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        {card.map((item) => (
+          <div key={item.id}>{item.render()}</div>
+        ))}
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+  }
+
+  it("turns on may write in its scope from its Access popover, off by default", async () => {
+    openAccess({ ...claude, canCreate: true, mayWriteInScope: false });
+
+    const check = await screen.findByRole("checkbox", { name: "May write in its scope" });
+    expect(check.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/Each such write asks you unless a Standing approval covers its Group/)).toBeTruthy();
+    fireEvent.click(check);
+
+    await waitFor(() => expect(api.setPairingWritesInScope).toHaveBeenCalledWith(1, "p1", true));
+  });
+
+  it("can't turn on may write in its scope while it doesn't create Entries", async () => {
+    openAccess({ ...claude, canCreate: false, mayWriteInScope: true });
+
+    const check = await screen.findByRole("checkbox", { name: "May write in its scope" });
+    expect(check.getAttribute("aria-checked")).toBe("false");
+    expect((check as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Turn on writing in its own subgroup first.")).toBeTruthy();
+    fireEvent.click(check);
+    expect(api.setPairingWritesInScope).not.toHaveBeenCalled();
   });
 });
 
 describe("Pair a Gateway", () => {
   it("pairs the Gateway with the Groups it was given and whether it writes, then shows its token once", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", scope: ["dev"], canCreate: true },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: ["dev"], canCreate: true, mayWriteInScope: false },
       token: "kfa_gateway-token",
     });
     const onClose = vi.fn();
@@ -202,7 +249,7 @@ describe("Pair a Gateway", () => {
 
   it("is read-only unless asked to write", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", scope: [], canCreate: false },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: [], canCreate: false, mayWriteInScope: false },
       token: "kfa_gateway-token",
     });
     render(<PairGatewayDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -265,6 +312,21 @@ describe("a Gateway pairing's row", () => {
     expect(gatewayText(agentes, settings)).toBe("Reaches Agents/agentes, Agents/shared · writes logins");
     expect(gatewayText({ ...agentes, canCreate: false, scope: [] }, settings)).toBe("Reaches Agents/agentes · read only");
     expect(gatewayText({ ...agentes, scope: ["root"] }, settings)).toBe("Reaches the Whole Vault · writes logins");
+    expect(gatewayText({ ...agentes, mayWriteInScope: true }, settings)).toBe("Reaches Agents/agentes, Agents/shared · writes logins in its scope");
+    expect(gatewayText({ ...agentes, canCreate: false, mayWriteInScope: true }, settings)).toBe("Reaches Agents/agentes, Agents/shared · read only");
+  });
+
+  it("turns off may write in its scope from its Access popover", async () => {
+    vi.mocked(api.setPairingWritesInScope).mockResolvedValue(null);
+    const section = gatewaysSection(1, { ...settings, gateways: [{ ...agentes, mayWriteInScope: true }] });
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Access…" }));
+    const check = await screen.findByRole("checkbox", { name: "May write in its scope" });
+    expect(check.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(check);
+
+    await waitFor(() => expect(api.setPairingWritesInScope).toHaveBeenCalledWith(1, "g1", false));
   });
 
   it("gives a paired Gateway the Whole Vault from its Access popover", async () => {

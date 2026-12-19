@@ -1350,3 +1350,136 @@ async fn run_reaches_a_self_signed_host_once_told_to_trust_its_certificate() {
             .is_err()
     );
 }
+
+/// What an Approver of keefast v0.1.0 reads from the host: its `ApproverEvent` and
+/// `AgentPrompt`, as they were.
+#[derive(serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+#[allow(dead_code)]
+enum V010ApproverEvent {
+    Prompt {
+        id: String,
+        seconds_left: u32,
+        prompt: V010AgentPrompt,
+    },
+    Consent {
+        id: String,
+        seconds_left: u32,
+        consent: serde_json::Value,
+    },
+    Dismissed {
+        id: String,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct V010AgentPrompt {
+    pairing: String,
+    entry_uuid: String,
+    entry_title: String,
+    reference: String,
+    program: String,
+    command: Vec<String>,
+    can_remember: bool,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    reveal: bool,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_entry_in_a_group_of_the_scope_asks_the_approver_naming_the_group_and_never_remembers()
+ {
+    let served = Served::unlocked().await;
+    let laptop = served.pair_approver("laptop");
+    let (_, stream) = served.approver_stream(&laptop).await;
+    let mut stream = stream.unwrap();
+    // This version's desktop Approver, listening too.
+    let (_desktop, heard) = approver_client(&served, &laptop);
+    assert_eq!(next_heard(&heard).await, ApproverClientEvent::Connected);
+    let host = Arc::clone(&served.host);
+    tokio::task::spawn_blocking(move || {
+        host.with_vault(|workspace, vault| {
+            let settings = workspace.agent_settings(vault).unwrap();
+            let claude = settings
+                .pairings()
+                .iter()
+                .find(|pairing| pairing.name() == "claude")
+                .unwrap()
+                .id()
+                .clone();
+            // A Group outside the Agent group, where a pairing writes only in its own subgroup.
+            let root = workspace.readable_vault(vault).unwrap().vault().root().id();
+            let ops = workspace.create_group(vault, root, "Ops").unwrap();
+            let mut scope = settings.pairing(&claude).unwrap().scope().to_vec();
+            scope.push(ops);
+            workspace
+                .set_agent_pairing_access(vault, &claude, scope, true)
+                .unwrap();
+            workspace
+                .set_may_write_in_scope(vault, &claude, true)
+                .unwrap();
+        })
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    let client = served.connect(&served.claude).await;
+
+    let create = tokio::spawn(async move {
+        let arguments = serde_json::json!({
+            "title": "Fly.io",
+            "group": "Ops",
+            "username": "fly-user-secret-value",
+            "fields": { "Region": "fra-secret-value" },
+            "generate_password": {},
+        });
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("create_entry")
+                    .with_arguments(arguments.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        (client, result)
+    });
+    let (name, prompt) = stream.next().await;
+    let answered = served
+        .answer(&laptop, prompt["id"].as_str().unwrap(), true, false)
+        .await;
+    let (_client, result) = create.await.unwrap();
+
+    // An event of its own, which an Approver that doesn't know writes never shows.
+    assert_eq!(name, "write_prompt");
+    assert_eq!(prompt["prompt"]["pairing"], "claude");
+    assert_eq!(prompt["prompt"]["entry_title"], "Fly.io");
+    assert_eq!(prompt["prompt"]["can_remember"], false);
+    assert_eq!(prompt["prompt"]["write"]["action"], "create");
+    assert_eq!(prompt["prompt"]["write"]["new_in"], "Ops");
+    assert_eq!(
+        prompt["prompt"]["write"]["fields"],
+        serde_json::json!(["title", "username", "password", "Region"])
+    );
+    assert!(!prompt.to_string().contains("secret-value"), "{prompt}");
+    // This version's desktop Approver shows it, as a write.
+    let ApproverClientEvent::Prompt { prompt: shown, .. } = next_heard(&heard).await else {
+        panic!("expected the desktop to hear the write prompt");
+    };
+    assert_eq!(
+        shown.write.map(|write| write.new_in),
+        Some(Some("Ops".into()))
+    );
+    // A desktop keefast of v0.1.0, or of main before writes, reads an event it doesn't know as
+    // not for it, and shows nothing: the write waits unanswered and writes nothing. Sent as a
+    // `prompt`, it would read as a use of the Entry, which its user could allow.
+    let data = prompt.to_string();
+    assert!(serde_json::from_str::<V010ApproverEvent>(&data).is_err());
+    let as_prompt = data.replace("\"write_prompt\"", "\"prompt\"");
+    assert!(serde_json::from_str::<V010ApproverEvent>(&as_prompt).is_ok());
+    assert_eq!(answered, 204);
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(said.contains("Ops/Fly.io"), "{said}");
+    assert!(served.entry("Fly.io").await.is_some());
+}

@@ -238,10 +238,42 @@ pub enum AgentError {
     )]
     NoCreateRight,
     #[error(
-        "{0} is outside this Agent pairing's own subgroup: Agents create and change Entries only \
-         directly in their own subgroup, and list_secrets shows its path"
+        "{0} is outside this Agent pairing's own subgroup: it creates and changes Entries only \
+         directly in its own subgroup, whose path list_secrets shows, unless the user lets it \
+         write in its scope in keefast's Vault settings, under Agents"
     )]
     NotOwnEntry(String),
+    #[error(
+        "no Group this Agent pairing reaches is at {0}: name a Group by its path from the \
+         Vault's root group, as the paths list_secrets shows begin, or by its UUID"
+    )]
+    UnknownGroup(String),
+    #[error("more than one Group this Agent pairing reaches is at {0}: name it by its UUID")]
+    AmbiguousGroup(String),
+    #[error("the user doesn't allow this Agent pairing to write {0}, so nothing was written")]
+    WriteDenied(String),
+    #[error(
+        "the user didn't answer within 60 seconds whether this Agent pairing may write {0}, so \
+         nothing was written: ask them to watch for keefast's prompt, then try again"
+    )]
+    WriteUnanswered(String),
+    #[error("{}", write_needs_approver(reference, *always_ask, *drops_history))]
+    WriteNeedsApprover {
+        reference: String,
+        /// Whether it asks because the Entry is marked Always ask, which nothing allows ahead
+        /// of time.
+        #[serde(default)]
+        always_ask: bool,
+        /// Whether it asks because it would push a version out of the Entry's history, which
+        /// nothing allows ahead of time.
+        #[serde(default)]
+        drops_history: bool,
+    },
+    #[error(
+        "the Vault changed while keefast asked the user about writing {0}, so nothing was \
+         written: try again, and keefast will decide it afresh"
+    )]
+    ChangedWhileAsked(String),
     #[error(
         "{0} is already an Entry: set a field on it with keefast-agent store, or choose another \
          title"
@@ -285,6 +317,32 @@ fn not_allowed(reference: &str, program: &str, shell: bool) -> String {
              paired with this host as an Approver, to allow it in keefast's Entry editor, under \
              Agents, or to give this pairing a Standing approval on its Group, to work \
              unattended, then try again"
+        )
+    }
+}
+
+/// What [`AgentError::WriteNeedsApprover`] tells the Agent: where the user can allow such a write
+/// ahead of time, if they can.
+fn write_needs_approver(reference: &str, always_ask: bool, drops_history: bool) -> String {
+    if drops_history && !always_ask {
+        format!(
+            "writing {reference} would push the oldest version of the Entry out of its history, \
+             which needs the user's say each time, and there is no Approver to ask them now: ask \
+             them to open keefast on their desktop, paired with this host as an Approver, then \
+             try again"
+        )
+    } else if always_ask {
+        format!(
+            "the user marked the Entry {reference} names Always ask, so each write to it needs \
+             their say, and there is no Approver to ask them now: ask them to open keefast on \
+             their desktop, paired with this host as an Approver, then try again"
+        )
+    } else {
+        format!(
+            "writing {reference}, outside this Agent pairing's own subgroup, needs the user's \
+             say, and there is no Approver to ask them now: ask them to open keefast on their \
+             desktop, paired with this host as an Approver, or to give this pairing a Standing \
+             approval on its Group, to write there unattended, then try again"
         )
     }
 }
@@ -589,6 +647,7 @@ impl AgentSession {
                         host: None,
                         reveal: false,
                         always_ask: by == DecidingRule::AlwaysAsk,
+                        write: None,
                         resolve: false,
                         claimed_for: None,
                     },
@@ -966,6 +1025,7 @@ impl AgentSession {
                         host: Some(host.clone()),
                         reveal: false,
                         always_ask: by == DecidingRule::AlwaysAsk,
+                        write: None,
                         resolve: false,
                         claimed_for: None,
                     },
@@ -1363,6 +1423,7 @@ impl AgentSession {
                 host: None,
                 reveal: true,
                 always_ask: false,
+                write: None,
                 resolve: false,
                 claimed_for: None,
             },

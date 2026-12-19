@@ -492,6 +492,105 @@ Agents write only Entries directly in their own subgroup, never one they merely 
 delete. A changed Entry keeps its previous version in its history, so you can see and restore
 what an Agent changed in the desktop app.
 
+### Writing anywhere in its scope
+
+**May write in its scope**, off by default, lets a pairing that creates Entries also create them
+in any Group of its Pairing scope and change fields of any Entry it reaches. Turn it on in the
+desktop app, in Vault settings → Agents → the pairing's **Access…**; it can't be turned on while
+**Creates Entries in its own subgroup** is off. `pairing add` has no flag for it: the host picks
+the switch up when it Merges the Vault file, as it picks up a new pairing.
+
+`create_entry` takes a `group`: the Group's path from the root Group, such as `Infrastructure`
+or `Infrastructure/DNS`, or its UUID, or `/` for the root Group of a Whole Vault pairing. Without one
+it writes to the pairing's own subgroup, as before. A Group outside the scope, Hidden from
+Agents or in the Recycle Bin answers exactly as one that doesn't exist; a path two Groups share
+is refused, to be named by UUID; a title with a `/`, or a character that reads as one such as
+the fullwidth `／`, is refused, to be given as `group`.
+`create_entry` never replaces an Entry of the same title. `keefast-agent store` names an Entry
+anywhere in the scope, such as `Infrastructure/Cloudflare#password`; it creates the Entry if
+its Group is in scope and the Entry isn't there, and never creates a Group.
+
+What the switch never reaches, whatever a Standing approval says:
+
+- **Anything under the Agent group but its own subgroup.** Not the Agent group itself, not
+  another pairing's own subgroup or a Group nested in one, not the subgroup a revoked pairing
+  left behind, and not a Group someone made there by hand: only the pairing whose subgroup it is
+  writes there, so a new pairing given a revoked one's name finds nothing planted in its
+  subgroup. Where one pairing's own subgroup is moved into another's, the nearer one decides:
+  `Agents/claude/codex` and all in it is codex's alone, not claude's. A pairing still reads all
+  of these if its scope holds them.
+- **Where an Entry is for.** Outside its own subgroup, a pairing never changes an Entry's `url`
+  or the other URLs KeePassXC keeps in `KP2A_URL…` fields, which browser filling and Gateways
+  read to decide where its password goes: you change those in keefast. It may set the password,
+  the username, an OTP seed and other custom fields. A new Entry may have a URL.
+- **History, silently.** A change outside its own subgroup that would push a version out of the
+  Entry's history (more than the Vault's 10 versions, or 6 MiB) always asks. The prompt says how
+  many of the oldest versions go, and when the version the change replaces can't be kept either,
+  as when the Entry alone is bigger than the history holds or the Vault keeps no history, it says
+  plainly that the change can't be undone from history. With no Approver online it is refused.
+  In its own subgroup a change that drops versions goes ahead unasked, as it always did, but a
+  prompt shown there for another reason, such as an Entry marked Always ask, says what goes
+  just the same.
+
+Anywhere, its own subgroup included, a title or the name of a new field must be one line,
+without characters that show as nothing or reorder the text around them, and at most 512
+characters: anything else is refused, never cleaned, so the prompt shows exactly what is
+written. A value is at most 64 KiB, `create_entry` sets at most 32 custom fields and 32 tags,
+and a generated passphrase's separator is at most 16 characters. A field the Entry already has
+is always named by its exact name.
+
+Outside its own subgroup, a title written by `store` must also have no spaces at either end
+(`create_entry` trims them, as it always has), and a Gateway's login title may not have a `/`
+or a character that reads as one, which `POST /logins` would otherwise turn into a path to
+another Group; in its own subgroup a login's title may still have one, as before. A new title that reads as an Entry's in the same
+Group is refused as the same title is, and so is a new field whose name reads like one of the
+Entry's own fields or another field it has. Names are compared as Unicode reads them:
+compatibility composition, then case folding, then spaces collapsed, so `GITHUB`, `GitHub`,
+the mathematical bold `𝐆𝐢𝐭𝐇𝐮𝐛`, and `Café` written with one character or with `e` and a
+combining accent all read alike. Letters of different scripts that merely look alike, such as a
+Cyrillic `і` in `GіtHub`, are told apart: confusables across scripts are not caught.
+
+Each such write is decided as follows, never by an answer remembered for a program or host:
+
+1. An Entry marked **Always ask** asks every time, even in the pairing's own subgroup, and
+   with the switch off too.
+2. A write in the pairing's own subgroup goes ahead unasked, as without the switch.
+3. A Standing approval in force on the nearest Group that has one lets it through unattended,
+   unless it would drop a version from the Entry's history, which asks. The shells box doesn't
+   matter: a write runs no program.
+4. Otherwise the Default agent policy decides: ask, or deny unasked.
+
+A write prompt names the pairing, the Entry or the Group and title of the new one, and the
+fields' names, never a value, and never offers to remember the answer. With no Approver online
+it is refused. If the switch is turned off, the pairing revoked or the host locked while the
+prompt waits, nothing is written. For the Entry itself, when the answer comes:
+
+- **Its title or its Group's path is no longer what the prompt showed**, renamed or moved,
+  even to a title that reads like the old one, whether the pairing named it by path or by UUID:
+  nothing is written, and the refusal says the
+  Entry changed while asked (`changed` for a gateway). Another Entry taking its path is refused
+  the same way, and so is a change that would by then push more out of its history than the
+  prompt said, wherever the prompt was shown, its own subgroup included.
+- **You edited something else of it** while the prompt waited: the allowed write goes ahead on
+  top of your edit, which stays in the Entry's history.
+- **It was hidden from Agents, put in the Recycle Bin or taken out of the scope**: nothing is
+  written, answered as an Entry that doesn't exist (`not_found` for a gateway).
+
+An Entry Hidden from Agents is never written: a `store` to its path makes a new Entry beside it,
+as for an Entry that doesn't exist.
+
+Every write, and every refused one, is in the Activity: the Entry, or the path the pairing named
+when there is none, the field's name, why, and the rule that decided it, never a value. An allow
+that came to nothing says why, such as "allowed once at a prompt, but keefast was locked before
+it was written".
+
+Without the switch, writes outside the own subgroup are refused as before, and the error says
+how to allow them; a Group the pairing reads is not told apart from one it doesn't.
+
+Write prompts reach Approvers as an event of their own, which a desktop keefast too old to know
+writes ignores: there the write waits unanswered and writes nothing. Update the desktop to
+answer them.
+
 ## Approvers
 
 An Approver is a desktop keefast paired with the host, which shows its prompts: the pairing, the

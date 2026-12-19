@@ -1,8 +1,8 @@
 //! The Agent settings a Vault keeps (ADR 0005 update 2026-11-16, ADR 0012, ADR 0016): its Agent
-//! group, its Default agent policy, its Agent pairings with their Pairing scopes and Standing
-//! approvals ([`crate::standing`]), its Agent access decisions, the Groups and Entries marked
-//! Hidden from Agents, and the other marks and lists the Entry editor's Agents section sets on
-//! each Entry, Always ask among them.
+//! group, its Default agent policy, its Agent pairings with their Pairing scopes, Standing
+//! approvals ([`crate::standing`]) and "may write in its scope" switches, its Agent access
+//! decisions, the Groups and Entries marked Hidden from Agents, and the other marks and lists the
+//! Entry editor's Agents section sets on each Entry, Always ask among them.
 //!
 //! They live in the Vault's custom data under keys of keefast's own, one timed item per
 //! setting, so that a Merge keeps the newest of each, as it does tag colours: a decision made on
@@ -60,6 +60,12 @@ const REVEAL_PREFIX: &str = "keefast_AGENT_REVEAL_";
 /// off, as "Agents may reveal" is. Read failing closed, as Hidden from Agents is: any value but
 /// `false` and the empty one asks. One item per Entry, so the newest wins a Merge.
 const ALWAYS_ASK_PREFIX: &str = "keefast_AGENT_ALWAYS_ASK_";
+/// Each pairing's "may write in its scope" switch (ADR 0016 "Writes are narrow unless the user
+/// widens them"), under this prefix plus its id: `true`, or `false` once turned off. An item of
+/// its own, as the scope is, so that the switch turned on one copy of the Vault and the pairing's
+/// other settings changed on another both survive a Merge. Read failing closed, since a wrong
+/// value would widen what the pairing writes: any value but exactly `true` is off.
+const WRITE_IN_SCOPE_PREFIX: &str = "keefast_AGENT_WRITE_IN_SCOPE_";
 /// Each Group marked Hidden from Agents, under this prefix plus its UUID: `true`, or left empty
 /// once the mark is cleared, since a Merge never removes an item. Read failing closed: any value
 /// but the empty one hides. One item per Group, so the newest wins a Merge. Not per pairing: it
@@ -168,6 +174,13 @@ pub enum AgentSettingsError {
     PairingNotFound,
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
+    /// "May write in its scope" turned on for a pairing that doesn't create Entries, for which
+    /// it would do nothing.
+    #[error(
+        "this pairing doesn't create Entries: let it create Entries in its own subgroup first, \
+         then let it write in its scope"
+    )]
+    NoCreateRight,
     /// A Standing approval goes only on a Group the Agent pairing reaches.
     #[error("a Standing approval goes on a Group of the pairing's Pairing scope")]
     NotInPairingScope,
@@ -353,6 +366,8 @@ pub struct AgentPairing {
     /// The Groups of its Pairing scope besides its own subgroup, from its scope item, or from
     /// the subgroups it was stored reading while it has none.
     scope: Vec<GroupId>,
+    /// Its "may write in its scope" switch, from its item: off without one.
+    writes_in_scope: bool,
 }
 
 impl AgentPairing {
@@ -378,6 +393,14 @@ impl AgentPairing {
 
     pub fn can_create(&self) -> bool {
         self.stored.create
+    }
+
+    /// Its "may write in its scope" switch: whether, besides its own subgroup, it may create
+    /// Entries in any Group of its Pairing scope and change fields of the Entries there, each
+    /// write decided as a use is. It reads as on only with the create right: a switch a Merge
+    /// brought back on while the right was off stays off.
+    pub fn may_write_in_scope(&self) -> bool {
+        self.writes_in_scope && self.can_create()
     }
 
     pub fn kind(&self) -> PairingKind {
@@ -558,6 +581,7 @@ impl AgentSettings {
                     id: AgentPairingId(id.to_owned()),
                     stored,
                     scope,
+                    writes_in_scope: get(&format!("{WRITE_IN_SCOPE_PREFIX}{id}")) == "true",
                 })
             })
             .collect();
@@ -851,6 +875,15 @@ pub trait AgentSettingsExt {
         can_create: bool,
     ) -> Result<(), AgentSettingsError>;
 
+    /// Turns a pairing's "may write in its scope" switch on or off. Only a change is written, as
+    /// one item of its own, so the newest wins a Merge.
+    fn set_may_write_in_scope(
+        &mut self,
+        vault: VaultId,
+        pairing: &AgentPairingId,
+        on: bool,
+    ) -> Result<(), AgentSettingsError>;
+
     /// Revokes an Agent pairing for good: no copy of the Vault Merged in later brings it back.
     /// The Entries it created stay where they are.
     fn revoke_agent_pairing(
@@ -967,7 +1000,12 @@ impl AgentSettingsExt for Workspace {
                 item(format!("{SCOPE_PREFIX}{}", id.0), scope_value(&scope)),
             ],
         )?;
-        Ok(AgentPairing { id, stored, scope })
+        Ok(AgentPairing {
+            id,
+            stored,
+            scope,
+            writes_in_scope: false,
+        })
     }
 
     fn create_pairing(
@@ -1088,10 +1126,47 @@ impl AgentSettingsExt for Workspace {
             let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
             items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         }
+        // Without the create right, "may write in its scope" does nothing: it is turned off with
+        // it. Giving the right writes it off again then, stamped now even over an item that
+        // reads off already, whose older time would lose a Merge to a copy that turned the
+        // switch on since; so the user turns it on knowingly, never a Merge. That holds against
+        // copies whose clocks agree with this one, as for every timed item: one whose clock runs
+        // ahead, or that changed the switch within a second or two, can still win the Merge.
+        let switch = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
+        let given = can_create && !pairing.stored.create;
+        if (!can_create && pairing.writes_in_scope) || given {
+            items.push(item(switch.clone(), false.to_string()));
+        }
         if !items.is_empty() {
-            self.set_vault_custom_data(vault, &items)?;
+            let stamped: &[&str] = if given { &[&switch] } else { &[] };
+            self.set_vault_custom_data_stamping(vault, &items, stamped)?;
         }
         Ok(())
+    }
+
+    fn set_may_write_in_scope(
+        &mut self,
+        vault: VaultId,
+        pairing: &AgentPairingId,
+        on: bool,
+    ) -> Result<(), AgentSettingsError> {
+        let settings = self
+            .agent_settings(vault)
+            .ok_or(EditVaultError::VaultNotOpen)?;
+        let pairing = settings
+            .pairing(pairing)
+            .ok_or(AgentSettingsError::PairingNotFound)?;
+        // Turning it off is always taken, so a pairing that lost the create right can still be
+        // cleared of it.
+        if on && !pairing.can_create() {
+            return Err(AgentSettingsError::NoCreateRight);
+        }
+        // Never turned on and still not: nothing to write.
+        if pairing.writes_in_scope == on {
+            return Ok(());
+        }
+        let key = format!("{WRITE_IN_SCOPE_PREFIX}{}", pairing.id.0);
+        Ok(self.set_vault_custom_data(vault, &[item(key, on.to_string())])?)
     }
 
     fn revoke_agent_pairing(

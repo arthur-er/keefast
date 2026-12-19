@@ -248,6 +248,30 @@ fn a_passphrase_needs_a_word_count_in_range() {
 }
 
 #[test]
+fn a_passphrase_separator_is_at_most_16_characters_so_a_passphrase_stays_short() {
+    let with = |separator: String| {
+        PasswordRecipe::Passphrase(PassphraseRecipe {
+            words: PassphraseRecipe::MAX_WORDS,
+            separator,
+            ..PassphraseRecipe::default()
+        })
+    };
+    let longest = with("é".repeat(PassphraseRecipe::MAX_SEPARATOR));
+    assert!(generate(&longest).len() < 4096);
+    assert!(longest.strength().is_some());
+
+    let too_long = with("-".repeat(PassphraseRecipe::MAX_SEPARATOR + 1));
+    assert_eq!(
+        too_long.generate().err(),
+        Some(GeneratorError::SeparatorTooLong {
+            max: PassphraseRecipe::MAX_SEPARATOR
+        })
+    );
+    assert!(too_long.strength().is_none());
+    assert!(with("x".repeat(65_537)).generate().is_err());
+}
+
+#[test]
 fn the_default_recipes_are_strong() {
     let password = generate(&PasswordRecipe::default());
     assert!(password.chars().count() >= 20);

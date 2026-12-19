@@ -1598,3 +1598,289 @@ fn always_ask_set_cleared_and_set_again_within_one_second_merges_in_the_order_it
     assert!(!cleared);
     assert!(asked_again);
 }
+
+fn writes_in_scope(
+    workspace: &Workspace,
+    vault: VaultId,
+    pairing: &keefast_agent::AgentPairingId,
+) -> bool {
+    let settings = workspace.agent_settings(vault).unwrap();
+    settings.pairing(pairing).unwrap().may_write_in_scope()
+}
+
+#[test]
+fn may_write_in_its_scope_is_off_by_default_and_read_back_after_a_save() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+
+    workspace
+        .set_may_write_in_scope(vault, pairing.id(), true)
+        .unwrap();
+    workspace.save_vault(vault).unwrap();
+    let (mut reopened, vault) = file.open(&clock);
+    assert!(writes_in_scope(&reopened, vault, pairing.id()));
+
+    reopened
+        .set_may_write_in_scope(vault, pairing.id(), false)
+        .unwrap();
+    reopened.save_vault(vault).unwrap();
+    let (reopened, vault) = file.open(&clock);
+    assert!(!writes_in_scope(&reopened, vault, pairing.id()));
+}
+
+#[test]
+fn may_write_in_its_scope_is_read_as_off_unless_it_is_exactly_true() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let key = format!("keefast_AGENT_WRITE_IN_SCOPE_{}", pairing.id().as_str());
+
+    for value in ["True", "1", "yes", " true", "true ", "{}", ""] {
+        workspace
+            .set_vault_custom_data(vault, &[(key.clone(), value.to_owned())])
+            .unwrap();
+        assert!(
+            !writes_in_scope(&workspace, vault, pairing.id()),
+            "{value:?}"
+        );
+    }
+    workspace
+        .set_vault_custom_data(vault, &[(key, "true".to_owned())])
+        .unwrap();
+    assert!(writes_in_scope(&workspace, vault, pairing.id()));
+}
+
+#[test]
+fn may_write_in_its_scope_set_on_either_copy_survives_a_merge_with_a_change_made_on_the_other() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, entry) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+
+    // The switch turned on on the desktop, the create right taken back on the host later: both
+    // stay, and the switch reads as off, as it does without the create right.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_may_write_in_scope(desktop_vault, &id, true)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_agent_pairing_access(host_vault, &id, vec![], false)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        let settings = workspace.agent_settings(vault).unwrap();
+        let pairing = settings.pairing(&id).unwrap();
+        assert!(!pairing.may_write_in_scope());
+        assert!(!pairing.can_create());
+    }
+
+    // Then the switch turned off on the desktop, while the host changes an Entry: both stay.
+    let (mut desktop, desktop_vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+    clock.advance(Duration::from_secs(60));
+    desktop
+        .set_may_write_in_scope(desktop_vault, &id, false)
+        .unwrap();
+    desktop.save_vault(desktop_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    let mut fields = EntryFields::from(host.entry(host_vault, entry).unwrap());
+    fields.username = "written-on-the-host".to_owned();
+    host.update_entry(host_vault, entry, &fields).unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(!writes_in_scope(&workspace, vault, &id));
+        assert_eq!(
+            workspace.entry(vault, entry).unwrap().username(),
+            "written-on-the-host"
+        );
+    }
+}
+
+#[test]
+fn may_write_in_its_scope_turned_off_stays_off_through_a_merge_with_a_copy_that_still_has_it_on() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let (mut desktop, vault) = file.open(&clock);
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+    assert!(writes_in_scope(&host, host_vault, &id));
+
+    clock.advance(Duration::from_secs(60));
+    desktop.set_may_write_in_scope(vault, &id, false).unwrap();
+    desktop.save_vault(vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+
+    for (workspace, vault) in [file.open(&clock), (host, host_vault)] {
+        assert!(!writes_in_scope(&workspace, vault, &id));
+    }
+}
+
+/// Turning the switch on, off and on again all within one second, as a user toggling it does,
+/// Merges in the order it was made: each is timed after the one it replaces, so a copy that saw
+/// only the first never wins against the later ones.
+#[test]
+fn may_write_in_its_scope_set_cleared_and_set_again_within_one_second_merges_in_the_order_it_was_made()
+ {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let (mut desktop, vault) = file.open(&clock);
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    let (mut host, host_vault) = file.open(&clock);
+
+    desktop.set_may_write_in_scope(vault, &id, false).unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Deny)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let cleared = writes_in_scope(&host, host_vault, &id);
+
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    host.set_default_agent_policy(host_vault, DefaultAgentPolicy::Ask)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    let set_again = writes_in_scope(&host, host_vault, &id);
+
+    assert!(!cleared);
+    assert!(set_again);
+}
+
+/// One copy takes the create right away, which turns the switch off; another turns the switch
+/// on later. Merged, the switch reads as off without the right, and giving the right back writes
+/// it off at that moment, so the user turns it on knowingly, never a Merge.
+#[test]
+fn giving_the_create_right_back_never_brings_back_a_switch_a_merge_turned_on() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let scope = pairing.scope().to_vec();
+    let (mut desktop, vault) = file.open(&clock);
+    let (mut host, host_vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    host.set_agent_pairing_access(host_vault, &id, scope.clone(), false)
+        .unwrap();
+    host.save_vault(host_vault).unwrap();
+    clock.advance(Duration::from_secs(60));
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+
+    let (mut merged, vault) = file.open(&clock);
+    let settings = merged.agent_settings(vault).unwrap();
+    assert!(!settings.pairing(&id).unwrap().can_create());
+    assert!(!writes_in_scope(&merged, vault, &id));
+    // Turning it on without the right is refused, whatever the item says.
+    assert_eq!(
+        merged.set_may_write_in_scope(vault, &id, true),
+        Err(AgentSettingsError::NoCreateRight)
+    );
+
+    clock.advance(Duration::from_secs(60));
+    merged
+        .set_agent_pairing_access(vault, &id, scope, true)
+        .unwrap();
+    assert!(!writes_in_scope(&merged, vault, &id));
+    merged.save_vault(vault).unwrap();
+    // A copy that saw only the switch turned on brings it back no more.
+    let (reopened, vault) = file.open(&clock);
+    assert!(!writes_in_scope(&reopened, vault, &id));
+    assert!(
+        reopened
+            .agent_settings(vault)
+            .unwrap()
+            .pairing(&id)
+            .unwrap()
+            .can_create()
+    );
+}
+
+#[test]
+fn giving_the_create_right_back_writes_the_switch_off_even_where_it_was_off_already() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let id = pairing.id().clone();
+    let scope = pairing.scope().to_vec();
+    // The switch was turned on, then off, and every copy has seen it.
+    {
+        let (mut workspace, vault) = file.open(&clock);
+        workspace.set_may_write_in_scope(vault, &id, true).unwrap();
+        clock.advance(Duration::from_secs(1));
+        workspace.set_may_write_in_scope(vault, &id, false).unwrap();
+        workspace.save_vault(vault).unwrap();
+    }
+    let (mut laptop, laptop_vault) = file.open(&clock);
+    let (mut desktop, vault) = file.open(&clock);
+
+    clock.advance(Duration::from_secs(60));
+    laptop
+        .set_agent_pairing_access(laptop_vault, &id, scope.clone(), false)
+        .unwrap();
+    // The desktop, not having seen that, turns the switch on.
+    clock.advance(Duration::from_secs(60));
+    desktop.set_may_write_in_scope(vault, &id, true).unwrap();
+    desktop.save_vault(vault).unwrap();
+    // The laptop gives the right back, its switch item still reading off from before.
+    clock.advance(Duration::from_secs(60));
+    laptop
+        .set_agent_pairing_access(laptop_vault, &id, scope, true)
+        .unwrap();
+    laptop.save_vault(laptop_vault).unwrap();
+
+    let (reopened, vault) = file.open(&clock);
+    let settings = reopened.agent_settings(vault).unwrap();
+    assert!(settings.pairing(&id).unwrap().can_create());
+    assert!(!writes_in_scope(&reopened, vault, &id));
+    assert!(!writes_in_scope(&laptop, laptop_vault, &id));
+}
+
+#[test]
+fn may_write_in_its_scope_needs_the_create_right_and_goes_off_with_it() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, pairing, _) = vault_with_paired_entry(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let scope = pairing.scope().to_vec();
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), false)
+        .unwrap();
+
+    assert_eq!(
+        workspace.set_may_write_in_scope(vault, pairing.id(), true),
+        Err(AgentSettingsError::NoCreateRight)
+    );
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+    // Turning it off always works.
+    workspace
+        .set_may_write_in_scope(vault, pairing.id(), false)
+        .unwrap();
+
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), true)
+        .unwrap();
+    workspace
+        .set_may_write_in_scope(vault, pairing.id(), true)
+        .unwrap();
+    assert!(writes_in_scope(&workspace, vault, pairing.id()));
+    // Taking the create right away turns the switch off with it, so giving it back doesn't
+    // widen the pairing's writes unasked.
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope.clone(), false)
+        .unwrap();
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+    workspace
+        .set_agent_pairing_access(vault, pairing.id(), scope, true)
+        .unwrap();
+    assert!(!writes_in_scope(&workspace, vault, pairing.id()));
+}

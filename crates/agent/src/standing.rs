@@ -2,7 +2,9 @@
 //! approval, given by the user ahead of time, to use the Entries of one Group of its Pairing
 //! scope, and of its subgroups, without asking, until the user removes it or until an end date.
 //! It covers `run` and `http_request`, shells and interpreters only when its shells box is
-//! ticked, and never `reveal_secret`.
+//! ticked, and never `reveal_secret`. It also covers a write by a pairing that may write in its
+//! scope ([`decide_write`]): the Entry changed, or the Group a new one goes in, under the nearest
+//! approval in force, whatever its shells box, since a write runs no program.
 //!
 //! Each lives in the Vault's custom data as a timed item of its own, per pairing and Group, so
 //! that a Merge keeps the newest of each: approvals given to two Groups on two copies of the
@@ -35,7 +37,7 @@ use keefast_workspace::{EditVaultError, VaultId, Workspace};
 use serde_json::Value;
 
 use crate::audit::DecidingRule;
-use crate::decision::{Decision, Use, Verdict};
+use crate::decision::{Decision, Use, Verdict, Written};
 use crate::scope::{PairingScope, hidden_group};
 use crate::{
     AgentPairing, AgentPairingId, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind,
@@ -284,6 +286,38 @@ pub(crate) fn decide(
         .approval()?;
     let covers = !nearest.has_ended(now) && (nearest.shells || !used.is_shell_or_interpreter());
     covers.then_some(Decision {
+        verdict: Verdict::Allow,
+        by: DecidingRule::StandingApproval,
+    })
+}
+
+/// The rule of [`crate::decision::decide_write`] for Standing approvals: `Allow`, by
+/// [`DecidingRule::StandingApproval`], when the nearest Group at or above what is written, within
+/// what the pairing reaches, that carries an approval for it carries one in force at `now`. A
+/// write runs no program, so the shells box doesn't matter. A Gateway pairing's Groups each
+/// carry its Standing approval, with no end, so for one, reaching the Group is being covered.
+pub(crate) fn decide_write(
+    scope: &PairingScope<'_>,
+    written: Written,
+    now: Timestamp,
+) -> Option<Decision> {
+    let pairing = scope.pairing();
+    let settings = scope.settings();
+    let groups = match written {
+        Written::Entry(entry) => groups_above_entry(scope.vault(), entry)?,
+        Written::NewIn(group) => groups_down_to(scope.vault(), group)?,
+    };
+    let reached = reached(scope.vault(), pairing, settings.agent_group(), &groups);
+    let covered = match pairing.kind() {
+        PairingKind::Gateway => !reached.is_empty(),
+        PairingKind::Agent => reached
+            .iter()
+            .rev()
+            .find_map(|group| settings.standing_approval(pairing.id(), *group))
+            .and_then(StandingApprovalItem::approval)
+            .is_some_and(|nearest| !nearest.has_ended(now)),
+    };
+    covered.then_some(Decision {
         verdict: Verdict::Allow,
         by: DecidingRule::StandingApproval,
     })

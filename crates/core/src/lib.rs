@@ -35,7 +35,7 @@ pub use browser::{
     AccessDecision, BrowserEntry, CapturedLogin, DEFAULT_BROWSER_GROUP, DefaultAccessPolicy,
     Pairing, RememberedAccess, SiteEntry,
 };
-pub use edit::{EditError, EntryFields};
+pub use edit::{EditError, EntryFields, HistoryLoss};
 pub use encryption::{Argon2, Cipher, Encryption, EncryptionError, Kdf};
 pub use generator::{
     CharacterRecipe, GeneratorError, LOOKALIKES, PassphraseRecipe, PasswordRecipe, SYMBOLS,
@@ -50,4 +50,4 @@ pub use site::Site;
 pub use strength::{PasswordStrength, StrengthScore};
 pub use time::Timestamp;
 pub use totp::{Totp, TotpAlgorithm, TotpCode, TotpError, is_totp_field};
-pub use vault::{CustomField, Entry, EntryId, Group, GroupId, Vault};
+pub use vault::{CustomField, Entry, EntryId, Group, GroupId, Vault, names_a_website};
