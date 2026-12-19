@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { api, backend } from "@/api";
-import { createQueryClient } from "@/api/queries";
+import { createQueryClient, keys } from "@/api/queries";
 import { TooltipProvider } from "@/kit";
 import { type OpenVaultMode, ShellProvider } from "@/shell/state";
 
@@ -40,9 +40,9 @@ afterEach(() => {
   (backend as unknown as { reset(): void }).reset();
 });
 
-function wrap(children: ReactNode) {
+function wrap(children: ReactNode, client = createQueryClient()) {
   return render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <TooltipProvider>
         <ShellProvider>{children}</ShellProvider>
       </TooltipProvider>
@@ -58,7 +58,14 @@ async function openVault(mode: OpenVaultMode = "unlock", onModeChange: (mode: Op
 
 describe("Open a Vault", () => {
   it("warns while Caps Lock is on", async () => {
-    const input = await openVault();
+    // The unlock pane mounts once the launch is read. Read while the test waits, outside act(),
+    // React may run the pane's effects, where the warning starts listening for keys, only after the
+    // input is on screen, and a key pressed in between goes unseen (#255). Read before rendering,
+    // the pane and its effects are in place when render() returns.
+    const client = createQueryClient();
+    client.setQueryData(keys.launch, await api.getLaunch());
+    wrap(<OpenVault snapshot={await api.getWorkspace()} mode="unlock" onModeChange={() => {}} onDone={() => {}} />, client);
+    const input = screen.getByLabelText("Master password");
     expect(screen.queryByText("Caps Lock is on")).toBeNull();
 
     fireEvent.keyDown(input, { key: "A", modifierCapsLock: true });

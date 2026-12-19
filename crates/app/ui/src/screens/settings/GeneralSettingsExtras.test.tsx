@@ -69,7 +69,11 @@ describe("General Settings", SLOW, () => {
     fireEvent.click(within(asked).getByRole("button", { name: "Reset" }));
 
     await waitFor(() => expect(set).toHaveBeenCalledWith("history", null));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Reset all shortcuts" }).hasAttribute("disabled")).toBe(true));
+    // The dialog, which hides the rest of the app, closes only once the settings are read again:
+    // slower than waitFor's second while the rest of the suite runs beside it (#255).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reset all shortcuts" }).hasAttribute("disabled")).toBe(true), {
+      timeout: 10_000,
+    });
   });
 
   it("takes a wait the user types for the idle lock, in minutes when no unit is given", async () => {
