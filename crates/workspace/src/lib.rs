@@ -1398,11 +1398,24 @@ impl Workspace {
         location: VaultLocation,
         secrets: UnlockSecrets,
     ) -> Result<PendingOpen, OpenVaultError> {
-        let storage = self.storage_for(&location)?;
-        let location = storage.canonical(&location);
-        if let Some(open) = self.open_vault_at(&location) {
+        let pending = self.begin_key_check(location, secrets)?;
+        if let Some(open) = self.open_vault_at(&pending.location) {
             return Err(OpenVaultError::AlreadyOpen(open));
         }
+        Ok(pending)
+    }
+
+    /// Starts checking `secrets` against a Vault file as [`Self::begin_open`] unlocks it, even
+    /// while a Vault from it is open: run it off the UI thread, and drop the Vault it unlocks.
+    /// A Headless host checks the Master key this way before it calls off a Vault's lock, so
+    /// that only someone who could unlock the Vault keeps it unlocked.
+    pub fn begin_key_check(
+        &self,
+        location: VaultLocation,
+        secrets: UnlockSecrets,
+    ) -> Result<PendingOpen, OpenVaultError> {
+        let storage = self.storage_for(&location)?;
+        let location = storage.canonical(&location);
         Ok(PendingOpen {
             storage,
             cache: self.cache_for(&location),
