@@ -4,7 +4,9 @@
 //! It starts locked, and stays so until someone unlocks it with the Master key over the admin
 //! socket (`keefast-agent unlock`), so that a reboot or a stolen disk doesn't hand the Vault's
 //! secrets to anyone. Only an operator who opts in to unattended unlock gives that up, from a
-//! Key file or the OS secret store, and is warned at startup.
+//! Key file or the OS secret store, and is warned at startup. A Vault that can't lock until its
+//! unsaved changes are saved is kept unlocked by an unlock with its Master key, as the desktop
+//! app's Cancel keeps it.
 //!
 //! Like the desktop app, it Merges changes made to the Vault file elsewhere: a local Vault file
 //! is watched, and a Dropbox one checked on the Workspace's schedule. It never calls
@@ -192,7 +194,8 @@ pub enum HostState {
     Locked,
     Unlocked,
     /// Asked to lock, but its unsaved changes couldn't be saved yet. Agents are shut out
-    /// already; it locks once they are saved.
+    /// already; it locks once they are saved, unless an unlock with the Master key calls the
+    /// lock off.
     Locking,
 }
 
@@ -316,30 +319,59 @@ impl HeadlessHost {
     }
 
     /// Unlocks the Vault. Unlocking a Vault already unlocked changes nothing.
+    ///
+    /// A Vault waiting to lock until its unsaved changes are saved ([`HostState::Locking`]) is
+    /// kept unlocked instead, its changes still to be saved, as the desktop app's Cancel keeps
+    /// it: but only once the Master key is checked against the Vault file, as unlocking a
+    /// locked Vault checks it, so that a wrong one calls nothing off.
     pub fn unlock(&self, secrets: UnlockSecrets) -> Result<(), UnlockError> {
-        let pending = {
-            let inner = self.lock_inner();
-            if inner.unlocked().is_some() {
-                return Ok(());
-            }
-            match inner.workspace.begin_open(self.location.clone(), secrets) {
-                Ok(pending) => pending,
-                Err(OpenVaultError::AlreadyOpen(_)) => return Ok(()),
-                Err(error) => return Err(error.into()),
-            }
-        };
-        // Deriving the key is slow: status requests are answered meanwhile.
-        let unlocked = pending.unlock()?;
-        let saves = {
-            let mut inner = self.lock_inner();
-            // A Headless host never sees the OS lock, so the unlock is always added.
-            if let Some(id) = inner.workspace.add_unlocked(unlocked) {
-                inner.vault = Some(id);
-            }
-            inner.migrate_always_allow()
-        };
-        report(self.run_saves(saves));
-        Ok(())
+        loop {
+            let (pending, was_locking) = {
+                let inner = self.lock_inner();
+                if inner.unlocked().is_some() {
+                    return Ok(());
+                }
+                let location = self.location.clone();
+                if inner.locking().is_some() {
+                    let check = inner.workspace.begin_key_check(location, secrets.clone())?;
+                    (check, true)
+                } else {
+                    match inner.workspace.begin_open(location, secrets.clone()) {
+                        Ok(pending) => (pending, false),
+                        Err(OpenVaultError::AlreadyOpen(_)) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            };
+            // Deriving the key is slow: status requests are answered meanwhile, and the save
+            // the Vault waits on may go through.
+            let unlocked = pending.unlock()?;
+            let saves = {
+                let mut inner = self.lock_inner();
+                if let Some(id) = inner.locking() {
+                    // A Headless host's locks are all asked for, so each can be called off.
+                    inner.workspace.answer_lock(id, UnsavedLock::Cancel);
+                    eprintln!(
+                        "keefast-agent: unlocked while waiting to save before locking: the lock \
+                         is called off, and the unsaved changes are still to be saved"
+                    );
+                } else if was_locking {
+                    if inner.unlocked().is_none() {
+                        // The save went through meanwhile and the Vault locked: unlock it as
+                        // any locked Vault, from the Vault file just saved.
+                        continue;
+                    }
+                } else if let Some(id) = inner.workspace.add_unlocked(unlocked) {
+                    // A Headless host never sees the OS lock, so the unlock is always added.
+                    inner.vault = Some(id);
+                }
+                // A Merge made while the Vault waited to lock wasn't migrated, as it was shut
+                // to Agents: it is now. One migrated already changes nothing.
+                inner.migrate_always_allow()
+            };
+            report(self.run_saves(saves));
+            return Ok(());
+        }
     }
 
     /// Keeps `password` in the OS secret store for unattended unlock.
@@ -348,7 +380,8 @@ impl HeadlessHost {
     }
 
     /// Locks the Vault, saving its unsaved changes first. Agents are shut out at once; if the
-    /// save fails, the Vault stays [`HostState::Locking`] until a later save succeeds.
+    /// save fails, the Vault stays [`HostState::Locking`] until a later save succeeds, or
+    /// [`Self::unlock`] calls the lock off.
     pub fn lock(&self) -> Result<(), String> {
         self.write_counts();
         let saves = {
@@ -1112,6 +1145,15 @@ impl Inner {
     fn unlocked(&self) -> Option<VaultId> {
         let id = self.vault?;
         self.workspace.readable_vault(id).map(|open| open.id())
+    }
+
+    /// The served Vault, if it is waiting to lock until its unsaved changes are saved.
+    fn locking(&self) -> Option<VaultId> {
+        let id = self.vault?;
+        self.workspace
+            .vault(id)
+            .filter(|open| open.is_locking())
+            .map(|open| open.id())
     }
 }
 

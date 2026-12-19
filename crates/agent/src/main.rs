@@ -94,7 +94,9 @@ usage:
       --unattended-password.
 
   keefast-agent lock [--admin-socket <path>]
-      Locks the Headless host, saving its unsaved changes first.
+      Locks the Headless host, saving its unsaved changes first. If they can't be saved, it
+      fails, and the host stays locking until a save goes through, or `unlock` calls the lock
+      off.
 
   keefast-agent status [--admin-socket <path>]
       Says whether the Headless host is locked.
@@ -985,7 +987,8 @@ mod operator {
                     HostState::Locked => "locked",
                     HostState::Unlocked => "unlocked",
                     HostState::Locking => {
-                        "locking: Agents are shut out, but unsaved changes couldn't be saved yet"
+                        "locking: Agents are shut out, but unsaved changes couldn't be saved yet \
+                         (`keefast-agent unlock` calls the lock off)"
                     }
                 };
                 println!("Vault: {}", status.vault);
