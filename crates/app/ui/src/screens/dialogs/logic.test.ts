@@ -66,6 +66,8 @@ const agent = {
   httpHost: null,
   reveal: false,
   alwaysAsk: false,
+  resolve: false,
+  claimedFor: null,
   expires: 1_900_000_060,
   more: 0,
 };
