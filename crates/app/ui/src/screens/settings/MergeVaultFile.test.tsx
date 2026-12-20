@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/api";
+import { createQueryClient } from "@/api/queries";
 import type { VaultSummary } from "@/bindings";
 import { TooltipProvider } from "@/kit";
+import { ChangeVaultKey } from "@/screens/vault-key/ChangeVaultKey";
 
 import { MergeVaultFileCard, OTHER_KEY } from "./MergeVaultFile";
 
@@ -153,5 +156,38 @@ describe("Merging another Vault file", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Done" }, SLOW));
 
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("takes Ctrl Enter only from inside its card, with the change-key card open beside it", async () => {
+    const vault = await personal();
+    pick("~/Backups/Personal (old laptop).kdbx");
+    const merge = vi.spyOn(api, "mergeVaultFile").mockResolvedValue({ changes: [] });
+    const changeKey = vi.spyOn(api, "changeVaultKey").mockResolvedValue(null);
+    // As Vault settings shows them: the Merge card in General, the change-key card in Security.
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <TooltipProvider>
+          <MergeVaultFileCard vault={vault.id} name={vault.name} onClose={() => {}} />
+          <ChangeVaultKey vault={vault.id} onClose={() => {}} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const mergeCard = screen.getByRole("form", { name: `Merge another Vault file into ${vault.name}` });
+    fireEvent.click(within(mergeCard).getByRole("button", { name: "Choose…" }));
+    await screen.findByText("~/Backups/Personal (old laptop).kdbx");
+    fireEvent.click(await screen.findByRole("switch", { name: "Set a new master key" }));
+    const masterPassword = screen.getByLabelText("Master password");
+    fireEvent.change(masterPassword, { target: { value: "a new master password" } });
+    fireEvent.change(screen.getByLabelText("Repeat the master password"), { target: { value: "a new master password" } });
+
+    fireEvent.keyDown(masterPassword, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(changeKey).toHaveBeenCalledTimes(1));
+    expect(merge).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(within(mergeCard).getByRole("switch", { name: "It has another Master key" }), { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(merge).toHaveBeenCalledTimes(1));
+    expect(changeKey).toHaveBeenCalledTimes(1);
   });
 });

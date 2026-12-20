@@ -135,7 +135,10 @@ export function MergeVaultFileCard({ vault, name, onClose }: { vault: VaultId; n
     setError(null);
   };
 
-  useShortcut("Ctrl Enter", () => void merge());
+  // Only from inside this card: Vault settings can show the Merge and change-key cards at once,
+  // and each takes Ctrl Enter.
+  const formRef = useRef<HTMLFormElement>(null);
+  useShortcut("Ctrl Enter", () => void merge(), { when: (event) => event.target instanceof Node && !!formRef.current?.contains(event.target) });
 
   const head = (
     <div className="set-row kc-head">
@@ -204,6 +207,7 @@ export function MergeVaultFileCard({ vault, name, onClose }: { vault: VaultId; n
 
   return (
     <form
+      ref={formRef}
       className="kc"
       aria-label={`Merge another Vault file into ${name}`}
       onSubmit={(event) => {
