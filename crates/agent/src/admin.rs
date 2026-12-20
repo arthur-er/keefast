@@ -407,12 +407,14 @@ fn create_pairing(
         .map(|path| group_at_path(open.vault(), path))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| AdminReply::error(AdminErrorKind::Pairing, error))?;
-    let agent_group = AgentSettings::of(open.vault()).agent_group();
-    // The Group at `--agent-group`'s path, made where it is missing and set as the Agent group
-    // once nothing can refuse the pairing, when the Vault has no Agent group.
-    let made_agent_group = match (agent_group, create.agent_group.as_deref()) {
-        (Some(_), _) => None,
-        (None, Some(path)) => Some(path),
+    // When the Vault has no Agent group, the Group at `--agent-group`'s path, made where it is
+    // missing and set as the Agent group once nothing can refuse the pairing.
+    let (in_group, made_agent_group) = match (
+        AgentSettings::of(open.vault()).agent_group(),
+        create.agent_group.as_deref(),
+    ) {
+        (Some(group), _) => (Some(group), None),
+        (None, Some(path)) => (agent_group_on_path(open.vault(), path)?, Some(path)),
         (None, None) => {
             return Err(AdminReply::error(
                 AdminErrorKind::Pairing,
@@ -421,8 +423,6 @@ fn create_pairing(
             ));
         }
     };
-    let in_group =
-        agent_group.or_else(|| made_agent_group.and_then(|path| group_on_path(open.vault(), path)));
     own_subgroup_for(open.vault(), &create.name, in_group).map_err(failed)?;
     if let Some(path) = made_agent_group {
         let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
@@ -441,14 +441,33 @@ fn create_pairing(
     })
 }
 
-/// The Group at `path` from the root Group, as [`made_group_at_path`] finds it, if it is all
-/// there; `None` when it would make some of it.
-fn group_on_path(vault: &Vault, path: &str) -> Option<GroupId> {
+/// The Group at `--agent-group`'s `path` from the root Group, as [`made_group_at_path`] finds
+/// it, if it is all there; `None` when it would make some of it. Refused when the deepest Group
+/// on the path that is there is the Recycle Bin or in it: a Group there is never the Agent group,
+/// so the pairing would be refused only once that Group was made and set.
+fn agent_group_on_path(vault: &Vault, path: &str) -> Result<Option<GroupId>, AdminReply> {
     let mut at = vault.root();
+    let mut whole = true;
     for name in path_names(path) {
-        at = at.groups().iter().find(|child| child.name() == name)?;
+        match at.groups().iter().find(|child| child.name() == name) {
+            Some(child) => at = child,
+            None => {
+                whole = false;
+                break;
+            }
+        }
     }
-    Some(at.id())
+    if matches!(vault.is_group_in_recycle_bin(at.id()), Ok(true)) {
+        return Err(AdminReply::error(
+            AdminErrorKind::Pairing,
+            format!(
+                "{} is in the Recycle Bin, where the Agent group can't be: name a Group outside \
+                 it with --agent-group",
+                path.trim()
+            ),
+        ));
+    }
+    Ok(whole.then(|| at.id()))
 }
 
 /// The names along a Group's path from the root Group, as `--agent-group` gives it.

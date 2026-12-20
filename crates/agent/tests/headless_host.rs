@@ -500,15 +500,15 @@ fn vault_without_an_agent_group(file: &VaultFile) {
 }
 
 /// Asks the host serving `file`, a Vault [`vault_without_an_agent_group`] made, to create a
-/// pairing as `create` says with `--agent-group Agents`, and checks it was refused without
-/// setting the Agent group or saving the Vault file. The refusal's message.
+/// pairing as `create` says, with `--agent-group Agents` unless it names another, and checks it
+/// was refused without setting the Agent group or saving the Vault file. The refusal's message.
 fn refused_pairing_add_with_an_agent_group(file: &VaultFile, create: PairingCreate) -> String {
     let before = std::fs::read(&file.path).unwrap();
     let served = serve(file);
     served.unlock(PASSWORD, None);
 
     let refused = served.ask(&AdminRequest::PairingCreate(PairingCreate {
-        agent_group: Some("Agents".to_owned()),
+        agent_group: create.agent_group.clone().or(Some("Agents".to_owned())),
         ..create
     }));
 
@@ -591,4 +591,29 @@ fn pairing_add_refused_for_a_group_it_reads_sets_no_agent_group_and_saves_nothin
     );
 
     assert!(message.contains("No such Group"), "{message}");
+}
+
+#[test]
+fn pairing_add_with_an_agent_group_in_the_recycle_bin_is_refused_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    for path in [
+        "Recycle Bin",
+        "Recycle Bin/Old agents",
+        "Recycle Bin/New agents",
+    ] {
+        let message = refused_pairing_add_with_an_agent_group(
+            &file,
+            PairingCreate {
+                agent_group: Some(path.to_owned()),
+                ..named("claude")
+            },
+        );
+
+        assert!(
+            message.contains(path) && message.contains("in the Recycle Bin"),
+            "{message}"
+        );
+    }
 }
