@@ -418,16 +418,13 @@ impl Vault {
     pub fn entries_for_browsers(&self) -> Vec<BrowserEntry<'_>> {
         let mut found = Vec::new();
         let bin = self.recycle_bin();
-        let mut groups = vec![(self.root(), false, Vec::new())];
-        while let Some((group, hidden, path)) = groups.pop() {
+        let mut groups = vec![(self.root(), None, Vec::new())];
+        while let Some((group, hiding, path)) = groups.pop() {
             if Some(group.id()) == bin {
                 continue;
             }
-            let hidden = group
-                .custom_data
-                .get(HIDE_KEY)
-                .map_or(hidden, |value| value == "true");
-            if !hidden {
+            let hiding = hiding_group(group, hiding);
+            if hiding.is_none() {
                 found.extend(
                     group
                         .entries()
@@ -443,10 +440,32 @@ impl Vault {
             groups.extend(group.groups().iter().rev().map(|child| {
                 let mut path = path.clone();
                 path.push(child.name());
-                (child, hidden, path)
+                (child, hiding, path)
             }));
         }
         found
+    }
+
+    /// The Group hiding the Entry from browsers, as [`Self::entries_for_browsers`] leaves it
+    /// out: the nearest of its Group and the Groups above that hides its Entries, unless one
+    /// nearer shows them again. `None` when no Group hides it, whatever the Entry's own mark
+    /// says, and for an Entry the Vault doesn't have.
+    pub fn group_hiding_from_browsers(&self, entry: EntryId) -> Option<&Group> {
+        fn search<'a>(
+            group: &'a Group,
+            hiding: Option<&'a Group>,
+            entry: EntryId,
+        ) -> Option<Option<&'a Group>> {
+            let hiding = hiding_group(group, hiding);
+            if group.entries().iter().any(|found| found.id() == entry) {
+                return Some(hiding);
+            }
+            group
+                .groups()
+                .iter()
+                .find_map(|child| search(child, hiding, entry))
+        }
+        search(self.root(), None, entry).flatten()
     }
 
     /// Adds `site` to the Entry's additional URLs, as KeePassXC stores them, so the Entry is
@@ -801,6 +820,17 @@ impl AccessSettings {
 
 /// Sets the custom data item `key` to `value`, adding it if there is none.
 /// Sets the custom data item with `key`, adding it if there is none, and returns it.
+/// The Group hiding `group`'s Entries and subgroups from browsers, given the one hiding its
+/// parent's: the Group itself when it hides them, none when it shows them again, and its
+/// parent's when it says nothing.
+fn hiding_group<'a>(group: &'a Group, parents: Option<&'a Group>) -> Option<&'a Group> {
+    match group.custom_data.get(HIDE_KEY) {
+        Some(value) if value == "true" => Some(group),
+        Some(_) => None,
+        None => parents,
+    }
+}
+
 fn set_custom_data<'a>(custom_data: &'a mut Element, key: &str, value: &str) -> &'a mut Element {
     let index = custom_data
         .children
