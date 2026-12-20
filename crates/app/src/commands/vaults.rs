@@ -1,7 +1,7 @@
 //! Opening, creating, locking and saving Vaults, and the recent Vault files.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use keefast_core::{Argon2, Cipher, Encryption, Kdf};
 use keefast_workspace::{
@@ -15,7 +15,7 @@ use tauri::AppHandle;
 
 use super::{Core, blocking, home, pick_file, pick_new_file};
 use crate::background;
-use crate::core::Failures;
+use crate::core::{AppCore, Failures};
 use crate::dto::{Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
@@ -326,6 +326,10 @@ pub async fn unlock_vault(
 #[tauri::command]
 #[specta::specta]
 pub async fn create_vault(core: Core<'_>, input: NewVaultInput) -> ApiResult<VaultId> {
+    create(&core, input).await
+}
+
+async fn create(core: &Arc<AppCore>, input: NewVaultInput) -> ApiResult<VaultId> {
     let NewVaultInput {
         provider,
         path,
@@ -464,6 +468,37 @@ pub async fn check_vault_file(core: Core<'_>, vault: VaultId) -> ApiResult<bool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_file_that_cant_be_watched_is_logged_when_its_vault_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.kdbx");
+        let (core, recorder) = crate::core::tests::unwatchable_core();
+        let input = NewVaultInput {
+            provider: Provider::Local,
+            path: path.to_string_lossy().into_owned(),
+            name: "New".into(),
+            key: KeyInput {
+                password: "new-password".into(),
+                key_file: None,
+            },
+            // Cheap to derive, so the test stays fast in debug.
+            encryption: EncryptionSettings {
+                cipher: CipherChoice::ChaCha20,
+                kdf: KdfChoice::Argon2id {
+                    memory_kib: 1024,
+                    iterations: 2,
+                    parallelism: 2,
+                },
+            },
+        };
+
+        tauri::async_runtime::block_on(create(&core, input)).unwrap();
+
+        let logs = recorder.logs.lock().unwrap();
+        assert_eq!(*logs, [crate::core::tests::UNWATCHED_LOG]);
+        assert!(!logs[0].contains(&*dir.path().to_string_lossy()));
+    }
 
     #[test]
     fn encryption_settings_go_both_ways_and_are_checked() {

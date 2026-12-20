@@ -588,10 +588,9 @@ pub(crate) mod tests {
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use keefast_core::{Argon2, Cipher, Encryption, Kdf};
     use keefast_workspace::{
-        Clock, LocalStorage, NewVault, Revision, StorageError, StorageProvider, StoredFile,
-        UnlockSecrets, Watch, WatchError,
+        Clock, LocalStorage, Revision, StorageError, StorageProvider, StoredFile, UnlockSecrets,
+        Watch, WatchError,
     };
 
     use super::*;
@@ -719,7 +718,7 @@ pub(crate) mod tests {
     }
 
     /// A core over [`Unwatchable`] Vault files, watching them as the app does.
-    fn unwatchable_core() -> (Arc<AppCore>, Arc<Recorder>) {
+    pub(crate) fn unwatchable_core() -> (Arc<AppCore>, Arc<Recorder>) {
         let recorder = Arc::new(Recorder::default());
         let mut workspace = Workspace::new(Arc::new(Unwatchable));
         workspace.watch_vault_files(|_| {});
@@ -727,7 +726,8 @@ pub(crate) mod tests {
         (core, recorder)
     }
 
-    const UNWATCHED_LOG: &str = "can't watch a Vault file for changes made elsewhere: \
+    /// What a core logs for a Vault file of [`unwatchable_core`]'s.
+    pub(crate) const UNWATCHED_LOG: &str = "can't watch a Vault file for changes made elsewhere: \
                                  the OS can't watch the Vault file's folder";
 
     #[test]
@@ -755,35 +755,6 @@ pub(crate) mod tests {
         core.add_unlocked(pending.unlock().unwrap()).unwrap();
 
         assert_eq!(*recorder.logs.lock().unwrap(), [UNWATCHED_LOG]);
-    }
-
-    #[test]
-    fn a_vault_file_that_cant_be_watched_is_logged_when_its_vault_is_created() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("new.kdbx");
-        let (core, recorder) = unwatchable_core();
-
-        let new = NewVault {
-            name: "New".into(),
-            secrets: UnlockSecrets::password("new-password"),
-            // Cheap to derive, so the test stays fast in debug.
-            encryption: Encryption {
-                cipher: Cipher::ChaCha20,
-                kdf: Kdf::Argon2id(Argon2 {
-                    memory: 1024 * 1024,
-                    iterations: 2,
-                    parallelism: 2,
-                }),
-            },
-        };
-        let pending = core
-            .read(|workspace| workspace.begin_create(VaultLocation::Local(path.clone()), new))
-            .unwrap();
-        core.add_unlocked(pending.create().unwrap()).unwrap();
-
-        let logs = recorder.logs.lock().unwrap();
-        assert_eq!(*logs, [UNWATCHED_LOG]);
-        assert!(!logs[0].contains(&*dir.path().to_string_lossy()));
     }
 
     #[test]
