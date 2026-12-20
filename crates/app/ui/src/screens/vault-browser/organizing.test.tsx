@@ -3,7 +3,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The whole app over the mock backend: the Recycle Bin, Duplicate, the Entry and Group menus,
-// the breadcrumbs, collapsing Groups and changing several Entries at once (#205).
+// the breadcrumbs, collapsing Groups, changing several Entries at once (#205), and dragging
+// Entries and Groups with the pointer (#247).
 // Each test loads the app afresh, so it starts from the mock's fake Vaults with GitHub selected.
 
 beforeAll(() => {
@@ -35,6 +36,7 @@ async function app() {
   const { createQueryClient } = await import("@/api/queries");
   const { App } = await import("@/App");
   const { TooltipProvider } = await import("@/kit");
+  const { api } = await import("@/api");
   render(
     <QueryClientProvider client={createQueryClient()}>
       <TooltipProvider>
@@ -44,6 +46,7 @@ async function app() {
   );
   await screen.findByRole("heading", { name: "GitHub" }, WAIT);
   await within(entryList()).findByText("GitHub", {}, WAIT);
+  return api;
 }
 
 const entryList = () => screen.getByRole("region", { name: "Entries" });
@@ -51,26 +54,33 @@ const row = (title: string) => within(entryList()).getByText(title).closest<HTML
 const sidebar = () => screen.getByRole("complementary", { name: "Vaults" });
 const crumbs = () => screen.getByRole("navigation", { name: "Breadcrumbs" });
 
-/** A drag's data, as the browser carries it between dragstart and drop. */
-function dataTransfer() {
-  const data = new Map<string, string>();
-  return {
-    get types() {
-      return [...data.keys()];
-    },
-    setData: (type: string, value: string) => void data.set(type, value),
-    getData: (type: string) => data.get(type) ?? "",
-    effectAllowed: "all",
-    dropEffect: "none",
-  };
+const group = (name: string) => within(sidebar()).getByRole("button", { name: new RegExp(`^${name}`) });
+/** Whether the sidebar shows that a drop on `target` would land there. */
+const highlighted = (target: HTMLElement) => target.closest(".vb-drop")!.classList.contains("is-drop");
+
+/** The mouse, as the webview reports it: one pointer, the primary button. */
+const MOUSE = { pointerId: 1, pointerType: "mouse", button: 0 };
+
+/** Presses on `from` and moves past the few pixels a drag waits for, to over `to`. */
+function dragOver(from: HTMLElement, to: HTMLElement) {
+  document.elementFromPoint = () => to;
+  fireEvent.pointerDown(from, { ...MOUSE, clientX: 10, clientY: 10 });
+  fireEvent.mouseDown(from, { button: 0 });
+  fireEvent.pointerMove(from, { ...MOUSE, clientX: 12, clientY: 11 });
+  fireEvent.pointerMove(from, { ...MOUSE, clientX: 40, clientY: 80 });
 }
 
-/** Drags `from` onto `to` as the browser does it. */
+/** Lets go of the button pressed on `from`, with the click the browser fires after. */
+function letGo(from: HTMLElement) {
+  fireEvent.pointerUp(from, { ...MOUSE, clientX: 40, clientY: 80 });
+  fireEvent.mouseUp(from, { button: 0 });
+  fireEvent.click(from, { button: 0 });
+}
+
+/** Drags `from` onto `to` with the mouse. */
 function drag(from: HTMLElement, to: HTMLElement) {
-  const transfer = dataTransfer();
-  fireEvent.dragStart(from, { dataTransfer: transfer });
-  fireEvent.dragOver(to, { dataTransfer: transfer });
-  fireEvent.drop(to, { dataTransfer: transfer });
+  dragOver(from, to);
+  letGo(from);
 }
 
 async function openBin() {
@@ -151,18 +161,80 @@ describe("Entries", SLOW, () => {
 describe("dragging", SLOW, () => {
   it("moves an Entry dropped on a sidebar Group, and deletes one dropped on the Recycle Bin", async () => {
     await app();
-    drag(row("GitHub"), within(sidebar()).getByRole("button", { name: /^Finance/ }));
+    drag(row("GitHub"), group("Finance"));
     expect(await screen.findByText(/Moved 1 Entry to Finance/, {}, WAIT)).toBeTruthy();
 
     drag(row("Google"), within(sidebar()).getByRole("button", { name: /Recycle Bin/ }));
     expect(await screen.findByText(/Moved 1 Entry to the Recycle Bin/, {}, WAIT)).toBeTruthy();
   });
 
+  it("shows the Group under the pointer takes the drop, and nothing else", async () => {
+    await app();
+    dragOver(row("GitHub"), group("Finance"));
+    await waitFor(() => expect(highlighted(group("Finance"))).toBe(true), WAIT);
+    expect(highlighted(group("Email"))).toBe(false);
+    letGo(row("GitHub"));
+    await waitFor(() => expect(highlighted(group("Finance"))).toBe(false), WAIT);
+  });
+
+  it("moves every marked Entry together, and keeps them marked", async () => {
+    await app();
+    fireEvent.mouseDown(row("Google"), { button: 0, ctrlKey: true });
+    const bar = await screen.findByRole("toolbar", { name: "Selected Entries" }, WAIT);
+    expect(within(bar).getByText("2 selected")).toBeTruthy();
+
+    drag(row("Google"), group("Finance"));
+    expect(await screen.findByText(/Moved 2 Entries to Finance/, {}, WAIT)).toBeTruthy();
+    // The click after letting go would have selected Google alone.
+    expect(within(screen.getByRole("toolbar", { name: "Selected Entries" })).getByText("2 selected")).toBeTruthy();
+  });
+
+  it("selects on a press that doesn't move, and moves nothing", async () => {
+    const api = await app();
+    const moveEntries = vi.spyOn(api, "moveEntries");
+    document.elementFromPoint = () => group("Finance");
+    fireEvent.pointerDown(row("Google"), { ...MOUSE, clientX: 10, clientY: 10 });
+    fireEvent.mouseDown(row("Google"), { button: 0 });
+    fireEvent.pointerMove(row("Google"), { ...MOUSE, clientX: 12, clientY: 11 });
+    letGo(row("Google"));
+
+    expect(await screen.findByRole("heading", { name: "Google" }, WAIT)).toBeTruthy();
+    expect(moveEntries).not.toHaveBeenCalled();
+  });
+
+  it("puts nothing down when Escape is pressed during the drag", async () => {
+    const api = await app();
+    const moveEntries = vi.spyOn(api, "moveEntries");
+    dragOver(row("GitHub"), group("Finance"));
+    await waitFor(() => expect(highlighted(group("Finance"))).toBe(true), WAIT);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(highlighted(group("Finance"))).toBe(false), WAIT);
+    letGo(row("GitHub"));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(moveEntries).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Moved/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "GitHub" })).toBeTruthy();
+  });
+
   it("moves a Group dropped on another under it", async () => {
     await app();
-    drag(within(sidebar()).getByRole("button", { name: /^Finance/ }), within(sidebar()).getByRole("button", { name: /^Email/ }));
+    drag(group("Finance"), group("Email"));
     expect(await screen.findByText(/Moved the Group to/, {}, WAIT)).toBeTruthy();
     expect(await within(sidebar()).findByRole("button", { name: "Collapse Email" }, WAIT)).toBeTruthy();
+  });
+
+  it("refuses to move a Group into its own subgroup", async () => {
+    const api = await app();
+    drag(group("Finance"), group("Email"));
+    expect(await screen.findByText(/Moved the Group to/, {}, WAIT)).toBeTruthy();
+    await within(sidebar()).findByRole("button", { name: "Collapse Email" }, WAIT);
+    const moveGroup = vi.spyOn(api, "moveGroup");
+
+    drag(group("Email"), group("Finance"));
+    expect(await screen.findByText(/can't move into its own subgroups/, {}, WAIT)).toBeTruthy();
+    expect(moveGroup).not.toHaveBeenCalled();
   });
 });
 

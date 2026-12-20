@@ -345,8 +345,38 @@ fn merge_checked(target: &mut Vault, source: &Vault) {
     let folds = target.recycle_bin_path().is_some()
         && source.recycle_bin_path().is_some()
         && target.recycle_bin_uuid() != source.recycle_bin_uuid();
-    target.merge(source);
+    let bins = [target.recycle_bin_uuid(), source.recycle_bin_uuid()];
+    let summary = target.merge(source);
     let after = places_in(target);
+    // The summary counts the target's Groups the Merge moved that end in another Group. Each
+    // such Group is in another Group now, so that is the most it counts. It can count fewer:
+    // folding a Recycle Bin moves what the one folded held into the one kept without counting
+    // it, as nothing a user did. And it can't be told from here whether a Group the fold took
+    // there had been moved by the Merge before, so the least it counts leaves out every Group
+    // that went from the one folded straight into the one kept.
+    let kept = target.recycle_bin_uuid();
+    let folded = bins
+        .into_iter()
+        .flatten()
+        .find(|&bin| folds && Some(bin) != kept);
+    let (mut most, mut least) = (0, 0);
+    for &(me, parent, _) in &after {
+        let Some(&(_, was, _)) = ours.iter().find(|&&(other, ..)| other == me) else {
+            continue;
+        };
+        if target.path_to(Kind::Group, me).is_err() || was == parent {
+            continue;
+        }
+        most += 1;
+        if !(was.is_some() && was == folded && parent == kept) {
+            least += 1;
+        }
+    }
+    assert!(
+        (least..=most).contains(&summary.groups_moved),
+        "{} Group moves counted, {least} to {most} Groups in another Group",
+        summary.groups_moved
+    );
     let mut seen = HashSet::new();
     for &(me, parent, _) in &after {
         assert!(seen.insert(me), "{me} is in the Vault twice");
@@ -390,20 +420,6 @@ fn settle_checked(copies: &mut [Vault]) -> bool {
         }
     }
     false
-}
-
-/// Whether some Group or Entry is in different Groups at the same time on two copies: the
-/// one case the rules leave to which copy Merges, the target keeping its own.
-fn held_apart_at_one_time(copies: &[Vault]) -> bool {
-    let all: Vec<_> = copies.iter().map(places_in).collect();
-    all.iter().any(|a| {
-        all.iter().any(|b| {
-            a.iter().any(|&(me, parent, moved)| {
-                b.iter()
-                    .any(|&(other, at, when)| other == me && at != parent && when == moved)
-            })
-        })
-    })
 }
 
 /// Whether two copies edited one Entry differently in the same second. Versions saved in the
@@ -542,10 +558,9 @@ fn random_history(empty: &Vault, seed: u64, clock: Clock) -> Vec<Vault> {
 /// [`merge_checked`] does: nothing lost, duplicated or made up, and every Group where one
 /// version has it. Every history settles: a round comes where no copy Merging any other changes
 /// anything, so a further Merge of the same version changes nothing. And the copies then end
-/// alike. With equal times the last is excused where some Group or Entry is in two places at
-/// one time, or an Entry was edited two ways in one second, which hold the copies apart on
-/// `main` too; with distinct times neither can happen, and nothing is excused, so crossed moves
-/// that a Merge left with equal times fail here.
+/// alike, even where some Group or Entry is in two places at one time. With equal times the
+/// last is excused only where an Entry was edited two ways in one second, which can hold the
+/// copies apart on its own; with distinct times that can't happen, and nothing is excused.
 fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock) {
     let empty = Vault::create(
         "Personal",
@@ -561,8 +576,7 @@ fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock
                 settle_checked(&mut copies),
                 "Merging round and round never stops changing"
             );
-            let excused = matches!(clock, Clock::Seconds)
-                && (held_apart_at_one_time(&copies) || edited_apart_at_one_time(&copies));
+            let excused = matches!(clock, Clock::Seconds) && edited_apart_at_one_time(&copies);
             if !excused {
                 for (index, copy) in copies.iter().enumerate().skip(1) {
                     assert_eq!(
@@ -587,8 +601,10 @@ fn random_histories_with_group_moves_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..200, Clock::Minutes);
 }
 
+/// Before one item's two places at one time went by the Recycle Bin and then the lower UUID,
+/// 10 of these histories didn't settle on one tree, the first at seed 12.
 #[test]
-fn random_histories_with_moves_in_the_same_second_settle_unless_something_is_in_two_places() {
+fn random_histories_with_moves_in_the_same_second_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..200, Clock::Seconds);
 }
 

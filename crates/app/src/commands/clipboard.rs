@@ -14,6 +14,19 @@ use crate::core::AppCore;
 use crate::dto::{EntryId, VaultId};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            copy_field,
+            copy_text,
+            clear_clipboard_now,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// The field of an Entry to copy.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(

@@ -1364,48 +1364,14 @@ fn pair_in_subgroup(
         kind,
     } = pairing;
     let name = name.trim();
-    if name.is_empty() {
-        return Err(AgentSettingsError::PairingNameEmpty);
-    }
-    if name.contains('/') {
-        return Err(AgentSettingsError::PairingNameHasSlash);
-    }
-    let settings = workspace
-        .agent_settings(vault)
-        .ok_or(EditVaultError::VaultNotOpen)?;
-    if settings
-        .pairings()
-        .iter()
-        .any(|pairing| pairing.name() == name)
-    {
-        return Err(AgentSettingsError::PairingNameTaken(name.to_owned()));
-    }
-    let agent_group = settings
-        .agent_group()
-        .ok_or(AgentSettingsError::NoAgentGroup)?;
     let open = workspace
         .readable_vault(vault)
         .ok_or(EditVaultError::VaultNotOpen)?
         .vault();
-    let named: Vec<GroupId> = open
-        .group(agent_group)
-        .map(|group| group.groups().iter())
-        .into_iter()
-        .flatten()
-        .filter(|child| child.name() == name)
-        .map(Group::id)
-        .collect();
-    let holder = settings
-        .pairings()
-        .iter()
-        .find(|pairing| named.contains(&pairing.group()));
-    if let Some(holder) = holder {
-        return Err(AgentSettingsError::SubgroupTaken {
-            group: crate::scope::group_path(open, holder.group()).unwrap_or_else(|| name.into()),
-            pairing: holder.name().to_owned(),
-        });
-    }
-    let group = match named.first().copied() {
+    let agent_group = AgentSettings::of(open).agent_group();
+    let found = own_subgroup_for(open, name, agent_group)?;
+    let agent_group = agent_group.ok_or(AgentSettingsError::NoAgentGroup)?;
+    let group = match found {
         Some(group) => group,
         None => workspace.create_group(vault, agent_group, name)?,
     };
@@ -1420,6 +1386,52 @@ fn pair_in_subgroup(
             kind,
         },
     )
+}
+
+/// The Group a new pairing called `name` (trimmed) would take as its own subgroup in
+/// `agent_group`, if one is there already, or `None` when it would make one. Refused for anything
+/// [`AgentSettingsExt::create_pairing`] refuses besides a missing Agent group: the name, or a live
+/// pairing holding that Group. `agent_group` is `None` for a Group not made yet, which has no
+/// subgroups. It changes nothing, so a caller that makes the Agent group first can check before.
+pub(crate) fn own_subgroup_for(
+    vault: &Vault,
+    name: &str,
+    agent_group: Option<GroupId>,
+) -> Result<Option<GroupId>, AgentSettingsError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AgentSettingsError::PairingNameEmpty);
+    }
+    if name.contains('/') {
+        return Err(AgentSettingsError::PairingNameHasSlash);
+    }
+    let settings = AgentSettings::of(vault);
+    if settings
+        .pairings()
+        .iter()
+        .any(|pairing| pairing.name() == name)
+    {
+        return Err(AgentSettingsError::PairingNameTaken(name.to_owned()));
+    }
+    let named: Vec<GroupId> = agent_group
+        .and_then(|group| vault.group(group))
+        .map(|group| group.groups().iter())
+        .into_iter()
+        .flatten()
+        .filter(|child| child.name() == name)
+        .map(Group::id)
+        .collect();
+    let holder = settings
+        .pairings()
+        .iter()
+        .find(|pairing| named.contains(&pairing.group()));
+    if let Some(holder) = holder {
+        return Err(AgentSettingsError::SubgroupTaken {
+            group: crate::scope::group_path(vault, holder.group()).unwrap_or_else(|| name.into()),
+            pairing: holder.name().to_owned(),
+        });
+    }
+    Ok(named.first().copied())
 }
 
 fn item(key: impl Into<String>, value: impl Into<String>) -> (String, String) {

@@ -18,6 +18,24 @@ use crate::core::AppCore;
 use crate::dto::{Color, EntryId, IconView, VaultId, icon_view, seconds, title_of};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_entry_history,
+            reveal_version_password,
+            reveal_version_custom_field,
+            restore_entry_version,
+            copy_version_field,
+            preview_version_attachment,
+            save_version_attachment,
+            delete_entry_versions,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Whether a version has TOTP set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

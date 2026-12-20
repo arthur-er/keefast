@@ -112,15 +112,16 @@ keefast-agent pairing revoke agentes-chat     # its token stops working at once
 `pairing add --gateway <name>` makes the subgroup `Agents/<name>` and prints the token **once**:
 the Vault keeps only its hash. A Group already there by that name, such as one a revoked pairing
 left, becomes its own subgroup, with the Entries in it, unless it is another live pairing's own
-subgroup that was renamed: then `add` is refused, naming that pairing, and makes no pairing and
-no Group. While the Vault has no Agent group yet, add `--agent-group Agents` to make that Group
-the Agent group. `--read <group path>`, repeated as needed, gives it another Group of the Vault
-too, with its subgroups, by its path from the root Group, such as `Agents/shared` or
-`Logins/Shopping`; `--whole-vault` gives it every Group, never the Recycle Bin. Without
-`--write` the pairing only reads. With it, agentes-chat may create logins in its own subgroup
-and change the username or password of the ones there, each change kept in Entry history; it
-never deletes anything, and never changes an Entry in a Group it only reads unless you let it
-write in its scope (below). Revoking leaves the subgroup and its Entries where they are.
+subgroup that was renamed: then `add` is refused, naming that pairing. While the Vault has no
+Agent group yet, add `--agent-group Agents` to make that Group the Agent group. A refused `add`,
+for any reason, changes nothing: no Agent group set, no Group made, no pairing.
+`--read <group path>`, repeated as needed, gives it another Group of the Vault too, with its
+subgroups, by its path from the root Group, such as `Agents/shared` or `Logins/Shopping`;
+`--whole-vault` gives it every Group, never the Recycle Bin. Without `--write` the pairing only
+reads. With it, agentes-chat may create logins in its own subgroup and change the username or
+password of the ones there, each change kept in Entry history; it never deletes anything, and
+never changes an Entry in a Group it only reads unless you let it write in its scope (below).
+Revoking leaves the subgroup and its Entries where they are.
 
 Or, in the desktop app, open Vault settings → **Gateways** → **Pair a Gateway…**, name it, tick
 the Groups of its scope, or **Whole Vault**, and whether it **Creates and changes logins in its

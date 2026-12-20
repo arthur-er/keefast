@@ -41,6 +41,9 @@
   .vb-twisty.is-open svg.lucide { transform: rotate(90deg); }
   .vb-drop.is-drop > .nav-head, .vb-drop.is-drop .vb-tree-row > .nav-item, .vb-side-bottom.vb-drop.is-drop .nav-item { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-bg); }
   .vb-drop.is-drop > .nav-head { border-radius: var(--r-sm); }
+  /* Dragging Entries or a Group (lib/drag.ts): the grabbing hand everywhere, and their name by it. */
+  html.is-dragging, html.is-dragging * { cursor: grabbing !important; }
+  .vb-drag-label { position: fixed; top: 0; left: 0; z-index: 60; max-width: 220px; padding: 3px 8px; border-radius: var(--r-sm); background: var(--bg-2); box-shadow: var(--shadow-pop); color: var(--fg-0); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
   .vb-color.is-empty { opacity: 0.45; }
   .vb-bmark { display: inline-grid; place-items: center; color: var(--accent-fg); margin-left: -2px; }
   .vb-bmark svg.lucide { width: 12px !important; height: 12px !important; color: var(--accent-fg) !important; }

@@ -166,6 +166,8 @@ src/
     command-palette/   command palette A: the registered commands, Entry search, an Entry's actions
     settings/          General Settings C, Vault settings C and Settings → Plugins: one page, "On this
                        page" index, `/` search
+      general/         General Settings' sections, one file each, listed in order by
+                       `GeneralSettings.tsx`: a new setting is a file here and one list entry
     dialogs/           browser requests & confirms A: Pairing, Access, captured login, lock with
                        unsaved changes (one at a time, over everything), and deleting for good
     plugins/           Plugins' facets on an Entry (`FacetSection`, drawn from the manifest and the
@@ -250,7 +252,8 @@ const password = await api.revealPassword(vault, entry); // only when the user a
    (`no_field_reaches_the_ui_as_null_unless_it_is_an_option`) fails on a float outside an
    `Option`. Change the
    Workspace through `core.update` (or `core.edit`, which autosaves) so the UI hears of it.
-2. Register it in `specta_builder()` in `crates/app/src/app.rs`.
+2. List it in its module's `commands!` macro, which `specta_builder()` registers. A new module
+   also goes in `specta_builder()`'s list (`crates/app/src/app.rs`).
 3. `pnpm bindings`, then implement it in the mock, in its area's `src/api/mock/commands/<area>.ts`
    (`pnpm typecheck` tells you it's missing).
 4. Commit `src/bindings.ts` with the change.

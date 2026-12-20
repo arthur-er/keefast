@@ -22,6 +22,17 @@ use tauri_specta::Event;
 use crate::core::AppCore;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's events, as `specta_builder()` registers them for the web UI through
+/// `collect_all_events!`: a new event is listed here.
+macro_rules! events {
+    ($($chain:tt)*) => {
+        crate::events::collect_all_events!(@listed [
+            UpdateState,
+        ] $($chain)*)
+    };
+}
+pub(crate) use events;
+
 /// How often keefast checks while the user has agreed to it.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 

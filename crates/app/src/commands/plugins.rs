@@ -19,6 +19,22 @@ use tauri::AppHandle;
 use super::{Core, blocking, file_dialog, local_path};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            list_plugins,
+            choose_plugin_package,
+            inspect_plugin_package,
+            install_plugin,
+            set_plugin_enabled,
+            remove_plugin,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Something a Plugin may do, granted when it is installed. Its Owned fields are listed apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

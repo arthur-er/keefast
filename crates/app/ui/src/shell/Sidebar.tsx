@@ -2,7 +2,7 @@
 // Groups, tags and colours, the other Vaults, the Recycle Bin, and the footer's Open / New, commands, settings
 // and lock.
 
-import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Check, ChevronRight, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, EyeOff, FolderOpen, LayoutGrid, LayoutList, Lock,
@@ -16,11 +16,12 @@ import {
   ColorDot, colorVar, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
   ContextMenuTrigger, GroupIcon, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, toast, Tooltip,
 } from "@/kit";
+import { type Dragged, useDragSource, useDragTarget } from "@/lib/drag";
 import { cn } from "@/lib/utils";
 import { deleteGroup } from "@/screens/dialogs/DeleteDialog";
+import { groupsInside } from "@/screens/dialogs/logic";
 import { GroupContextMenu, newSubgroup, useDeleteGroupCommand, useRenameGroupCommand } from "@/screens/dialogs/GroupActions";
 import { deleteEntries, emptyRecycleBin, moveEntriesTo } from "@/screens/vault-browser/actions";
-import { draggedEntries, draggedGroup, ENTRIES_TYPE, GROUP_TYPE } from "@/screens/vault-browser/selection";
 
 import { useAppCommand } from "./commands";
 import { useCurrentVault, useKeysActive } from "./hooks";
@@ -73,7 +74,7 @@ function NavItem({
   inset = 8,
   className,
   extra,
-  onDragStart,
+  drag,
   ariaLabel,
 }: {
   scope: Scope;
@@ -85,8 +86,8 @@ function NavItem({
   inset?: number;
   className?: string;
   extra?: React.ReactNode;
-  /** Makes the row draggable. */
-  onDragStart?: (event: DragEvent) => void;
+  /** What dragging the row carries; without it, the row doesn't drag. */
+  drag?: () => Dragged;
   ariaLabel?: string;
 }) {
   const view = useView();
@@ -94,6 +95,7 @@ function NavItem({
   const { state, actions } = useShell();
   // A settings page shows nothing of the scope, so no row is the one shown.
   const selected = view && state.page.kind === "browser" ? sameScope(view.scope, scope) : false;
+  const dragSource = useDragSource(() => drag?.() ?? null);
   return (
     <button
       type="button"
@@ -101,8 +103,7 @@ function NavItem({
       style={{ paddingLeft: inset + depth * 16 }}
       aria-current={selected ? "page" : undefined}
       aria-label={ariaLabel}
-      draggable={onDragStart ? true : undefined}
-      onDragStart={onDragStart}
+      {...(drag ? dragSource : {})}
       onClick={() =>
         actions.leave(() => {
           actions.showBrowser();
@@ -396,33 +397,14 @@ function GroupTree({
   );
 }
 
-/** Takes Entries dropped on a Group, to move them into it, and Groups, to move them under it. */
+/** Takes Entries dragged onto a Group, to move them into it, and Groups, to move them under it. */
 function GroupDrop({ vault, group, children }: { vault: number; group: GroupNode; children: ReactNode }) {
   const { actions } = useShell();
-  const [over, setOver] = useState(false);
-  const accepts = (event: DragEvent) => event.dataTransfer.types.includes(ENTRIES_TYPE) || event.dataTransfer.types.includes(GROUP_TYPE);
+  const target = useDragTarget({
+    onDrop: (dragged) => (dragged.kind === "entries" ? dropEntries(dragged.entries, vault, group, actions) : dropGroup(dragged, vault, group)),
+  });
   return (
-    <div
-      className={cn("vb-drop", over && "is-drop")}
-      onDragOver={(event) => {
-        if (!accepts(event)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setOver(true);
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
-      }}
-      onDrop={(event) => {
-        setOver(false);
-        if (!accepts(event)) return;
-        event.preventDefault();
-        const entries = draggedEntries(event.dataTransfer.getData(ENTRIES_TYPE));
-        if (entries.length) return dropEntries(entries, vault, group, actions);
-        const moving = draggedGroup(event.dataTransfer.getData(GROUP_TYPE));
-        if (moving) dropGroup(moving, vault, group);
-      }}
-    >
+    <div className={cn("vb-drop", target.over && "is-drop")} {...target.props}>
       {children}
     </div>
   );
@@ -434,9 +416,11 @@ function dropEntries(entries: { vault: number; entry: string }[], vault: number,
   moveEntriesTo(own, vault, group.id, group.name, actions);
 }
 
-function dropGroup(moving: { vault: number; group: string }, vault: number, to: GroupNode) {
+function dropGroup(moving: Extract<Dragged, { kind: "group" }>, vault: number, to: GroupNode) {
   if (moving.vault !== vault) return void toast("Groups move within their own Vault.", { icon: "info" });
+  // Dropped on itself, or on the Group it is in already: nothing moves.
   if (moving.group === to.id || to.children.some((child) => child.id === moving.group)) return;
+  if (moving.within.includes(to.id)) return void toast("A Group can't move into its own subgroups.", { icon: "info" });
   api
     .moveGroup(vault, moving.group, to.id)
     .then(() => toast(<>Moved the Group to <b>{to.name}</b></>, { icon: FolderOpen }))
@@ -496,11 +480,7 @@ function GroupItem({ vault, group, depth, twisty }: { vault: number; group: Grou
                 </>
               ) : null
             }
-            onDragStart={(event) => {
-              // Only the Vault and the UUID: nothing of the Vault reaches another program.
-              event.dataTransfer.setData(GROUP_TYPE, JSON.stringify({ vault, group: group.id }));
-              event.dataTransfer.effectAllowed = "move";
-            }}
+            drag={() => ({ kind: "group", vault, group: group.id, within: [group, ...groupsInside(group)].map((inner) => inner.id), label: group.name })}
           />
           {twisty}
         </div>
@@ -672,30 +652,18 @@ function RecycleBin({ vault, bin }: { vault: VaultSummary; bin: string }) {
     },
     useKeysActive(),
   );
-  const [over, setOver] = useState(false);
-  const accepts = (event: DragEvent) => event.dataTransfer.types.includes(ENTRIES_TYPE) || event.dataTransfer.types.includes(GROUP_TYPE);
+  const target = useDragTarget({
+    onDrop: (dragged) => {
+      if (dragged.kind === "entries") {
+        const entries = dragged.entries.filter((entry) => entry.vault === vault.id);
+        if (entries.length) deleteEntries(entries, actions);
+      } else if (dragged.vault === vault.id) {
+        void deleteGroup(vault.id, dragged.group, actions, scope);
+      }
+    },
+  });
   return (
-    <div
-      className={cn("vb-side-bottom vb-drop", over && "is-drop")}
-      onDragOver={(event) => {
-        if (!accepts(event)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setOver(true);
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
-      }}
-      onDrop={(event) => {
-        setOver(false);
-        if (!accepts(event)) return;
-        event.preventDefault();
-        const entries = draggedEntries(event.dataTransfer.getData(ENTRIES_TYPE)).filter((entry) => entry.vault === vault.id);
-        if (entries.length) return deleteEntries(entries, actions);
-        const group = draggedGroup(event.dataTransfer.getData(GROUP_TYPE));
-        if (group?.vault === vault.id) void deleteGroup(vault.id, group.group, actions, scope);
-      }}
-    >
+    <div className={cn("vb-side-bottom vb-drop", target.over && "is-drop")} {...target.props}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div>

@@ -15,6 +15,19 @@ use crate::core::AppCore;
 use crate::dto::{EntryId, GroupId, VaultId};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_entry_hidden_from_agents,
+            set_entry_hidden_from_agents,
+            set_group_hidden_from_agents,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Whether an Entry is Hidden from Agents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
