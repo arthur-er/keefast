@@ -445,8 +445,9 @@ fn settled_state(vault: &Vault) -> Vec<String> {
 /// A random history of two or three copies of one Vault, mostly moving Groups into each
 /// other, with Entries edited, moved and deleted, Groups added and deleted, and copies
 /// Merging each other now and then. Half the Vaults start with a Recycle Bin; in the other
-/// half each copy that deletes something makes its own. `empty` is a new Vault to start from,
-/// made once: making one derives its key, which takes a while.
+/// half each copy that deletes something makes its own. About half the Groups and one Entry
+/// in four start with no `LocationChanged`, as some other KeePass applications write them. `empty`
+/// is a new Vault to start from, made once: making one derives its key, which takes a while.
 fn random_history(empty: &Vault, seed: u64, clock: Clock) -> Vec<Vault> {
     let mut random = Random::new(seed);
     let mut vault = empty.clone();
@@ -468,6 +469,16 @@ fn random_history(empty: &Vault, seed: u64, clock: Clock) -> Vec<Vault> {
     if random.below(2) == 0 {
         let entry = random.pick(&all_entries(&vault)).unwrap();
         vault.delete_entry(entry, at(0)).unwrap();
+    }
+    for group in all_groups(&vault).into_iter().skip(1) {
+        if random.below(2) == 0 {
+            untimed(&mut vault, Kind::Group, group.0);
+        }
+    }
+    for entry in all_entries(&vault) {
+        if random.below(4) == 0 {
+            untimed(&mut vault, Kind::Entry, entry.0);
+        }
     }
     let mut copies = vec![vault.clone(); 2 + random.below(2)];
     for step in 1..=16 {
@@ -592,7 +603,12 @@ fn thousands_of_random_histories_settle_on_one_tree() {
 
 /// Takes `LocationChanged` out of the Group's `Times`, as some other tools write it.
 fn without_location_changed(vault: &mut Vault, group: GroupId) {
-    let path = vault.path_to(Kind::Group, group.0).unwrap();
+    untimed(vault, Kind::Group, group.0);
+}
+
+/// Takes `LocationChanged` out of the Group's or Entry's `Times`.
+fn untimed(vault: &mut Vault, kind: Kind, id: Uuid) {
+    let path = vault.path_to(kind, id).unwrap();
     let times = vault.at_mut(&path).child_mut("Times").unwrap();
     times.take_child("LocationChanged");
     vault.refresh();
@@ -682,4 +698,36 @@ fn a_recycle_bin_lifted_out_of_the_other_is_timed_after_either_versions_latest_m
     settle(&mut copies);
     assert_eq!(state(&copies[0]), state(&copies[1]));
     assert_eq!(place_of(&copies[0], k), (Some(root.0), Some(second(11))));
+}
+
+/// The names of what the Group's `Times` holds, in order.
+fn times_of(vault: &Vault, group: GroupId) -> Vec<String> {
+    let path = vault.path_to(Kind::Group, group.0).unwrap();
+    let times = vault.at(&path).child("Times").unwrap();
+    times.elements().map(|time| time.name.clone()).collect()
+}
+
+/// A Group with no `LocationChanged` that a Merge leaves where it was is written as it was
+/// read, with none, even when it takes the other version's name; a Group a Merge moves keeps
+/// `LocationChanged` where it was among `Times`.
+#[test]
+fn a_merge_writes_location_changed_only_where_a_group_has_a_time() {
+    let mut start = base();
+    let root = start.root().id();
+    let a = start.create_group(root, "A", at(0)).unwrap();
+    let b = start.create_group(root, "B", at(0)).unwrap();
+    without_location_changed(&mut start, a);
+    let (a_times, b_times) = (times_of(&start, a), times_of(&start, b));
+    assert!(!a_times.contains(&"LocationChanged".to_string()));
+    let mut theirs = start.clone();
+    theirs.rename_group(a, "A renamed", at(100)).unwrap();
+    theirs.move_group(b, a, at(101)).unwrap();
+
+    let mut ours = start.clone();
+    ours.merge(&theirs);
+
+    assert_eq!(ours.group(a).unwrap().name(), "A renamed");
+    assert_eq!(times_of(&ours, a), a_times);
+    assert_eq!(times_of(&ours, b), b_times);
+    assert_eq!(place_of(&ours, b), (Some(a.0), Some(at(101))));
 }

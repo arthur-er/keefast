@@ -114,9 +114,13 @@ impl Vault {
     /// the module docs). Merging the same version again changes nothing, unless a Group or
     /// Entry is in different Groups with the same `LocationChanged` in the two: the Recycle Bin
     /// that tie goes by is read on the target's tree, which the first Merge may have
-    /// rearranged. Either way round gives the same tree, unless a Recycle Bin is folded out of
-    /// a ring of moves; the two copies then settle on one at their next Merge (ADR 0002,
-    /// update of 2026-12-19).
+    /// rearranged. Either way round gives the same tree, unless such an item stays where each
+    /// target has it, or a Recycle Bin is folded out of a ring of moves; after a fold the two
+    /// copies settle on one tree at their next Merge (ADR 0002, update of 2026-12-19).
+    ///
+    /// The Groups a Merge adds to a Group or moves into it end after the Groups the target
+    /// already held there, in the order the other version's file has them. Copies that put
+    /// Groups into one Group in different orders can still keep different orders (#275).
     pub fn merge(&mut self, other: &Vault) -> MergeSummary {
         let before = (self.file.document.clone(), self.file.binaries.len());
         // A Vault that was opened has a root Group with a valid UUID; with none there is
@@ -545,14 +549,8 @@ impl Merge<'_> {
                 self.summary.groups_updated += 1;
             }
         }
-        let target = self.target.at_mut(&path);
-        if location.is_none()
-            && let Some(times) = target.child_mut("Times")
-        {
-            // The source's properties came with its move time, which isn't the target's.
-            times.take_child("LocationChanged");
-        }
-        set_location(target, location);
+        // The source's properties came with its move time, which isn't the target's.
+        set_location(self.target.at_mut(&path), location);
         true
     }
 
@@ -1065,11 +1063,22 @@ fn modified(element: &Element) -> Option<Timestamp> {
     time(element, "LastModificationTime")
 }
 
+/// Sets the element's `LocationChanged` to `location`, where it is among `Times` if it has
+/// one, or takes it out for none: a Group put where a version holds it with no time, as some
+/// other KeePass applications write Groups, is left with none, not with the time of a move
+/// undone, which would hold it at one time in two places, one on copies still holding the move.
 fn set_location(element: &mut Element, location: Option<Timestamp>) {
-    if let Some(location) = location
-        && time(element, "LocationChanged") != Some(location)
-    {
-        set_time(element, "LocationChanged", location);
+    match location {
+        Some(location) => {
+            if time(element, "LocationChanged") != Some(location) {
+                set_time(element, "LocationChanged", location);
+            }
+        }
+        None => {
+            if let Some(times) = element.child_mut("Times") {
+                times.take_child("LocationChanged");
+            }
+        }
     }
 }
 

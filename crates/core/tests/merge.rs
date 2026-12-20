@@ -607,21 +607,7 @@ fn a_browser_paired_again_after_its_revocation_stays_paired() {
 /// contents the file doesn't have, as files KeePass 2 damaged can, and with contents in its
 /// pool that nothing refers to.
 fn kdbx3_with_a_dangling_attachment() -> Vec<u8> {
-    use aes::Aes256;
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use cipher::block_padding::Pkcs7;
-    use cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
-    use sha2::{Digest, Sha256};
-
-    let sha256 = |parts: &[&[u8]]| -> [u8; 32] {
-        let mut digest = Sha256::new();
-        for part in parts {
-            digest.update(part);
-        }
-        digest.finalize().into()
-    };
-    let base64 = |bytes: &[u8]| BASE64.encode(bytes);
+    let base64 = |bytes: &[u8]| base64(bytes);
     let xml = format!(
         r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <KeePassFile><Meta><Generator>KeePass</Generator><Binaries>
@@ -639,7 +625,30 @@ fn kdbx3_with_a_dangling_attachment() -> Vec<u8> {
         root = base64(&[0x11; 16]),
         entry = base64(&[0x22; 16]),
     );
+    kdbx3(&xml)
+}
 
+fn base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    STANDARD.encode(bytes)
+}
+
+/// A KDBX 3.1 Vault file holding `xml`, opened with [`PASSWORD`]: for documents keefast itself
+/// never writes.
+fn kdbx3(xml: &str) -> Vec<u8> {
+    use aes::Aes256;
+    use cipher::block_padding::Pkcs7;
+    use cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
+    use sha2::{Digest, Sha256};
+
+    let sha256 = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut digest = Sha256::new();
+        for part in parts {
+            digest.update(part);
+        }
+        digest.finalize().into()
+    };
     let (master_seed, transform_seed, iv, start_bytes) = ([1; 32], [2; 32], [3; 16], [4; 32]);
     let rounds: u64 = 10;
     let mut header = vec![0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 1, 0, 3, 0];
@@ -1811,11 +1820,12 @@ fn subgroups(vault: &Vault, parent: GroupId) -> Vec<GroupId> {
 
 #[test]
 fn groups_moved_into_one_group_keep_the_order_the_other_copy_moved_them_in() {
-    // Both orders of the moves, so that the order the UUIDs fall in can't pass for the moves'.
+    // Both orders of the moves, with X's UUID below Y's, so that the order the UUIDs fall in
+    // can't pass for the moves'.
     for first_x in [true, false] {
-        let (copies, ids) = copies_with_groups(2, &["P:ROOT", "X:ROOT", "Y:ROOT"]);
-        let (p, x, y) = (ids["P"], ids["X"], ids["Y"]);
-        let (mut ours, mut theirs) = (copies[0].clone(), copies[1].clone());
+        let start = vault_file_with_groups(&["P:ROOT", "X:ROOT", "Y:ROOT"], &[]);
+        let [p, x, y] = ["P", "X", "Y"].map(|name| named(&start, name));
+        let (mut ours, mut theirs) = (start.clone(), start);
         let (one, two) = if first_x { (x, y) } else { (y, x) };
         theirs.move_group(one, p, second(100)).unwrap();
         theirs.move_group(two, p, second(200)).unwrap();
@@ -1833,14 +1843,16 @@ fn groups_moved_into_one_group_keep_the_order_the_other_copy_moved_them_in() {
 #[test]
 fn groups_new_and_moved_into_one_group_end_after_the_ones_it_had_in_the_other_copys_order() {
     // At the top: A, and B holding C. The other copy moves C to the top and makes a Group
-    // there, an ordinary one or its Recycle Bin, one before the other.
+    // there, an ordinary one or its Recycle Bin, one before the other. C's UUID is below that
+    // of any Group made here, so one way or the other the order the UUIDs fall in differs
+    // from the source's.
     for case in [
         "moved, then new",
         "moved, then Recycle Bin",
         "new, then moved",
     ] {
-        let (copies, ids) = copies_with_groups(1, &["A:ROOT", "B:ROOT", "C:B"]);
-        let mut ours = copies[0].clone();
+        let mut ours = vault_file_with_groups(&["A:ROOT", "B:ROOT", "C:B"], &[]);
+        let [a, b, c] = ["A", "B", "C"].map(|name| named(&ours, name));
         let root = ours.root().id();
         let fields = EntryFields {
             title: "Old".into(),
@@ -1848,7 +1860,6 @@ fn groups_new_and_moved_into_one_group_end_after_the_ones_it_had_in_the_other_co
         };
         let old = ours.create_entry(root, &fields, second(0)).unwrap();
         let mut theirs = ours.clone();
-        let (a, b, c) = (ids["A"], ids["B"], ids["C"]);
         let new = match case {
             "moved, then new" => {
                 theirs.move_group(c, root, second(100)).unwrap();
@@ -1880,4 +1891,127 @@ fn groups_new_and_moved_into_one_group_end_after_the_ones_it_had_in_the_other_co
         assert_eq!(subgroups(&ours, root), subgroups(&theirs, root), "{case}");
         assert_settled(&[&ours, &theirs]);
     }
+}
+
+/// A Vault file holding the named Groups, each `name:parent` with `ROOT` for the root Group,
+/// in that order, with the UUIDs 1, 2, 3… in that order too, below any random UUID; those
+/// named in `without_location_changed` have no `LocationChanged`, as some other KeePass
+/// applications write them.
+fn vault_file_with_groups(groups: &[&str], without_location_changed: &[&str]) -> Vault {
+    fn group(name: &str, uuid: u128, all: &[(&str, &str)], bare: &[&str]) -> String {
+        let moved = if bare.contains(&name) {
+            ""
+        } else {
+            "<LocationChanged>2020-01-01T00:00:00Z</LocationChanged>"
+        };
+        let children: String = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, parent))| *parent == name)
+            .map(|(index, (child, _))| group(child, index as u128 + 1, all, bare))
+            .collect();
+        format!(
+            "<Group><UUID>{}</UUID><Name>{name}</Name><Times>\
+             <LastModificationTime>2020-01-01T00:00:00Z</LastModificationTime>{moved}\
+             </Times>{children}</Group>",
+            base64(&uuid.to_be_bytes())
+        )
+    }
+    let all: Vec<(&str, &str)> = groups
+        .iter()
+        .map(|spec| spec.split_once(':').expect("name:parent"))
+        .collect();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile><Meta><Generator>KeePass</Generator><RecycleBinEnabled>True</RecycleBinEnabled></Meta><Root>{}</Root></KeePassFile>"#,
+        group("ROOT", u128::MAX, &all, without_location_changed)
+    );
+    open(&kdbx3(&xml))
+}
+
+/// The one Group named `name`.
+fn named(vault: &Vault, name: &str) -> GroupId {
+    let found = groups_named(vault, name);
+    assert_eq!(found.len(), 1, "one Group named {name}");
+    found[0]
+}
+
+#[test]
+fn a_move_undone_of_a_group_without_location_changed_leaves_it_untimed_so_copies_settle() {
+    let start = vault_file_with_groups(
+        &["g1:ROOT", "g2:ROOT", "g3:g1", "g4:g3", "g5:g1", "g6:g5"],
+        &["g2"],
+    );
+    let root = start.root().id();
+    let [g1, g2, g3, g4, g5, g6] = ["g1", "g2", "g3", "g4", "g5", "g6"].map(|n| named(&start, n));
+    let mut copies = vec![start.clone(), start.clone(), start];
+    copies[1].move_group(g3, g2, second(60)).unwrap();
+    copies[0].delete_group(g1, second(540)).unwrap();
+    copies[0].move_group(g2, g6, second(660)).unwrap();
+    copies[2].move_group(g5, root, second(840)).unwrap();
+    let zero = copies[0].clone();
+    copies[2].merge(&zero);
+    copies[1].move_group(g1, g4, second(1080)).unwrap();
+
+    // Copy 1's moves of g1 into g4 and g3 into g2, with zero's of g2 into g6, make a ring,
+    // which a Merge undoes on copy 1 by putting g2 back where copy 1 holds it, with no time.
+    // Timed by the move it undid, g2 was then at the top on some copies and in g6 on others
+    // at the same time, for good.
+    settle(&mut copies);
+
+    assert_settled(&copies.iter().collect::<Vec<_>>());
+    assert_eq!(parent_of(&copies[0], g2), g6);
+}
+
+#[test]
+fn a_group_merged_into_one_leaves_the_groups_that_one_already_held_in_their_order() {
+    let start = vault_file_with_groups(&["P:ROOT", "Q:P", "R:P"], &[]);
+    let [p, q, r] = ["P", "Q", "R"].map(|name| named(&start, name));
+    let root = start.root().id();
+    let (mut ours, mut theirs) = (start.clone(), start);
+    // Ours holds R before Q, theirs Q before R, and theirs adds N and M to P.
+    ours.move_group(q, root, second(10)).unwrap();
+    ours.move_group(q, p, second(20)).unwrap();
+    assert_eq!(subgroups(&ours, p), [r, q]);
+    let n = theirs.create_group(p, "N", second(30)).unwrap();
+    let m = theirs.create_group(p, "M", second(40)).unwrap();
+    assert_eq!(subgroups(&theirs, p), [q, r, n, m]);
+
+    ours.merge(&theirs);
+
+    assert_eq!(subgroups(&ours, p), [r, q, n, m]);
+}
+
+#[test]
+fn groups_put_in_the_recycle_bin_kept_after_a_fold_keep_the_order_the_other_copy_has() {
+    // As in a_group_deleted_into_a_recycle_bin_the_merge_folds_…: zero deletes A, then D, into
+    // its Recycle Bin and moves that into B; one moves B into A, and its Recycle Bin is kept.
+    // One Merging zero puts D in the Recycle Bin on the first settling, and A on the second,
+    // after the fold.
+    let mut zero = vault_file_with_groups(&["A:ROOT", "B:ROOT", "D:ROOT"], &[]);
+    let [a, b, d] = ["A", "B", "D"].map(|name| named(&zero, name));
+    let root = zero.root().id();
+    let mut entry = |title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        zero.create_entry(root, &fields, second(0)).unwrap()
+    };
+    let (e1, e2) = (entry("e1"), entry("e2"));
+    let mut one = zero.clone();
+    zero.delete_entry(e1, second(600)).unwrap();
+    let folded = zero.recycle_bin().unwrap();
+    zero.delete_group(a, second(660)).unwrap();
+    zero.delete_group(d, second(670)).unwrap();
+    zero.move_group(folded, b, second(780)).unwrap();
+    assert_eq!(subgroups(&zero, folded), [a, d]);
+    one.delete_entry(e2, second(720)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    one.move_group(b, a, second(900)).unwrap();
+
+    one.merge(&zero);
+
+    assert_eq!(one.recycle_bin(), Some(kept));
+    assert_eq!(subgroups(&one, kept), [a, d]);
 }
