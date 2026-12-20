@@ -2,12 +2,12 @@
 //! recent Vault files.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use keefast_core::{Argon2, Cipher, Encryption, Kdf};
 use keefast_workspace::{
-    EntryScope, NewVault, OpenVaultError, UnlockSecrets, UnsavedLock, VaultLocation, View,
-    Workspace, write_new_key_file,
+    EntryScope, NewVault, OpenVaultError, OpenedVaultFile, UnlockSecrets, UnsavedLock,
+    VaultLocation, View, Workspace, write_new_key_file,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use tauri::AppHandle;
 
 use super::{Core, blocking, home, pick_file, pick_new_file};
 use crate::background;
-use crate::core::{Failures, migrate_always_allow};
+use crate::core::{AppCore, Failures, migrate_always_allow};
 use crate::dto::{Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::merge_notice;
@@ -510,8 +510,17 @@ pub async fn merge_vault_file(
         Ok::<_, ApiError>(workspace.begin_merge_vault_file(vault, absolute(&path), secrets)?)
     })?;
     let opened = blocking(move || pending.open()).await??;
+    finish_merge(core.inner(), opened)
+}
+
+/// Merges another Vault file, once read, into its Vault, then migrates a Default agent policy of
+/// always allow the Merge brought in, as after every Merge, and autosaves.
+pub(crate) fn finish_merge(
+    core: &Arc<AppCore>,
+    opened: OpenedVaultFile,
+) -> ApiResult<VaultFileMerged> {
+    let vault = opened.vault_id();
     let summary = core.update(|workspace| {
-        let vault = vault.resolve_open(workspace)?;
         let summary = workspace.finish_merge_vault_file(opened)?;
         if summary.changed() {
             migrate_always_allow(workspace, vault);

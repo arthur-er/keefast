@@ -53,6 +53,13 @@ pub struct OpenedVaultFile {
     vault: Vault,
 }
 
+impl OpenedVaultFile {
+    /// The Vault it is to be Merged into.
+    pub fn vault_id(&self) -> VaultId {
+        self.id
+    }
+}
+
 impl PendingFileMerge {
     /// Reads and decrypts the other Vault file.
     pub fn open(self) -> Result<OpenedVaultFile, MergeFileError> {
