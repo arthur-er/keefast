@@ -39,6 +39,34 @@ use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use crate::core::AppCore;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// Every command module's commands, as one `collect_commands!` for `specta_builder()`, given the
+/// modules' names. Each module lists its own in its `commands!`, so adding a command touches
+/// only its module.
+///
+/// tauri-specta's `Builder::commands` replaces the commands it was given before, and its
+/// `Commands` can't be merged, so the lists are joined as tokens before its macro gets them: this
+/// asks each module in turn for its list, and the module hands it back here with `@listed`.
+macro_rules! collect_all_commands {
+    // Every module has answered: tauri-specta gets the whole list.
+    (@join [$($listed:tt)*]) => {
+        ::tauri_specta::collect_commands![$($listed)*]
+    };
+    // A module's answer: its commands are added with its path, and the next module is asked.
+    (@listed [$($command:ident),* $(,)?] $module:ident [$($listed:tt)*] $($modules:ident)*) => {
+        crate::commands::collect_all_commands!(
+            @join [$($listed)* $(crate::commands::$module::$command,)*] $($modules)*
+        )
+    };
+    // Asks the next module for its list.
+    (@join [$($listed:tt)*] $module:ident $($modules:ident)*) => {
+        crate::commands::$module::commands!($module [$($listed)*] $($modules)*)
+    };
+    ($($modules:ident)*) => {
+        crate::commands::collect_all_commands!(@join [] $($modules)*)
+    };
+}
+pub(crate) use collect_all_commands;
+
 /// The app's state, as commands get it.
 pub type Core<'a> = tauri::State<'a, Arc<AppCore>>;
 

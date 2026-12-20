@@ -16,6 +16,23 @@ use super::Core;
 use crate::core::AppCore;
 use crate::error::ApiResult;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            generator_limits,
+            set_generator_settings,
+            generate_password,
+            remember_generated,
+            recent_passwords,
+            forget_recent_passwords,
+            estimate_strength,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum GeneratorModeChoice {

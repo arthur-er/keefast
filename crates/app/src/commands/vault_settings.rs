@@ -16,6 +16,24 @@ use crate::core::Failures;
 use crate::dto::{GroupId, LocationView, VaultId, seconds};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_vault_settings,
+            change_vault_key,
+            rename_vault,
+            set_recycle_bin_enabled,
+            show_vault_file_in_folder,
+            set_default_access_policy,
+            revoke_pairing,
+            rename_pairing,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// What a Vault answers a site asking for an Entry that has no Access decision for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

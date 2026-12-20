@@ -11,6 +11,19 @@ use crate::dropped;
 use crate::drops::Drops;
 use crate::error::ApiResult;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            quit,
+            open_dropped_files,
+            answer_quit,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Quits keefast, as the Tray's Quit does: with unsaved changes it asks first
 /// (`pendingQuit` in the snapshot), and it waits for saves running. What it copied is cleared on
 /// the way out.

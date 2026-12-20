@@ -13,6 +13,23 @@ use crate::agent_hosts::{
 use crate::dto::GroupId;
 use crate::error::ApiResult;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_agent_hosts,
+            add_agent_host,
+            remove_agent_host,
+            answer_agent_prompt,
+            answer_agent_consent,
+            answer_agent_pairing_request,
+            get_agent_activity,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// How an Agent host's prompt stream stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

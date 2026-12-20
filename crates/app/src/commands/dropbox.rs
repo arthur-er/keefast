@@ -17,6 +17,23 @@ use crate::core::AppCore;
 use crate::dto::{Location, Provider, seconds as seconds_since_1970};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            dropbox_status,
+            dropbox_connect,
+            dropbox_connect_another,
+            dropbox_reopen_connect_page,
+            dropbox_cancel_connect,
+            dropbox_disconnect,
+            dropbox_list_folder,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// The connection the user is giving in their browser, while they are.
 #[derive(Default)]
 pub struct Connecting(Mutex<Option<(String, ConnectCanceller)>>);

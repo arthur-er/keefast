@@ -35,6 +35,19 @@ use crate::agent_hosts::{self, Requested};
 use crate::core::AppCore;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            request_ai_tool_pairing,
+            finish_ai_tool_pairing,
+            cancel_ai_tool_pairing,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// A pairing request asked of a host: the code to type into another Approver of it, as this
 /// desktop's own Approver dialog sends it itself.
 #[derive(Debug, Clone, Serialize, Type)]

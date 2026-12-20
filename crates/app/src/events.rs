@@ -7,6 +7,51 @@ use tauri_specta::Event;
 
 use crate::dto::VaultId;
 
+/// Every event the web UI can listen to, as one `collect_events!` for `specta_builder()`, given
+/// the names of the modules that own them. Each such module lists its own in its `events!`, so
+/// adding an event touches only its module.
+///
+/// tauri-specta's `Builder::events` replaces the events it was given before, and its `Events`
+/// can't be merged, so the lists are joined as tokens, as `collect_all_commands!` joins the
+/// commands'.
+macro_rules! collect_all_events {
+    // Every module has answered: tauri-specta gets the whole list.
+    (@join [$($listed:tt)*]) => {
+        ::tauri_specta::collect_events![$($listed)*]
+    };
+    // A module's answer: its events are added with its path, and the next module is asked.
+    (@listed [$($event:ident),* $(,)?] $module:ident [$($listed:tt)*] $($modules:ident)*) => {
+        crate::events::collect_all_events!(
+            @join [$($listed)* $(crate::$module::$event,)*] $($modules)*
+        )
+    };
+    // Asks the next module for its list.
+    (@join [$($listed:tt)*] $module:ident $($modules:ident)*) => {
+        crate::$module::events!($module [$($listed)*] $($modules)*)
+    };
+    ($($modules:ident)*) => {
+        crate::events::collect_all_events!(@join [] $($modules)*)
+    };
+}
+pub(crate) use collect_all_events;
+
+/// This module's events, as `specta_builder()` registers them for the web UI through
+/// `collect_all_events!`: a new event is listed here.
+macro_rules! events {
+    ($($chain:tt)*) => {
+        crate::events::collect_all_events!(@listed [
+            WorkspaceChanged,
+            MergeNotice,
+            BrowserRequest,
+            ClipboardCleared,
+            SaveFailed,
+            Launched,
+            FilesOffered,
+        ] $($chain)*)
+    };
+}
+pub(crate) use events;
+
 /// The Workspace changed: an edit, a save or sync finishing, a Merge, a lock, a browser request.
 /// `revision` goes up by one each time, so the UI can tell a stale answer from a fresh one.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]

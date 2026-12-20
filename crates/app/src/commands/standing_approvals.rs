@@ -20,6 +20,19 @@ use super::Core;
 use crate::dto::{GroupId, VaultId, whole_seconds};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_standing_approvals,
+            set_standing_approval,
+            remove_standing_approval,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// A Standing approval of one Agent pairing.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -49,6 +49,19 @@ use crate::core::AppCore;
 use crate::dto::{GroupId, VaultId};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_ai_tools,
+            connect_ai_tool,
+            disconnect_ai_tool,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// An AI tool to connect: one Connect writes the config of, or another, which gets a snippet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

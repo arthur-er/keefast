@@ -10,6 +10,24 @@ use super::Core;
 use crate::dto::{GroupId, IconView, VaultId, group_icon_view};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            list_groups,
+            create_group,
+            rename_group,
+            move_group,
+            delete_group,
+            deletes_group_for_good,
+            set_browser_group,
+            empty_recycle_bin,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// A Group and the Groups in it.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

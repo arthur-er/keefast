@@ -19,6 +19,33 @@ use crate::core::Failures;
 use crate::dto::{Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            default_encryption,
+            estimate_unlock_time,
+            choose_vault_file,
+            choose_key_file,
+            choose_new_vault_file,
+            create_key_file,
+            unlock_vault,
+            create_vault,
+            forget_recent,
+            lock_all,
+            lock_vault,
+            close_vault,
+            answer_lock,
+            save_all,
+            save_vault,
+            sync_now,
+            check_vault_file,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// The cipher a Vault file is encrypted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

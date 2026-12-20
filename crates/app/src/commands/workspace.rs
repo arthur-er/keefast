@@ -17,6 +17,21 @@ use crate::dto::{
 };
 use crate::error::ApiResult;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_workspace,
+            get_launch,
+            set_view,
+            note_activity,
+            group_for_new_items,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Everything the shell shows, in one answer: the Vaults, where the user is, the save status,
 /// and what waits for the user's answer.
 #[derive(Debug, Clone, Serialize, Type)]

@@ -19,6 +19,33 @@ use crate::dto::GroupId;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::{autostart, browser, shortcuts, tray};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_settings,
+            set_theme,
+            set_idle_lock_after,
+            set_lock_on_os_lock,
+            set_clipboard_clear_after,
+            set_autosave,
+            set_browser_integration,
+            set_download_favicons,
+            set_close_to_tray,
+            set_remember_key_files,
+            set_pane_widths,
+            set_entry_list_order,
+            set_group_collapsed,
+            set_shortcut,
+            get_start_on_boot,
+            set_start_on_boot,
+            set_check_for_updates,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Theme {

@@ -13,6 +13,18 @@ use crate::dto::{IconId, VaultId};
 use crate::error::{ApiError, ApiResult};
 use crate::icon_protocol;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            list_custom_icons,
+            import_custom_icon,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomIconView {
