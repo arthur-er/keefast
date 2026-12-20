@@ -162,11 +162,16 @@ describe("quitting from the Entry editor", SLOW, () => {
   it("quits at once with nothing changed", async () => {
     const title = await editing();
     const { api } = await import("@/api");
+    const quit = vi.spyOn(api, "quit");
 
     fireEvent.keyDown(title, { key: "q", ctrlKey: true });
 
-    await waitFor(async () => expect((await api.getWorkspace()).pendingQuit).toBeNull());
+    // Asked to quit, with nothing to ask the user: the app would exit here.
+    await waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+    await quit.mock.results[0]!.value;
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
     expect(quitAsked()).toBeNull();
+    expect(asked()).toBeNull();
   });
 
   it("asks once with unsaved changes in a Vault too", async () => {
