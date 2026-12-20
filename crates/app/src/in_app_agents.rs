@@ -454,6 +454,52 @@ mod tests {
         assert!(app.core.agent_hosts().front().is_none());
     }
 
+    #[test]
+    fn only_four_of_a_pairings_uses_wait_in_the_app_and_the_next_is_refused_at_once() {
+        let app = app();
+        let using = || {
+            let core = Arc::clone(&app.core);
+            let token = app.token.clone();
+            std::thread::spawn(move || {
+                handle(
+                    &core,
+                    &token,
+                    AgentRequest::UseSecrets(UseSecrets {
+                        references: vec!["Agents/claude/GitHub#password".to_owned()],
+                        command: vec!["gh".to_owned()],
+                    }),
+                )
+            })
+        };
+        let waiting: Vec<_> = (0..keefast_agent::MAX_WAITING_PROMPTS)
+            .map(|_| using())
+            .collect();
+        while app.core.agent_hosts().waiting() < keefast_agent::MAX_WAITING_PROMPTS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let refused = use_github(&app);
+
+        assert!(
+            matches!(refused, Err(AgentError::TooManyWaiting(_))),
+            "{refused:?}"
+        );
+        assert_eq!(
+            app.core.agent_hosts().waiting(),
+            keefast_agent::MAX_WAITING_PROMPTS,
+            "the app wasn't shown a fifth prompt"
+        );
+        loop {
+            // Taken before answering, which locks the prompts again.
+            let front = app.core.agent_hosts().front().cloned();
+            let Some(prompt) = front else { break };
+            agent_hosts::answer(&app.core, LOCAL_HOST, &prompt.id, true, false).unwrap();
+        }
+        for using in waiting {
+            assert!(using.join().unwrap().is_ok());
+        }
+    }
+
     fn use_github(app: &App) -> Result<String, AgentError> {
         let reply = handle(
             &app.core,
