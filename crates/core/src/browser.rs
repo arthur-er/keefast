@@ -446,10 +446,11 @@ impl Vault {
         found
     }
 
-    /// The Group hiding the Entry from browsers, as [`Self::entries_for_browsers`] leaves it
-    /// out: the nearest of its Group and the Groups above that hides its Entries, unless one
+    /// The Group hiding the Entry from browsers, by the rule [`Self::entries_for_browsers`]
+    /// applies: the nearest of its Group and the Groups above that hides its Entries, unless one
     /// nearer shows them again. `None` when no Group hides it, whatever the Entry's own mark
-    /// says, and for an Entry the Vault doesn't have.
+    /// says, and for an Entry the Vault doesn't have. The Recycle Bin, which browsers are never
+    /// offered either, isn't a Group hiding it: tell that by the Entry being in it.
     pub fn group_hiding_from_browsers(&self, entry: EntryId) -> Option<&Group> {
         fn search<'a>(
             group: &'a Group,
@@ -818,8 +819,6 @@ impl AccessSettings {
     }
 }
 
-/// Sets the custom data item `key` to `value`, adding it if there is none.
-/// Sets the custom data item with `key`, adding it if there is none, and returns it.
 /// The Group hiding `group`'s Entries and subgroups from browsers, given the one hiding its
 /// parent's: the Group itself when it hides them, none when it shows them again, and its
 /// parent's when it says nothing.
@@ -831,6 +830,7 @@ fn hiding_group<'a>(group: &'a Group, parents: Option<&'a Group>) -> Option<&'a 
     }
 }
 
+/// Sets the custom data item `key` to `value`, adding it if there is none, and returns it.
 fn set_custom_data<'a>(custom_data: &'a mut Element, key: &str, value: &str) -> &'a mut Element {
     let index = custom_data
         .children
