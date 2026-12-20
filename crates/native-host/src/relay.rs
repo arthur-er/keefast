@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -78,7 +79,10 @@ where
         return Ok(());
     };
     let Ok((from_app, to_app)) = connect() else {
-        return answer_not_running(&browser_out, &message);
+        return write_frame(
+            &mut *browser_out.lock().unwrap(),
+            &not_running_reply(&message),
+        );
     };
     let (events, heard) = mpsc::channel();
     let unanswered = Unanswered::default();
@@ -93,9 +97,16 @@ where
         unanswered,
     };
     read_browser(browser_in, events);
+    // The browser's requests that found the app gone, to answer with "not running".
+    let mut asked = Vec::new();
     loop {
         if !app.send(&message) {
-            answer_not_running(&browser_out, &message)?;
+            // The thread relaying the app's replies may still be writing the app's last one to
+            // the browser, as when the app said "not running" just before. Nothing more is
+            // written until it has finished, so no two frames interleave and the process doesn't
+            // exit halfway through one.
+            asked.push(message);
+            asked.extend(asked_until_app_gone(&heard));
             break;
         }
         message = match heard.recv() {
@@ -106,23 +117,16 @@ where
             Ok(Event::AppGone) | Err(_) => break,
         };
     }
-    // The app has gone. What the browser asked it and still waits on, and what the browser has
-    // asked since, is answered before the host ends.
+    // The app has gone, and its replies have all been relayed. What the browser asked it and
+    // still waits on, and what the browser has asked since, is answered before the host ends.
     let mut browser_out = browser_out.lock().unwrap();
     for reply in app.unanswered.lock().unwrap().values() {
         write_frame(&mut *browser_out, reply)?;
     }
-    for message in asked_since(&heard) {
+    for message in asked.into_iter().chain(asked_since(&heard)) {
         write_frame(&mut *browser_out, &not_running_reply(&message))?;
     }
     Ok(())
-}
-
-fn answer_not_running(browser_out: &Mutex<impl Write>, request: &[u8]) -> io::Result<()> {
-    write_frame(
-        &mut *browser_out.lock().unwrap(),
-        &not_running_reply(request),
-    )
 }
 
 /// Reads the browser's messages on a thread of its own, until it closes its end.
@@ -136,6 +140,25 @@ fn read_browser(mut browser_in: impl Read + Send + 'static, events: Sender<Event
             }
         }
     });
+}
+
+/// How long the relay waits for the app's last reply to reach the browser once a request found
+/// the app gone. The reply thread ends as soon as it has written it, or reads the app's end of
+/// the connection closed: this only bounds an app that stops reading but keeps its end open.
+const APP_GONE_WAIT: Duration = Duration::from_secs(5);
+
+/// The browser's messages read until the thread relaying the app's replies has ended.
+fn asked_until_app_gone(heard: &Receiver<Event>) -> Vec<Vec<u8>> {
+    let deadline = Instant::now() + APP_GONE_WAIT;
+    let mut asked = Vec::new();
+    while let Ok(event) = heard.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match event {
+            Event::AppGone => break,
+            Event::Browser(Ok(Some(message))) => asked.push(message),
+            Event::Browser(_) => {}
+        }
+    }
+    asked
 }
 
 /// The browser's messages already read but not yet relayed.
