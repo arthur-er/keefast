@@ -475,3 +475,145 @@ fn pairing_list_names_no_group_hidden_from_agents_and_pairing_add_refuses_one() 
     assert_eq!(kind, AdminErrorKind::Pairing);
     assert!(message.contains("Hidden from Agents"), "{message}");
 }
+
+/// A Vault with no Agent group, as it is once the one chosen is in the Recycle Bin, and a live
+/// Agent pairing `codex` whose own subgroup the user moved to `Agents` and renamed `twin`.
+fn vault_without_an_agent_group(file: &VaultFile) {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let old = desktop.create_group(vault, root, "Old agents").unwrap();
+    let agents = desktop.create_group(vault, root, "Agents").unwrap();
+    desktop.set_agent_group(vault, old).unwrap();
+    let codex = desktop
+        .create_agent_pairing(vault, "codex", vec![], false)
+        .unwrap();
+    desktop
+        .move_group(vault, codex.pairing.group(), agents)
+        .unwrap();
+    desktop
+        .rename_group(vault, codex.pairing.group(), "twin")
+        .unwrap();
+    desktop.delete_group(vault, old).unwrap();
+    assert_eq!(desktop.agent_settings(vault).unwrap().agent_group(), None);
+    desktop.save_vault(vault).unwrap();
+}
+
+/// Asks the host serving `file`, a Vault [`vault_without_an_agent_group`] made, to create a
+/// pairing as `create` says, with `--agent-group Agents` unless it names another, and checks it
+/// was refused without setting the Agent group or saving the Vault file. The refusal's message.
+fn refused_pairing_add_with_an_agent_group(file: &VaultFile, create: PairingCreate) -> String {
+    let before = std::fs::read(&file.path).unwrap();
+    let served = serve(file);
+    served.unlock(PASSWORD, None);
+
+    let refused = served.ask(&AdminRequest::PairingCreate(PairingCreate {
+        agent_group: create.agent_group.clone().or(Some("Agents".to_owned())),
+        ..create
+    }));
+
+    let AdminReply::Error { kind, message } = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert_eq!(kind, AdminErrorKind::Pairing);
+    let settings = served.host.agent_settings().unwrap();
+    served.ask(&AdminRequest::Lock);
+    assert_eq!(settings.agent_group(), None, "{message}");
+    assert_eq!(settings.pairings().len(), 1, "{message}");
+    assert_eq!(std::fs::read(&file.path).unwrap(), before, "{message}");
+    message
+}
+
+fn named(name: &str) -> PairingCreate {
+    PairingCreate {
+        name: name.to_owned(),
+        reads: Vec::new(),
+        can_create: false,
+        agent_group: None,
+        kind: keefast_agent::PairingKind::Agent,
+    }
+}
+
+#[test]
+fn pairing_add_refused_for_a_slash_in_its_name_sets_no_agent_group_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    let message = refused_pairing_add_with_an_agent_group(&file, named("a/b"));
+
+    assert!(message.contains('/'), "{message}");
+}
+
+#[test]
+fn pairing_add_refused_for_an_empty_name_sets_no_agent_group_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    let message = refused_pairing_add_with_an_agent_group(&file, named("  "));
+
+    assert!(message.contains("needs a name"), "{message}");
+}
+
+#[test]
+fn pairing_add_refused_for_a_taken_name_sets_no_agent_group_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    let message = refused_pairing_add_with_an_agent_group(&file, named("codex"));
+
+    assert!(message.contains("exists already"), "{message}");
+}
+
+#[test]
+fn pairing_add_refused_for_a_live_pairings_own_subgroup_sets_no_agent_group_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    let message = refused_pairing_add_with_an_agent_group(&file, named("twin"));
+
+    assert!(
+        message.contains("codex") && message.contains("Agents/twin"),
+        "{message}"
+    );
+}
+
+#[test]
+fn pairing_add_refused_for_a_group_it_reads_sets_no_agent_group_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    let message = refused_pairing_add_with_an_agent_group(
+        &file,
+        PairingCreate {
+            reads: vec!["No such Group".to_owned()],
+            ..named("claude")
+        },
+    );
+
+    assert!(message.contains("No such Group"), "{message}");
+}
+
+#[test]
+fn pairing_add_with_an_agent_group_in_the_recycle_bin_is_refused_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    vault_without_an_agent_group(&file);
+
+    for path in [
+        "Recycle Bin",
+        "Recycle Bin/Old agents",
+        "Recycle Bin/New agents",
+    ] {
+        let message = refused_pairing_add_with_an_agent_group(
+            &file,
+            PairingCreate {
+                agent_group: Some(path.to_owned()),
+                ..named("claude")
+            },
+        );
+
+        assert!(
+            message.contains(path) && message.contains("in the Recycle Bin"),
+            "{message}"
+        );
+    }
+}

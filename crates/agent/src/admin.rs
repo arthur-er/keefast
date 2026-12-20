@@ -24,6 +24,7 @@ use crate::approver::ApproverPairing;
 use crate::audit::AuditRecord;
 use crate::host::{ConsentApprovalError, HeadlessHost, HostStatus, PairingChoice, UnlockError};
 use crate::scope::{group_at_path, group_path, scope_group_path};
+use crate::settings::own_subgroup_for;
 use crate::{AgentPairing, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind};
 
 /// The longest request the admin socket reads: a password and a Key file fit many times over.
@@ -390,13 +391,15 @@ fn summary(vault: &Vault, pairing: &AgentPairing) -> PairingSummary {
     }
 }
 
+/// Creates the pairing, and sets the Agent group `--agent-group` names if the Vault has none.
+/// Everything that can refuse it is checked first, so a refused pairing changes nothing: no
+/// Agent group set, no Group made, nothing for the host to save (#271).
 fn create_pairing(
     workspace: &mut Workspace,
     vault: VaultId,
     create: PairingCreate,
 ) -> Result<AdminReply, AdminReply> {
     let failed = |error: AgentSettingsError| AdminReply::error(AdminErrorKind::Pairing, error);
-    agent_group(workspace, vault, create.agent_group.as_deref())?;
     let open = workspace.readable_vault(vault).ok_or_else(locked_error)?;
     let reads = create
         .reads
@@ -404,6 +407,27 @@ fn create_pairing(
         .map(|path| group_at_path(open.vault(), path))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| AdminReply::error(AdminErrorKind::Pairing, error))?;
+    // When the Vault has no Agent group, the Group at `--agent-group`'s path, made where it is
+    // missing and set as the Agent group once nothing can refuse the pairing.
+    let (in_group, made_agent_group) = match (
+        AgentSettings::of(open.vault()).agent_group(),
+        create.agent_group.as_deref(),
+    ) {
+        (Some(group), _) => (Some(group), None),
+        (None, Some(path)) => (agent_group_on_path(open.vault(), path)?, Some(path)),
+        (None, None) => {
+            return Err(AdminReply::error(
+                AdminErrorKind::Pairing,
+                "the Vault has no Agent group yet: name one with --agent-group, or choose one \
+                 in keefast's Vault settings, under Agents",
+            ));
+        }
+    };
+    own_subgroup_for(open.vault(), &create.name, in_group).map_err(failed)?;
+    if let Some(path) = made_agent_group {
+        let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
+        workspace.set_agent_group(vault, group).map_err(failed)?;
+    }
     let created = workspace
         .create_pairing(vault, create.kind, &create.name, reads, create.can_create)
         .map_err(failed)?;
@@ -417,28 +441,40 @@ fn create_pairing(
     })
 }
 
-/// The Vault's Agent group; when it has none yet, the Group at `path` (`--agent-group`),
-/// made where it is missing and set as the Agent group.
-fn agent_group(
-    workspace: &mut Workspace,
-    vault: VaultId,
-    path: Option<&str>,
-) -> Result<GroupId, AdminReply> {
-    let failed = |error: AgentSettingsError| AdminReply::error(AdminErrorKind::Pairing, error);
-    let settings = workspace.agent_settings(vault).ok_or_else(locked_error)?;
-    match (settings.agent_group(), path) {
-        (Some(group), _) => Ok(group),
-        (None, None) => Err(AdminReply::error(
-            AdminErrorKind::Pairing,
-            "the Vault has no Agent group yet: name one with --agent-group, or choose one \
-             in keefast's Vault settings, under Agents",
-        )),
-        (None, Some(path)) => {
-            let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
-            workspace.set_agent_group(vault, group).map_err(failed)?;
-            Ok(group)
+/// The Group at `--agent-group`'s `path` from the root Group, as [`made_group_at_path`] finds
+/// it, if it is all there; `None` when it would make some of it. Refused when the deepest Group
+/// on the path that is there is the Recycle Bin or in it: a Group there is never the Agent group,
+/// so the pairing would be refused only once that Group was made and set.
+fn agent_group_on_path(vault: &Vault, path: &str) -> Result<Option<GroupId>, AdminReply> {
+    let mut at = vault.root();
+    let mut whole = true;
+    for name in path_names(path) {
+        match at.groups().iter().find(|child| child.name() == name) {
+            Some(child) => at = child,
+            None => {
+                whole = false;
+                break;
+            }
         }
     }
+    if matches!(vault.is_group_in_recycle_bin(at.id()), Ok(true)) {
+        return Err(AdminReply::error(
+            AdminErrorKind::Pairing,
+            format!(
+                "{} is in the Recycle Bin, where the Agent group can't be: name a Group outside \
+                 it with --agent-group",
+                path.trim()
+            ),
+        ));
+    }
+    Ok(whole.then(|| at.id()))
+}
+
+/// The names along a Group's path from the root Group, as `--agent-group` gives it.
+fn path_names(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
 }
 
 /// The Group at `path` from the root Group, made where it is missing.
@@ -453,11 +489,7 @@ fn made_group_at_path(
         .vault()
         .root()
         .id();
-    for name in path
-        .split('/')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
+    for name in path_names(path) {
         let found = workspace
             .readable_vault(vault)
             .and_then(|open| open.vault().group(at))

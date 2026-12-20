@@ -99,10 +99,12 @@ variable gives, is refused: only `/` and `--whole-vault` mean the whole Vault. T
 is never in a scope, even with `--whole-vault`, and neither is a Group or an Entry marked
 **Hidden from Agents** in the desktop app, nor anything in such a Group: `--read` refuses a
 hidden Group, and `pairing list` doesn't name one. `--agent-group <path>` is needed only while
-the Vault has no Agent group; it makes the Group at that path if it is missing. The desktop app
-does the same under Vault settings → Agents, where a pairing's scope can be changed later.
-Revoking leaves the subgroup and its Entries where they are. `pairing create`, `--reads` and
-`--can-create`, the names these had before, still work.
+the Vault has no Agent group; it makes the Group at that path if it is missing, and is refused
+for a path in the Recycle Bin. The desktop app does the same under Vault settings → Agents,
+where a pairing's scope can be changed later. A refused `add`, for any reason, changes nothing:
+no Agent group set, no Group made, no pairing. Revoking leaves the subgroup and its Entries
+where they are. `pairing create`, `--reads` and `--can-create`, the names these had before,
+still work.
 
 Give the token to the Agent. For Claude Code:
 
