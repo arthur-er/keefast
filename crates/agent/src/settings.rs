@@ -174,7 +174,7 @@ pub enum AgentSettingsError {
     /// by its name, is a live pairing's own subgroup, as one the user renamed to that name is:
     /// both would write there (#266). `group` is its path from the root Group.
     #[error(
-        "the Group {group} is the own subgroup of the pairing {pairing}: give this pairing \
+        "the Group “{group}” is the own subgroup of the pairing “{pairing}”: give this pairing \
          another name, or rename that Group first"
     )]
     SubgroupTaken { group: String, pairing: String },

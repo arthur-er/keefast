@@ -442,15 +442,92 @@ fn a_pairing_named_as_a_live_pairings_renamed_subgroup_is_refused_and_changes_no
     };
     assert_eq!(as_agent, held);
     assert_eq!(as_gateway, held);
-    let message = held.to_string();
-    assert!(
-        message.contains("codex") && message.contains("Agents/twin"),
-        "{message}"
+    assert_eq!(
+        held.to_string(),
+        "the Group “Agents/twin” is the own subgroup of the pairing “codex”: give this pairing \
+         another name, or rename that Group first"
     );
     assert_eq!(agent_group_and_pairings(&workspace, vault, agents), before);
     assert_eq!(pairing_names(&workspace, vault), ["codex"]);
     let settings = workspace.agent_settings(vault).unwrap();
     assert_eq!(settings.pairings()[0].group(), subgroup);
+}
+
+/// Pairs `holder`, of `kind`, and renames its own subgroup to `twin`, beside a free Group
+/// `twin` made directly in the Agent group before it if `free_first`, after it if not. Then
+/// pairs an Agent and a Gateway called `twin`, and says what each was answered and whether the
+/// Agent group and the pairings were left as they were.
+fn pair_beside_two_twins(
+    kind: PairingKind,
+    free_first: bool,
+) -> [Result<GroupId, AgentSettingsError>; 2] {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [agents, _, _]) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let free = free_first.then(|| workspace.create_group(vault, agents, "twin").unwrap());
+    let holder = workspace
+        .create_pairing(vault, kind, "holder", vec![], true)
+        .unwrap();
+    let held = holder.pairing.group();
+    workspace.rename_group(vault, held, "twin").unwrap();
+    let free = free.unwrap_or_else(|| workspace.create_group(vault, agents, "twin").unwrap());
+    let twins: Vec<GroupId> = agent_group_and_pairings(&workspace, vault, agents)
+        .1
+        .into_iter()
+        .filter(|(_, name, _)| name == "twin")
+        .map(|(id, _, _)| id)
+        .collect();
+    let order = if free_first {
+        [free, held]
+    } else {
+        [held, free]
+    };
+    assert_eq!(
+        twins, order,
+        "the Agent group's Groups called twin, in order"
+    );
+    let before = agent_group_and_pairings(&workspace, vault, agents);
+
+    let answers = [PairingKind::Agent, PairingKind::Gateway].map(|kind| {
+        workspace
+            .create_pairing(vault, kind, "twin", vec![], true)
+            .map(|created| created.pairing.group())
+    });
+
+    if answers.iter().all(Result::is_err) {
+        assert_eq!(agent_group_and_pairings(&workspace, vault, agents), before);
+        assert_eq!(pairing_names(&workspace, vault), ["holder"]);
+    }
+    answers
+}
+
+fn held_by_holder() -> Result<GroupId, AgentSettingsError> {
+    Err(AgentSettingsError::SubgroupTaken {
+        group: "Agents/twin".to_owned(),
+        pairing: "holder".to_owned(),
+    })
+}
+
+#[test]
+fn a_pairing_is_refused_when_the_second_group_of_its_name_is_a_live_pairings_own_subgroup() {
+    for kind in [PairingKind::Agent, PairingKind::Gateway] {
+        assert_eq!(
+            pair_beside_two_twins(kind, true),
+            [held_by_holder(), held_by_holder()],
+            "held by a {kind:?} pairing"
+        );
+    }
+}
+
+#[test]
+fn a_pairing_is_refused_when_the_first_group_of_its_name_is_a_live_pairings_own_subgroup() {
+    for kind in [PairingKind::Agent, PairingKind::Gateway] {
+        assert_eq!(
+            pair_beside_two_twins(kind, false),
+            [held_by_holder(), held_by_holder()],
+            "held by a {kind:?} pairing"
+        );
+    }
 }
 
 #[test]
