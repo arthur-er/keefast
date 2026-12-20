@@ -77,6 +77,10 @@ export interface MockGroup {
   parent: string | null;
   /** Its standard icon; a folder when unset. */
   icon?: number;
+  /** KeePassXC's `BrowserHideEntry` on the Group: `true` hides its Entries and subgroups from
+   * browsers, `false` shows them again under a Group that hides them, unset leaves it to the
+   * Groups above. */
+  hidesFromBrowsers?: boolean;
 }
 
 export interface MockPairing {

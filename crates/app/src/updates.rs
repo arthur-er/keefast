@@ -20,7 +20,7 @@ use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_specta::Event;
 
 use crate::core::AppCore;
-use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::error::{ApiError, ApiResult, ErrorKind, log_unshown};
 
 /// This module's events, as `specta_builder()` registers them for the web UI through
 /// `collect_all_events!`: a new event is listed here.
@@ -256,7 +256,7 @@ pub async fn check(app: &AppHandle, updates: &Updates) {
                 update: inner.pending.as_ref().map(AvailableUpdate::of).unwrap(),
             },
             Err(error) => UpdateStatus::Failed {
-                message: format!("keefast couldn't check for updates: {error}"),
+                message: failure("keefast couldn't check for updates", &error),
                 update: None,
             },
         }
@@ -322,7 +322,7 @@ pub fn install(app: &AppHandle, core: &Arc<AppCore>, updates: &Arc<Updates>) -> 
         let bytes = match update.download(progress, || {}).await {
             Ok(bytes) => bytes,
             Err(error) => {
-                let message = format!("keefast couldn't download the update: {error}");
+                let message = failure("keefast couldn't download the update", &error);
                 updates.set_status(&app, failed(message));
                 return;
             }
@@ -337,12 +337,41 @@ pub fn install(app: &AppHandle, core: &Arc<AppCore>, updates: &Arc<Updates>) -> 
         match update.install(bytes) {
             Ok(()) => app.restart(),
             Err(error) => {
-                let message = format!("keefast couldn't install the update: {error}");
+                let message = failure("keefast couldn't install the update", &error);
                 updates.set_status(&app, failed(message));
             }
         }
     });
     Ok(())
+}
+
+/// What `doing` met, in keefast's words by kind of failure: the updater's account, which may
+/// hold what the update server answered, goes to stderr (ADR 0004 update 2026-12-20). The OS's
+/// text for a file on this machine may show.
+fn failure(doing: &str, error: &tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error;
+    log_unshown(format_args!("{doing}: {error}"));
+    let why = match error {
+        Error::Io(error) => return format!("{doing}: {error}."),
+        Error::Reqwest(_) | Error::Network(_) | Error::Http(_) => {
+            "the update server can't be reached, or didn't answer"
+        }
+        Error::ReleaseNotFound
+        | Error::Serialization(_)
+        | Error::Semver(_)
+        | Error::UrlParse(_)
+        | Error::TargetNotFound(_)
+        | Error::TargetsNotFound(_) => "the update server's answer isn't one keefast can use",
+        Error::Minisign(_)
+        | Error::Base64(_)
+        | Error::SignatureUtf8(_)
+        | Error::SignedVersionMismatch { .. }
+        | Error::MissingSignedVersion => {
+            "the update isn't signed with keefast's update key, so it wasn't installed"
+        }
+        _ => return format!("{doing}."),
+    };
+    format!("{doing}: {why}.")
 }
 
 /// The updater, checking the endpoint in `tauri.conf.json`, or `KEEFAST_UPDATE_URL`'s to try
@@ -525,5 +554,20 @@ mod tests {
             format!("{RELEASES}/tag/v1.2.3"),
             "https://github.com/arthur-er/keefast/releases/tag/v1.2.3"
         );
+    }
+
+    #[test]
+    fn a_failed_update_says_what_kind_of_failure_not_what_the_server_said() {
+        let answered = "Download request failed with status: 503 <html>proxy-7f3a</html>";
+        let message = failure(
+            "keefast couldn't download the update",
+            &tauri_plugin_updater::Error::Network(answered.to_owned()),
+        );
+        assert_eq!(
+            message,
+            "keefast couldn't download the update: the update server can't be reached, or \
+             didn't answer."
+        );
+        assert!(!message.contains("proxy-7f3a"));
     }
 }

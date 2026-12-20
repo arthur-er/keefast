@@ -15,7 +15,7 @@ import type {
 import { command, MockError, notFound } from "../command";
 import type { MockContext } from "../context";
 import type { MockEntry, MockGroup, MockVault } from "../data";
-import { descendants, fieldViews, group, icon, inBin, keepHistory, monogram, now, onList } from "../model";
+import { descendants, fieldViews, group, groupHidingFromBrowsers, icon, inBin, keepHistory, monogram, now, onList } from "../model";
 import { facetsOf, listLabel } from "../plugins";
 import { parseQuery, type Searchable, searchEntry } from "../search";
 import { estimateStrength } from "./generator";
@@ -273,6 +273,7 @@ export function entryCommands(ctx: MockContext) {
         historyCount: e.history.length,
         rememberedAccess: e.access,
         hiddenFromBrowser: e.hiddenFromBrowser ?? false,
+        groupHidingFromBrowser: groupHidingFromBrowsers(v, e.group),
         groupPath: groupPath(v, e.group),
         deletesForGood: !v.recycleBin || !v.recycleBinEnabled || inBin(v, e.group),
       };

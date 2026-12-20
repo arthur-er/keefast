@@ -7,12 +7,15 @@ export function Switch({
   checked,
   onCheckedChange,
   label,
+  describedBy,
   disabled,
   className,
 }: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   label: string;
+  /** The id of the text that explains the switch, which screen readers say after its label. */
+  describedBy?: string;
   disabled?: boolean;
   className?: string;
 }) {
@@ -22,6 +25,7 @@ export function Switch({
       onCheckedChange={onCheckedChange}
       disabled={disabled}
       aria-label={label}
+      aria-describedby={describedBy}
       className={cn("switch focus-visible:outline-none focus-visible:shadow-[var(--ring)]", checked && "is-on", className)}
     />
   );
