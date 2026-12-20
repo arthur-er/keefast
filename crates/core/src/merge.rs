@@ -5,6 +5,9 @@
 //! - The losing version of an Entry goes to its history, and the histories of both versions are
 //!   united, with versions modified at the same time counted once.
 //! - The most recent move of an Entry or Group (its `LocationChanged`) decides where it ends up.
+//!   Where two versions each moved a Group into the other, or several in a ring, the later
+//!   moves are kept, on equal times the move of the Group with the lower UUID, and a Group whose
+//!   move would leave the Groups no longer one tree goes where the other version has it.
 //! - `DeletedObjects` deletes what the other version deleted, unless it was modified after the
 //!   deletion. A deleted Group that still holds anything is kept.
 //! - When both versions have a Recycle Bin, as two copies that each deleted something before
@@ -121,9 +124,16 @@ impl Vault {
             binaries: HashMap::new(),
             added: HashSet::new(),
             chosen: None,
+            places: HashMap::new(),
             summary: MergeSummary::default(),
         };
         merge.group_properties(other.root_group(), root);
+        // Every Group's place is settled from both versions as they were before anything
+        // moves, then the source's new Groups are added and every Group is put in its place,
+        // before the Entries and Group properties are merged.
+        merge.places = merge.places(root);
+        merge.add_groups(other.root_group(), root);
+        merge.arrange();
         merge.group(other.root_group(), root);
         // Before deletions: a Recycle Bin chosen over another stays even if a version recorded
         // it deleted when it lost an earlier Merge, so that copies choosing apart converge.
@@ -145,6 +155,18 @@ impl Vault {
     }
 }
 
+/// Where a Group is: the UUID of the Group holding it, and when it was moved there, its
+/// `LocationChanged`.
+type Spot = (Uuid, Option<Timestamp>);
+
+/// A Group the two versions hold in different Groups: `later` where the version that moved it
+/// last has it, `earlier` where the other has it.
+struct Place {
+    id: Uuid,
+    later: Spot,
+    earlier: Spot,
+}
+
 struct Merge<'a> {
     target: &'a mut Vault,
     source: &'a Vault,
@@ -154,18 +176,23 @@ struct Merge<'a> {
     added: HashSet<Uuid>,
     /// The Recycle Bin this Merge chose over another, which a deletion record doesn't delete.
     chosen: Option<Uuid>,
+    /// Where each Group goes, by [`Self::places`].
+    places: HashMap<Uuid, Spot>,
     summary: MergeSummary,
 }
 
 impl Merge<'_> {
     /// Merges what the source Group holds into the target Group with UUID `into`, parents
-    /// before children, so every Group an Entry or Group is merged into exists by then.
+    /// before children. Every Group is already where it goes, by [`Self::arrange`].
     fn group(&mut self, source: &Element, into: Uuid) {
         for child in source.elements() {
             match child.name.as_str() {
                 "Entry" => self.entry(child, into),
                 "Group" => {
-                    if let Some(id) = self.subgroup(child, into) {
+                    if let Some(id) = id(child)
+                        && self.group_path(id).is_some()
+                    {
+                        self.group_properties(child, id);
                         self.group(child, id);
                     }
                 }
@@ -244,33 +271,120 @@ impl Merge<'_> {
         set_location(self.target.at_mut(&path), location);
     }
 
-    /// Merges a Group's own properties, adding it under `parent` if the target doesn't have
-    /// it, and returns its UUID.
-    fn subgroup(&mut self, source: &Element, parent: Uuid) -> Option<Uuid> {
-        let id = id(source)?;
-        let Ok(path) = self.target.path_to(Kind::Group, id) else {
-            let mut group = source.clone();
-            group.children.retain(|node| !is_item(node));
-            let to = self.group_path(parent)?;
-            push(self.target.at_mut(&to), group);
-            self.added.insert(id);
-            self.summary.groups_added += 1;
-            return Some(id);
-        };
-        if !path.is_empty()
-            && self.moved_later(source, &path, parent)
-            && let Some(to) = self.group_path(parent)
-            // Moved into itself by the target meanwhile: the Group stays where it is.
-            && !to.starts_with(&path)
-        {
-            let group = self.target.take(&path);
-            if let Some(to) = self.group_path(parent) {
+    /// Adds the Groups below the source Group that the target doesn't have, under the target
+    /// Group with UUID `into`, parents before children, without what they hold.
+    fn add_groups(&mut self, source: &Element, into: Uuid) {
+        for child in source.children_named("Group") {
+            let Some(id) = id(child) else {
+                continue;
+            };
+            if self.group_path(id).is_none() {
+                let Some(to) = self.group_path(into) else {
+                    continue;
+                };
+                let mut group = child.clone();
+                group.children.retain(|node| !is_item(node));
                 push(self.target.at_mut(&to), group);
+                self.added.insert(id);
+                self.summary.groups_added += 1;
+            }
+            self.add_groups(child, id);
+        }
+    }
+
+    /// Where each Group of either version goes, so that the Groups form one tree that both
+    /// ways round of the Merge agree on, even when two versions each moved a Group into the
+    /// other, or several in a ring.
+    ///
+    /// A Group both versions hold in different Groups goes where the version that moved it
+    /// last has it, as [`Self::moved_later`] decides, unless the Groups moved later than it
+    /// leave no way then to put every Group in one tree: then it goes where the other version
+    /// has it, timed as there, as if its move had not happened. Groups are taken latest move
+    /// first, by their `LocationChanged`, and on equal times the lower UUID first, so where
+    /// moves cross the later move is kept. Every Group ends up where one version has it.
+    fn places(&self, root: Uuid) -> HashMap<Uuid, Spot> {
+        let ours = parents(self.target.root_group(), root);
+        let theirs = parents(self.source.root_group(), root);
+        let mut places = HashMap::new();
+        let mut open: Vec<Place> = Vec::new();
+        let only_theirs = theirs.keys().filter(|id| !ours.contains_key(id));
+        for &id in ours.keys().chain(only_theirs) {
+            if id == root {
+                continue;
+            }
+            match (ours.get(&id), theirs.get(&id)) {
+                (Some(&(our_parent, ours_moved)), Some(&(their_parent, theirs_moved)))
+                    if our_parent != their_parent =>
+                {
+                    let (ours, theirs) = ((our_parent, ours_moved), (their_parent, theirs_moved));
+                    let theirs_later = self.target.path_to(Kind::Group, id).is_ok_and(|target| {
+                        self.source.path_to(Kind::Group, id).is_ok_and(|source| {
+                            self.moved_later(self.source.at(&source), &target, their_parent)
+                        })
+                    });
+                    let (later, earlier) = if theirs_later {
+                        (theirs, ours)
+                    } else {
+                        (ours, theirs)
+                    };
+                    open.push(Place { id, later, earlier });
+                }
+                (Some(&(parent, ours_moved)), Some(&(_, theirs_moved))) => {
+                    places.insert(id, (parent, ours_moved.max(theirs_moved)));
+                }
+                (Some(&spot), None) | (None, Some(&spot)) => {
+                    places.insert(id, spot);
+                }
+                (None, None) => {}
+            }
+        }
+        open.sort_by(|a, b| b.later.1.cmp(&a.later.1).then(a.id.cmp(&b.id)));
+        // Each version's own tree is one, so there is a way at the start, and each Group taken
+        // keeps one.
+        for (index, place) in open.iter().enumerate() {
+            places.insert(place.id, place.later);
+            if !one_tree(root, &places, &open[index + 1..]) {
+                places.insert(place.id, place.earlier);
+            }
+        }
+        places
+    }
+
+    /// Moves every Group of the target that isn't where `places` puts it there, with what it
+    /// holds. Groups go in order of how deep they end up, so the Group each goes into is in
+    /// its own place by then and never inside the one moving.
+    fn arrange(&mut self) {
+        let places = &self.places;
+        let depth = |id: Uuid| {
+            std::iter::successors(Some(id), |at| places.get(at).map(|&(parent, _)| parent)).count()
+        };
+        let mut moves: Vec<(usize, Uuid, Uuid)> = places
+            .iter()
+            .map(|(&id, &(parent, _))| (id, parent))
+            .filter(|&(id, parent)| {
+                self.group_path(id)
+                    .is_some_and(|path| self.target.parent_of(&path) != Some(parent))
+            })
+            .map(|(id, parent)| (depth(id), id, parent))
+            .collect();
+        moves.sort();
+        for (_, id, parent) in moves {
+            let (Some(from), Some(to)) = (self.group_path(id), self.group_path(parent)) else {
+                continue;
+            };
+            if from.is_empty() || to.starts_with(&from) {
+                continue;
+            }
+            let group = self.target.take(&from);
+            // Taking the Group out shifted what came after it.
+            let to = self
+                .group_path(parent)
+                .expect("the Group moved into is still there");
+            push(self.target.at_mut(&to), group);
+            if !self.added.contains(&id) {
                 self.summary.groups_moved += 1;
             }
         }
-        self.group_properties(source, id);
-        Some(id)
     }
 
     /// Takes the source Group's name, icon and other properties if it was modified later,
@@ -280,7 +394,10 @@ impl Merge<'_> {
             return;
         };
         let target = self.target.at(&path);
-        let location = time(source, "LocationChanged").max(time(target, "LocationChanged"));
+        let location = match self.places.get(&id) {
+            Some(&(_, moved)) => moved,
+            None => time(source, "LocationChanged").max(time(target, "LocationChanged")),
+        };
         if modified(source) > modified(target) {
             let target = self.target.at_mut(&path);
             // The Group stays the Group it is. A Group matched by UUID has the same one in
@@ -689,6 +806,48 @@ fn add_versions(
         .chain(entries.into_iter().map(Node::Element))
         .collect();
     limits.trim(history);
+}
+
+/// Every Group below `group`, with the UUID of the Group holding it and when it was moved
+/// there. `group` counts as the Group `root`: a version's root Group is the target's. A Group
+/// without a valid UUID is left out with what it holds, as a Merge leaves it out.
+fn parents(group: &Element, root: Uuid) -> HashMap<Uuid, Spot> {
+    fn walk(group: &Element, parent: Uuid, found: &mut HashMap<Uuid, Spot>) {
+        for child in group.children_named("Group") {
+            if let Some(id) = id(child) {
+                found
+                    .entry(id)
+                    .or_insert((parent, time(child, "LocationChanged")));
+                walk(child, id, found);
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    walk(group, root, &mut found);
+    found
+}
+
+/// Whether every Group can hang from the root Group in one tree, with the Groups in `places`
+/// where it says and those `open` in either of their two places.
+fn one_tree(root: Uuid, places: &HashMap<Uuid, Spot>, open: &[Place]) -> bool {
+    let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let spots = places.iter().map(|(&id, &(parent, _))| (id, parent));
+    let either = open
+        .iter()
+        .flat_map(|place| [(place.id, place.later.0), (place.id, place.earlier.0)]);
+    for (id, parent) in spots.chain(either) {
+        children.entry(parent).or_default().push(id);
+    }
+    let mut reached = HashSet::from([root]);
+    let mut queue = vec![root];
+    while let Some(group) = queue.pop() {
+        for &child in children.get(&group).into_iter().flatten() {
+            if reached.insert(child) {
+                queue.push(child);
+            }
+        }
+    }
+    reached.len() == places.len() + open.len() + 1
 }
 
 /// The earlier versions in an Entry's history.
