@@ -77,6 +77,7 @@ no component, so they find no facets.
   __keefastMock.simulate("dropbox-disconnected") // no Dropbox account: Open from Dropbox asks to connect
   __keefastMock.simulate("sync-offline") // Dropbox Vaults offline (or "sync-error")
   __keefastMock.simulate("browserError") // browser integration failed to set up (also "browserNone", "browserServed")
+  __keefastMock.simulate("browserHiddenGroup") // Finance hides its Entries from browsers
   __keefastMock.simulate("configError") // the app config could not be saved
   __keefastMock.simulate("agentPrompt") // an Agent asks to use an Entry (also "agentPrompt-shell", "-http", "-reveal", "-alwaysAsk", "-many")
   // Plugins: what "Install a Plugin…" (Settings → Plugins, or the palette) picks next

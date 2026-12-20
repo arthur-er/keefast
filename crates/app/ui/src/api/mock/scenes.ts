@@ -29,6 +29,7 @@ export type MockScene =
   | "browserError"
   | "browserNone"
   | "browserServed"
+  | "browserHiddenGroup"
   | "configError"
   | "noTray"
   | "launched"
@@ -428,6 +429,13 @@ export function createSimulate(ctx: MockContext) {
         for (const v of ctx.state.vaults) {
           if (v.sync) continue;
           v.unwatched = "keefast isn't told when the Vault file changes elsewhere: the OS can't watch its folder, as on some network drives.";
+        }
+        break;
+      case "browserHiddenGroup":
+        // Finance hides its Entries from browsers, as KeePassXC's Group setting does.
+        for (const v of open) {
+          const finance = v.groups.find((g) => g.name === "Finance");
+          if (finance) finance.hidesFromBrowsers = true;
         }
         break;
       case "browserError":

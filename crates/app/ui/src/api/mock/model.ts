@@ -32,6 +32,15 @@ export function group(v: MockVault, id: string): MockGroup {
   return g;
 }
 
+/** The name of the Group hiding the Entries of `groupId` from browsers: the nearest of it and the
+ * Groups above that says, when that one hides them, as the backend reads `BrowserHideEntry`. */
+export function groupHidingFromBrowsers(v: MockVault, groupId: string): string | null {
+  for (let g: MockGroup | undefined = group(v, groupId); g; g = v.groups.find((x) => x.id === g!.parent)) {
+    if (g.hidesFromBrowsers !== undefined) return g.hidesFromBrowsers ? g.name : null;
+  }
+  return null;
+}
+
 export function inBin(v: MockVault, groupId: string): boolean {
   for (let g: MockGroup | undefined = group(v, groupId); g; g = v.groups.find((x) => x.id === g!.parent)) {
     if (g.id === v.recycleBin) return true;
