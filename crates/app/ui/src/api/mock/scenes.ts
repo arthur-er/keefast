@@ -93,7 +93,7 @@ export function createSimulate(ctx: MockContext) {
         url: "https://keefast.home.example:7807",
         trustsOwnCertificate: true,
         state: "disconnected",
-        problem: "can't reach https://keefast.home.example:7807: Connection refused",
+        problem: "can't reach https://keefast.home.example:7807: nothing is listening there",
       },
     ];
   }
