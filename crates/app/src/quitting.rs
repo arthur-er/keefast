@@ -3,6 +3,12 @@
 //! Quit, the `quit` command (Ctrl Q, and "Quit keefast" in the command palette), and any exit
 //! Tauri is asked for (`RunEvent::ExitRequested`).
 //!
+//! The Entry editor's draft lives in the UI, which tells the core when it has one
+//! ([`AppCore::set_editor_draft`]). So Rust, which decides every way out, asks about the draft
+//! in the same question as unsaved Vaults: one question, even for the ways out the UI never
+//! sees (the Tray, the window's close button, the OS), and with no round trip to a window that
+//! may be hidden.
+//!
 //! The Workspace decides as it does for locking a Vault with unsaved changes (ADR 0004): with
 //! autosave on they are saved first, and otherwise, or when a save fails, the user is asked to
 //! save or discard them, or not to quit (`pendingQuit` in the snapshot, answered with
@@ -57,6 +63,19 @@ impl AppCore {
     pub fn answer_quit(self: &Arc<Self>, answer: UnsavedQuit) {
         let saves = self.update(|workspace| workspace.answer_quit(answer));
         self.run_saves(saves, Failures::Announce);
+    }
+
+    /// The Entry editor says whether it holds a draft. Nobody is told unless quitting waits for
+    /// an answer, which now asks about the draft, or not, or may go ahead: the editor's every
+    /// change of heart needn't reload the UI's snapshot.
+    pub fn set_editor_draft(&self, draft: Option<String>) {
+        let quitting = self.update_quietly(|workspace| {
+            workspace.set_editor_draft(draft);
+            workspace.is_quit_requested()
+        });
+        if quitting {
+            self.update(|_| ());
+        }
     }
 
     /// Called after every change and every save: brings the window to the front when quitting
@@ -268,7 +287,7 @@ mod tests {
         assert_eq!(h.quits(), 0);
         // The window comes to the front for the question, out of the Tray if it was hidden.
         assert_eq!(h.fronts(), 1);
-        assert_eq!(h.core.read(Workspace::pending_quit), [h.vault]);
+        assert_eq!(h.core.read(Workspace::pending_quit).vaults, [h.vault]);
     }
 
     #[test]
@@ -298,7 +317,7 @@ mod tests {
         assert_eq!(h.quits(), 0);
         assert_eq!(h.save_failures(), 1);
         assert!(h.unsaved());
-        assert_eq!(h.core.read(Workspace::pending_quit), [h.vault]);
+        assert_eq!(h.core.read(Workspace::pending_quit).vaults, [h.vault]);
     }
 
     #[test]
@@ -369,5 +388,172 @@ mod tests {
         release.send(()).unwrap();
         h.settle();
         assert_eq!(h.quits(), 1);
+    }
+
+    /// What the question about quitting asks of the Entry editor's draft, if anything.
+    fn asked_draft(h: &Harness) -> Option<String> {
+        h.core.read(Workspace::pending_quit).draft
+    }
+
+    fn changes_told(h: &Harness) -> usize {
+        let events = h.recorder.events.lock().unwrap();
+        events
+            .iter()
+            .filter(|event| matches!(event, AppEvent::WorkspaceChanged(_)))
+            .count()
+    }
+
+    // Ctrl Q and "Quit keefast" (the `quit` command), the Tray's Quit and any exit Tauri is asked
+    // for each call `request_quit`; closing the window goes through `tray::close_window`.
+
+    #[test]
+    fn quitting_with_a_dirty_entry_editor_draft_asks_in_the_window_first() {
+        let h = harness();
+        h.core.set_editor_draft(Some("GitHub".into()));
+
+        h.core.request_quit();
+
+        assert_eq!(h.quits(), 0);
+        assert_eq!(h.fronts(), 1);
+        assert_eq!(asked_draft(&h).as_deref(), Some("GitHub"));
+    }
+
+    #[test]
+    fn closing_the_window_with_close_to_tray_off_asks_about_the_draft() {
+        let h = harness();
+        h.core
+            .update(|workspace| workspace.set_close_to_tray(false));
+        h.core.set_editor_draft(Some(String::new()));
+
+        let action = crate::tray::close_window(&h.core, true);
+
+        assert_eq!(action, crate::tray::CloseAction::Quit);
+        assert_eq!(h.quits(), 0);
+        assert_eq!(h.fronts(), 1);
+        assert_eq!(asked_draft(&h).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn closing_the_window_to_the_tray_keeps_the_draft_and_asks_nothing() {
+        let h = harness();
+        h.core.update(|workspace| workspace.set_close_to_tray(true));
+        h.core.set_editor_draft(Some("GitHub".into()));
+
+        let action = crate::tray::close_window(&h.core, true);
+
+        assert_eq!(action, crate::tray::CloseAction::Hide);
+        assert!(!h.core.read(Workspace::is_quit_requested));
+        assert_eq!(h.quits(), 0);
+        assert_eq!(h.fronts(), 0);
+    }
+
+    #[test]
+    fn with_a_draft_and_unsaved_changes_quitting_asks_once() {
+        let h = harness();
+        h.edit();
+        h.core.set_editor_draft(Some("GitHub".into()));
+
+        h.core.request_quit();
+
+        assert_eq!(h.fronts(), 1);
+        let question = h.core.read(Workspace::pending_quit);
+        assert_eq!(question.vaults, [h.vault]);
+        assert_eq!(question.draft.as_deref(), Some("GitHub"));
+        // Discarding answers for both.
+        h.core.answer_quit(UnsavedQuit::Discard);
+        assert_eq!(h.quits(), 1);
+    }
+
+    #[test]
+    fn cancelling_keeps_keefast_running_with_the_draft() {
+        let h = harness();
+        h.core.set_editor_draft(Some("GitHub".into()));
+        h.core.request_quit();
+
+        h.core.answer_quit(UnsavedQuit::Cancel);
+
+        assert_eq!(h.quits(), 0);
+        assert_eq!(asked_draft(&h), None);
+        // The draft is still there: the next quit asks about it again.
+        h.core.request_quit();
+        assert_eq!(asked_draft(&h).as_deref(), Some("GitHub"));
+        assert_eq!(h.fronts(), 2);
+    }
+
+    #[test]
+    fn discarding_the_draft_exits() {
+        let h = harness();
+        h.core.set_editor_draft(Some("GitHub".into()));
+        h.core.request_quit();
+
+        h.core.answer_quit(UnsavedQuit::Discard);
+
+        assert_eq!(h.quits(), 1);
+    }
+
+    #[test]
+    fn saving_with_a_draft_saves_the_vault_and_exits_without_the_draft() {
+        let h = harness();
+        h.edit();
+        h.core.set_editor_draft(Some("GitHub".into()));
+        h.core.request_quit();
+
+        h.core.answer_quit(UnsavedQuit::Save);
+        h.settle();
+
+        assert!(!h.unsaved());
+        assert_eq!(h.quits(), 1);
+    }
+
+    #[test]
+    fn a_closed_editor_lets_keefast_quit_at_once() {
+        let h = harness();
+        h.core.set_editor_draft(Some("GitHub".into()));
+        h.core.set_editor_draft(None);
+
+        h.core.request_quit();
+
+        assert_eq!(h.quits(), 1);
+        assert_eq!(h.fronts(), 0);
+    }
+
+    #[test]
+    fn the_draft_reaches_the_ui_only_while_quitting_waits() {
+        let h = harness();
+        let before = changes_told(&h);
+
+        h.core.set_editor_draft(Some("GitHub".into()));
+        assert_eq!(changes_told(&h), before);
+
+        // A draft that appears while quitting waits for a save is asked about.
+        h.edit();
+        let release = h.storage.hold();
+        let save = h
+            .core
+            .update(|workspace| workspace.begin_save(h.vault).unwrap());
+        h.core.run_saves(vec![save], Failures::Quiet);
+        h.core.set_editor_draft(None);
+        h.core.request_quit();
+        assert_eq!(h.fronts(), 0);
+        let told = changes_told(&h);
+        h.core.set_editor_draft(Some("GitHub".into()));
+        assert_eq!(changes_told(&h), told + 1);
+        assert_eq!(h.fronts(), 1);
+
+        release.send(()).unwrap();
+        h.settle();
+        assert_eq!(h.quits(), 0);
+    }
+
+    #[test]
+    fn locking_never_waits_on_the_draft() {
+        let h = harness();
+        h.core.set_editor_draft(Some("GitHub".into()));
+
+        h.core
+            .lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+
+        assert!(h.core.read(|workspace| workspace.vault(h.vault).is_none()));
+        assert_eq!(h.fronts(), 0);
     }
 }

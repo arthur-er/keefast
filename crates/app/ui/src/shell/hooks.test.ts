@@ -32,6 +32,7 @@ describe("hasPendingRequest", () => {
   });
 
   it("holds the screens' keys behind quitting with unsaved changes", () => {
-    expect(hasPendingRequest({ ...idle, pendingQuit: { vaults: [{ vault: 0, vaultName: "Personal" }] } })).toBe(true);
+    expect(hasPendingRequest({ ...idle, pendingQuit: { vaults: [{ vault: 0, vaultName: "Personal" }], draft: null } })).toBe(true);
+    expect(hasPendingRequest({ ...idle, pendingQuit: { vaults: [], draft: "GitHub" } })).toBe(true);
   });
 });

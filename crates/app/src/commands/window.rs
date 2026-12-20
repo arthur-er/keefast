@@ -1,6 +1,6 @@
 //! Quitting keefast, which closing its window doesn't do with Close to tray on (ADR 0013), the
-//! answer to quitting with unsaved changes (`crate::quitting`), and files dropped on the window
-//! as a whole (`crate::dropped`).
+//! answer to quitting with unsaved changes and the Entry editor's draft that quitting asks about
+//! (`crate::quitting`), and files dropped on the window as a whole (`crate::dropped`).
 
 use keefast_workspace::UnsavedQuit;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ macro_rules! commands {
             quit,
             open_dropped_files,
             answer_quit,
+            set_editor_draft,
         ] $($chain)*)
     };
 }
@@ -38,9 +39,10 @@ pub async fn quit(core: Core<'_>) -> ApiResult<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum QuitAnswer {
-    /// Save the changes, then quit. If a save fails, keefast doesn't quit and asks again.
+    /// Save the Vaults' changes, then quit. If a save fails, keefast doesn't quit and asks
+    /// again. The Entry editor's draft is lost: only its Done saves it.
     Save,
-    /// Quit without saving: the changes are lost.
+    /// Quit without saving: the changes asked about are lost, the editor's draft with them.
     Discard,
     /// Don't quit.
     Cancel,
@@ -55,6 +57,17 @@ pub async fn answer_quit(core: Core<'_>, answer: QuitAnswer) -> ApiResult<()> {
         QuitAnswer::Discard => UnsavedQuit::Discard,
         QuitAnswer::Cancel => UnsavedQuit::Cancel,
     });
+    Ok(())
+}
+
+/// Says whether the Entry editor holds changes not yet in a Vault: the title of the Entry it
+/// edits (empty for a new Entry), or `None` once it holds none. Every way of quitting asks about
+/// them, in the one question about unsaved changes (`pendingQuit`); locking doesn't wait for
+/// them (ADR 0004).
+#[tauri::command]
+#[specta::specta]
+pub async fn set_editor_draft(core: Core<'_>, draft: Option<String>) -> ApiResult<()> {
+    core.set_editor_draft(draft);
     Ok(())
 }
 

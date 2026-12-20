@@ -35,6 +35,11 @@ export interface MockState {
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
    * quit, so once nothing is unsaved the mock just stops waiting. */
   quitAsked: boolean;
+  /** The Entry editor's draft, by its Entry's title (empty for a new Entry), while it holds
+   * changes not yet in a Vault. Quitting asks about it until the user answers. */
+  editorDraft: string | null;
+  /** Whether the user answered quitting knowing the draft is lost. */
+  draftGivenUp: boolean;
   pendingPairing: { id: number; vault: number } | null;
   pendingAccess: { id: number; site: string; formSite: string | null; entries: [number, string][]; asked: number } | null;
   pendingLogin: {
@@ -108,6 +113,8 @@ export function initialState(): MockState {
     pendingLock: null,
     keyFiles: new Map(),
     quitAsked: false,
+    editorDraft: null,
+    draftGivenUp: false,
     pendingPairing: null,
     pendingAccess: null,
     pendingLogin: null,

@@ -249,12 +249,16 @@ pub struct PendingLock {
     pub closing: bool,
 }
 
-/// The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
-/// don't quit (`answer_quit`).
+/// The user asked to quit, and these Vaults have unsaved changes, or the Entry editor holds a
+/// draft: save the Vaults, discard the changes, or don't quit (`answer_quit`). Saving the Vaults
+/// loses the draft too: only the editor's Done saves it.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingQuit {
     pub vaults: Vec<UnsavedVault>,
+    /// The Entry editor's draft (`set_editor_draft`), by the title of the Entry it edits: empty
+    /// for a new Entry.
+    pub draft: Option<String>,
 }
 
 /// A Vault with unsaved changes, as quitting asks about it.
@@ -497,9 +501,11 @@ pub fn snapshot(workspace: &Workspace, revision: u32) -> WorkspaceSnapshot {
             closing: workspace.vault(vault).is_some_and(|open| open.is_closing()),
         }),
         pending_quit: Some(workspace.pending_quit())
-            .filter(|vaults| !vaults.is_empty())
-            .map(|vaults| PendingQuit {
-                vaults: vaults
+            .filter(|question| !question.is_empty())
+            .map(|question| PendingQuit {
+                draft: question.draft,
+                vaults: question
+                    .vaults
                     .into_iter()
                     .map(|vault| UnsavedVault {
                         vault: vault.into(),
