@@ -1391,7 +1391,7 @@ async fn with_no_approver_online_a_resolve_of_an_always_ask_entry_answers_not_ap
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_prompts_and_stalls_nothing()
  {
-    use keefast_agent::gateway::MAX_WAITING_RESOLVES;
+    use keefast_agent::MAX_WAITING_PROMPTS;
     const FLOOD: usize = 40;
     let served = Served::unlocked().await;
     let github = served.always_ask("GitHub").await;
@@ -1400,15 +1400,14 @@ async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_pro
 
     let flood: Vec<_> = (0..FLOOD).map(|_| served.resolve_later(&github)).collect();
     let mut prompts = Vec::new();
-    for _ in 0..MAX_WAITING_RESOLVES {
+    for _ in 0..MAX_WAITING_PROMPTS {
         let (event, prompt) = stream.next().await;
         assert_eq!(event, "prompt");
         prompts.push(prompt["id"].clone());
     }
     // Every resolve past the cap is refused at once, while the others wait.
     let flooded = std::time::Instant::now();
-    while flood.iter().filter(|resolve| resolve.is_finished()).count()
-        < FLOOD - MAX_WAITING_RESOLVES
+    while flood.iter().filter(|resolve| resolve.is_finished()).count() < FLOOD - MAX_WAITING_PROMPTS
         && flooded.elapsed() < std::time::Duration::from_secs(10)
     {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1453,8 +1452,8 @@ async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_pro
             .filter(|(_, body)| body["reason"] == reason)
             .count()
     };
-    assert_eq!(reasons("denied"), MAX_WAITING_RESOLVES);
-    assert_eq!(reasons("too_many_waiting"), FLOOD - MAX_WAITING_RESOLVES);
+    assert_eq!(reasons("denied"), MAX_WAITING_PROMPTS);
+    assert_eq!(reasons("too_many_waiting"), FLOOD - MAX_WAITING_PROMPTS);
     for (status, body) in &answered {
         let expected = if body["reason"] == "denied" {
             StatusCode::FORBIDDEN
@@ -1464,7 +1463,7 @@ async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_pro
         assert_eq!(*status, expected, "{body}");
     }
     // The Approver was shown only the waiting ones: the next events are their dismissals.
-    for _ in 0..MAX_WAITING_RESOLVES {
+    for _ in 0..MAX_WAITING_PROMPTS {
         assert_eq!(stream.next().await.0, "dismissed");
     }
     let too_many = served
@@ -1478,7 +1477,7 @@ async fn a_gateway_flooding_resolves_of_an_always_ask_entry_shows_only_a_few_pro
                     )
         })
         .count();
-    assert_eq!(too_many, FLOOD - MAX_WAITING_RESOLVES);
+    assert_eq!(too_many, FLOOD - MAX_WAITING_PROMPTS);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1692,21 +1691,21 @@ async fn a_gateways_change_to_an_always_ask_login_asks_as_its_resolve_does() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateways_writes_and_resolves_share_its_cap_on_waiting_prompts() {
-    use keefast_agent::gateway::MAX_WAITING_RESOLVES;
+    use keefast_agent::MAX_WAITING_PROMPTS;
     let served = Served::unlocked().await;
     let shop = served.always_ask_login().await;
     let (laptop, mut stream) = served.approver("laptop").await;
 
     // Half resolves, half writes, all waiting: a cap of the writes' own would let the next
     // write through, and one of the resolves' own the next resolve.
-    let waiting: Vec<_> = (0..MAX_WAITING_RESOLVES)
+    let waiting: Vec<_> = (0..MAX_WAITING_PROMPTS)
         .map(|n| match n % 2 {
             0 => served.resolve_later_as(&served.writer, &shop),
             _ => served.patch_later(&shop),
         })
         .collect();
     let mut prompts = Vec::new();
-    for _ in 0..MAX_WAITING_RESOLVES {
+    for _ in 0..MAX_WAITING_PROMPTS {
         prompts.push(stream.next().await.1["id"].clone());
     }
     let (write, write_body) = served.patch_later(&shop).await.unwrap();

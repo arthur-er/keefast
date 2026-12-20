@@ -14,8 +14,8 @@
 //! them wins, and the others are told to dismiss the prompt. With none connected, a use that
 //! would ask is refused at once, so an Agent fails fast instead of hanging.
 //!
-//! [`Approver::ask_as`] asks for one asker, such as a Gateway pairing: at most so many of its
-//! prompts wait at once, each for as long as it says (never longer than the hub's timeout, which
+//! [`Approver::ask_as`] asks for one asker, a pairing of either kind: at most so many of its
+//! prompts wait at once ([`MAX_WAITING_PROMPTS`]), each for as long as it says (never longer than the hub's timeout, which
 //! is what an Approver's countdown shows), and it can [`CallOff`] its prompt when it goes away,
 //! which withdraws it from every Approver.
 //!
@@ -52,6 +52,13 @@ pub const MAX_ACTIVITY_LINES: usize = 10_000;
 
 /// How long a prompt waits for an answer before the use is denied.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How many of one pairing's prompts may wait for the user at once: an Agent pairing's uses,
+/// reveals and writes, or a Gateway pairing's resolves and writes. A `run` that names several
+/// Entries asks about them one after another, so it holds one at a time, and a chat gateway asks
+/// for a few people at once. Past this, a use that would ask is refused at once, and nobody is
+/// shown it, so a pairing can neither flood an Approver with prompts nor hold the host's threads.
+pub const MAX_WAITING_PROMPTS: usize = 4;
 
 /// What an Approver is asked: may this pairing use this Entry's secret for this command, or,
 /// for a Gateway pairing, resolve its value?
