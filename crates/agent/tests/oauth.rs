@@ -348,8 +348,14 @@ struct ApproverStream {
 }
 
 impl ApproverStream {
-    /// The next event: its name and its JSON.
+    /// The next event, its name and its JSON, within [`STEP_LIMIT`]. The limit is on the event,
+    /// not on each chunk: the server sends a keep-alive comment every 15 s, which would restart
+    /// a per-chunk limit of 15 s or more for ever.
     async fn next(&mut self) -> (String, Value) {
+        within_limit("the Approver stream's next event", self.next_unlimited()).await
+    }
+
+    async fn next_unlimited(&mut self) -> (String, Value) {
         loop {
             if let Some(end) = self.buffer.find("\n\n") {
                 let block: String = self.buffer.drain(..end + 2).collect();
@@ -366,7 +372,9 @@ impl ApproverStream {
                 }
                 return (field("event:"), serde_json::from_str(&data).unwrap());
             }
-            let chunk = within_limit("the Approver stream's next event", self.response.chunk())
+            let chunk = self
+                .response
+                .chunk()
                 .await
                 .unwrap()
                 .expect("the stream stays open");
@@ -376,7 +384,8 @@ impl ApproverStream {
 }
 
 /// How long one step of a test may take: a request and its answer, reading an answer's body,
-/// an Approver event, an rmcp call. Each is a loopback round trip of milliseconds, so this is
+/// an Approver event, an rmcp call, or a host step the test runs on a blocking task (unlocking,
+/// locking, `pairing approve`, hiding a subgroup). Each takes milliseconds here, so this is
 /// room for a loaded Windows runner rather than an expected wait (#267).
 const STEP_LIMIT: Duration = Duration::from_secs(10);
 
@@ -385,15 +394,18 @@ const STEP_LIMIT: Duration = Duration::from_secs(10);
 async fn within_limit<T>(what: &str, step: impl Future<Output = T>) -> T {
     match tokio::time::timeout(STEP_LIMIT, step).await {
         Ok(done) => done,
-        Err(_) => {
-            let why = format!("{what}: nothing within {} s", STEP_LIMIT.as_secs());
-            // Straight to stderr as well as in the panic, which the test harness holds until the
-            // test ends: a step stuck in a blocking task keeps the runtime's drop, and so the
-            // test, waiting for that task, and only this line would say which step it was.
-            let _ = writeln!(std::io::stderr(), "{why}");
-            panic!("{why}");
-        }
+        Err(_) => over_limit(what),
     }
+}
+
+/// Fails the test because the step `what` took more than [`STEP_LIMIT`].
+fn over_limit(what: &str) -> ! {
+    let why = format!("{what}: nothing within {} s", STEP_LIMIT.as_secs());
+    // Straight to stderr as well as in the panic, which the test harness holds until the test
+    // ends: a step stuck in a blocking task keeps the runtime's drop, and so the test, waiting
+    // for that task, and only this line would say which step it was.
+    let _ = writeln!(std::io::stderr(), "{why}");
+    panic!("{why}");
 }
 
 /// Sends `request` and waits for its answer within [`STEP_LIMIT`], the step named by the
@@ -1022,8 +1034,14 @@ async fn a_desktops_approver_client_hears_the_consent_and_approves_it_with_the_c
     let _client = ApproverClient::start(host.clone(), move |event| {
         let _ = send.send(event);
     });
-    let next = || tokio::task::block_in_place(|| heard.recv_timeout(STEP_LIMIT).unwrap());
-    assert_eq!(next(), ApproverClientEvent::Connected);
+    let next = |what: &str| {
+        tokio::task::block_in_place(|| {
+            heard
+                .recv_timeout(STEP_LIMIT)
+                .unwrap_or_else(|_| over_limit(&format!("the Approver client's {what}")))
+        })
+    };
+    assert_eq!(next("connection"), ApproverClientEvent::Connected);
     let client = served.register("Executor").await;
     let (consent, _) = served.begin(&client).await;
 
@@ -1031,7 +1049,7 @@ async fn a_desktops_approver_client_hears_the_consent_and_approves_it_with_the_c
         id,
         consent: offered,
         seconds_left,
-    } = next()
+    } = next("consent")
     else {
         panic!("expected a consent");
     };
@@ -1054,7 +1072,7 @@ async fn a_desktops_approver_client_hears_the_consent_and_approves_it_with_the_c
     );
     assert_eq!(right, Ok(()));
     assert_eq!(again, Err(AnswerPromptError::Gone));
-    assert_eq!(next(), ApproverClientEvent::Dismissed { id });
+    assert_eq!(next("dismissal"), ApproverClientEvent::Dismissed { id });
     let settings = served.host.agent_settings().unwrap();
     assert!(
         settings
