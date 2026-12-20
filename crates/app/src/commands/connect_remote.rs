@@ -112,11 +112,13 @@ fn request_error(error: RequestError) -> ApiError {
             ErrorKind::NotFound,
             "The host lost track of the pairing request. Nothing was written: connect again.",
         ),
-        RequestError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached. Nothing was written.",
-        )
-        .with_detail(why),
+        RequestError::Unreachable(why) => {
+            agent_hosts::log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached. Nothing was written.",
+            )
+        }
     }
 }
 
@@ -222,8 +224,21 @@ pub fn finish(core: &Arc<AppCore>, home: &Home, id: &str) -> ApiResult<Connected
                 format!("{host_name}: {error}"),
             ));
         }
-        Err(error @ RemoteConnectError::Unknown { .. }) => {
-            return Err(ApiError::new(ErrorKind::Unavailable, error.to_string()));
+        Err(RemoteConnectError::Unknown {
+            why,
+            host,
+            pairing,
+            config,
+        }) => {
+            // Why it went unanswered may be the HTTP client's account, which goes to the log.
+            agent_hosts::log_unreachable(&why);
+            let shown = RemoteConnectError::Unknown {
+                why: "why is in keefast's log".to_owned(),
+                host,
+                pairing,
+                config,
+            };
+            return Err(ApiError::new(ErrorKind::Unavailable, shown.to_string()));
         }
         Err(RemoteConnectError::Config(error)) => return Err(connect_error(error)),
         Err(RemoteConnectError::Request(error)) => return Err(request_error(error)),
@@ -728,6 +743,11 @@ mod tests {
         );
         assert!(
             !error.message.contains("made no pairing"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("why is in keefast's log"),
             "{}",
             error.message
         );
