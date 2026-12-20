@@ -9,6 +9,7 @@ import { api, errorMessage } from "@/api";
 import type { AppSettings, PaneWidthsView } from "@/bindings";
 import { keys, useSettings, useWorkspace } from "@/api/queries";
 import { toast } from "@/kit";
+import { useDrag } from "@/lib/drag";
 import { cn } from "@/lib/utils";
 import { EntryHistoryPage } from "@/screens/entry-history/EntryHistory";
 import { SettingsPage } from "@/screens/settings/SettingsPage";
@@ -54,6 +55,18 @@ export function Shell() {
           </>
         )}
       </div>
+      <DragLabel />
+    </div>
+  );
+}
+
+/** What is being dragged, beside the pointer: an Entry's title, "3 Entries", or a Group's name. */
+function DragLabel() {
+  const drag = useDrag();
+  if (!drag) return null;
+  return (
+    <div className="vb-drag-label" aria-hidden style={{ transform: `translate(${drag.x + 14}px, ${drag.y + 10}px)` }}>
+      {drag.label}
     </div>
   );
 }

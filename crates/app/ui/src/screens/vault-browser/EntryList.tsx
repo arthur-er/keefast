@@ -3,7 +3,7 @@
 // row's title and username (typos and the starts of words too), and names the other places it
 // found the words, such as the notes or a tag, without showing what they hold.
 
-import { type DragEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpDown, ArrowUpToLine, ChevronDown, Copy, CopyPlus,
   ExternalLink, FolderInput, FolderPlus, FolderTree, KeyRound, Palette, Paperclip, Plus, Search, SearchX, SquarePen, Tag, Timer,
@@ -20,6 +20,7 @@ import {
   ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, EntryIcon, Kbd, Menu, MenuContent, MenuItem,
   MenuLabel, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, toast, Tooltip,
 } from "@/kit";
+import { useDragSource } from "@/lib/drag";
 import { SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useAppCommand } from "@/shell/commands";
@@ -37,7 +38,7 @@ import {
   openUrl, restoreEntries, tagEntries,
 } from "./actions";
 import { ColorItems, CONTEXT_MENU, DROPDOWN_MENU, EntryManageItems } from "./EntryMenuItems";
-import { ENTRIES_TYPE, markRange, toggleMark } from "./selection";
+import { markRange, toggleMark } from "./selection";
 import {
   entryKey, FLAT, groupEntries, hidesRecycleBin, isFlat, moveSelection, type Move, sameEntry, spansVaults,
   visibleEntries,
@@ -406,13 +407,13 @@ function EntryRow({
   const { actions } = useShell();
   const colorOf = useTagColor();
   const key = { vault: entry.vault, entry: entry.id };
-  const dragStart = (event: DragEvent) => {
-    // Only the Vaults and UUIDs: a drop in another program gets nothing of the Vault.
-    const dragged = bulk ? bulk.keys : [key];
-    event.dataTransfer.setData(ENTRIES_TYPE, JSON.stringify(dragged));
-    event.dataTransfer.effectAllowed = "move";
+  // The marked Entries when this row is one of them, else this one Entry.
+  const drag = useDragSource(() => {
     if (!bulk) onSelect();
-  };
+    return bulk
+      ? { kind: "entries", entries: bulk.keys, label: entriesCount(bulk.keys.length) }
+      : { kind: "entries", entries: [key], label: entry.title || entriesCount(1) };
+  });
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -422,8 +423,7 @@ function EntryRow({
           aria-selected={many ? marked : undefined}
           data-entry={entryKey(entry)}
           className={cn("C-row", selected && "is-selected", marked && many && "is-marked")}
-          draggable
-          onDragStart={dragStart}
+          {...drag}
           onMouseDown={(event) => onPress(event, "down")}
           onClick={(event) => onPress(event, "click")}
           onContextMenu={() => {
@@ -522,12 +522,8 @@ function RowCopies({ entry }: { entry: EntrySummary }) {
               className="btn ghost sm icon"
               aria-label={`Copy ${what.toLowerCase()} of ${entry.title}`}
               title={`Copy ${what.toLowerCase()}`}
-              draggable={false}
+              onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
-              onDragStart={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
               onClick={(event) => {
                 event.stopPropagation();
                 void copyField(entry.vault, entry.id, { kind }, what);
