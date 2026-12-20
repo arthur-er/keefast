@@ -345,7 +345,7 @@ pub fn install(app: &AppHandle, core: &Arc<AppCore>, updates: &Arc<Updates>) -> 
 }
 
 /// What `doing` met, in keefast's words by kind of failure: the updater's account, which may
-/// hold what the update server answered, goes to the log (ADR 0004 update 2026-12-20). The OS's
+/// hold what the update server answered, goes to stderr (ADR 0004 update 2026-12-20). The OS's
 /// text for a file on this machine may show.
 fn failure(doing: &str, error: &tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error;

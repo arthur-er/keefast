@@ -4,7 +4,7 @@
 //! The message and its detail hold keefast's own words, or what this machine said of a local
 //! failure, such as the OS's text for a file it couldn't read or write. Nothing a server sent
 //! shows: Dropbox's answers and the HTTP client's errors become keefast's words for the kind of
-//! failure, and go to the log as they came (ADR 0004 update 2026-12-20).
+//! failure, and go to stderr as they came (ADR 0004 update 2026-12-20).
 
 use keefast_core::{
     EditError, EncryptionError, GeneratorError, KeyFileError, OpenError, TotpError,
@@ -62,7 +62,7 @@ pub enum ErrorKind {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-/// Writes to keefast's log what the UI isn't shown of a failure: what a server sent, as it came.
+/// Writes to stderr what the UI isn't shown of a failure: what a server sent, as it came.
 pub fn log_unshown(what: impl std::fmt::Display) {
     eprintln!("keefast: {what}");
 }
@@ -318,7 +318,7 @@ impl From<DropboxError> for ApiError {
             _ => ErrorKind::Dropbox,
         };
         // What failed on this machine may show; what Dropbox or the HTTP client said goes to
-        // the log.
+        // stderr.
         let detail = match &error {
             DropboxError::Callback(error) => Some(error.to_string()),
             DropboxError::SecretStore(error) => Some(error.to_string()),
