@@ -15,9 +15,9 @@
 //!   `RecycleBinChanged` records, or on a tie the one with the lower UUID. What the other holds
 //!   moves into it, and the other is deleted.
 //! - An Entry or Group moved at the same time in both versions, to different Groups, goes where
-//!   it is in a Recycle Bin: the two Groups were one Recycle Bin, kept on one side only.
-//!   Outside a Recycle Bin it stays where the target has it, so copies holding something in two
-//!   places at one time can stay apart (ADR 0002, update of 2026-12-19).
+//!   it is in a Recycle Bin when only one place is: the two Groups were one Recycle Bin, kept on
+//!   one side only. Otherwise it goes into the Group with the lower UUID, so that copies
+//!   holding something in two places at one time agree (ADR 0002, update of 2026-12-20).
 //!
 //! There is no conflict to resolve by hand. Like edits, a Merge changes the Vault's XML document
 //! in place and keeps everything keefast doesn't model (ADR 0002).
@@ -64,8 +64,9 @@ pub struct MergeSummary {
     pub entries_deleted: usize,
     pub groups_added: usize,
     pub groups_updated: usize,
-    /// The Group moves the Merge made, each counted: a Group moved and then put back where it
-    /// started, as folding one Recycle Bin into the other can make a Merge do, counts too.
+    /// The Groups the Merge moved that end in another Group than the one they were in: a Group
+    /// moved and then put back where it started, as settling the Groups' places again after
+    /// folding one Recycle Bin into the other can make a Merge do, doesn't count.
     pub groups_moved: usize,
     pub groups_deleted: usize,
     changed: bool,
@@ -113,10 +114,10 @@ impl Vault {
     /// Merges `other`, another version of this Vault, into this one with KeePass's rules (see
     /// the module docs). Merging the same version again changes nothing, unless a Group or
     /// Entry is in different Groups with the same `LocationChanged` in the two: the Recycle Bin
-    /// that tie goes by is read on the target's tree, which the first Merge may have
-    /// rearranged. Either way round gives the same tree, unless such an item stays where each
-    /// target has it, or a Recycle Bin is folded out of a ring of moves; after a fold the two
-    /// copies settle on one tree at their next Merge (ADR 0002, update of 2026-12-19).
+    /// that tie goes by first is read on the target's tree, which the first Merge may have
+    /// rearranged. Either way round gives the same tree, unless a Recycle Bin is folded out of
+    /// a ring of moves; after a fold the two copies settle on one tree at their next Merge
+    /// (ADR 0002, updates of 2026-12-19 and 2026-12-20).
     ///
     /// The Groups a Merge adds to a Group or moves into it end after the Groups the target
     /// already held there, in the order the other version's file has them. Copies that put
@@ -140,14 +141,18 @@ impl Vault {
             chosen: None,
             folded: None,
             places: HashMap::new(),
+            moved: HashSet::new(),
             summary: MergeSummary::default(),
         };
         merge.group_properties(other.root_group(), root);
         // The source's new Groups first, so that what goes in them has somewhere to go. Then
         // the Entries and Groups' properties, on the target's tree as it is, so that a tie
         // between two places of an Entry reads each version's own tree.
+        // Where the target's Groups start, so that a Group the Merge puts back there isn't
+        // counted as moved.
+        let started = parents(merge.target.root_group(), root);
         let mut known = HashSet::from([root]);
-        known.extend(parents(merge.target.root_group(), root).into_keys());
+        known.extend(started.keys());
         merge.add_groups(other.root_group(), root, &mut known);
         merge.group(other.root_group(), root);
         // Every Group's place, settled from both versions, then every Group put there.
@@ -162,6 +167,12 @@ impl Vault {
             merge.places = merge.places(root);
             merge.arrange();
         }
+        // Before deletions, so that a Group moved and then deleted counts as both.
+        let now = parents(merge.target.root_group(), root);
+        let parent = |places: &HashMap<Uuid, Spot>, id| places.get(id).map(|&(parent, _)| parent);
+        merge.summary.groups_moved = (merge.moved.iter())
+            .filter(|id| parent(&started, id) != parent(&now, id))
+            .count();
         merge.deletions();
         merge.meta();
         let mut summary = merge.summary;
@@ -208,6 +219,9 @@ struct Merge<'a> {
     folded: Option<(Uuid, Uuid)>,
     /// Where each Group goes, by [`Self::places`].
     places: HashMap<Uuid, Spot>,
+    /// The target's Groups this Merge moved, which the summary counts where they end in
+    /// another Group than the one they started in.
+    moved: HashSet<Uuid>,
     summary: MergeSummary,
 }
 
@@ -338,7 +352,8 @@ impl Merge<'_> {
     ///
     /// After [`Self::recycle_bins`] folded one Recycle Bin into the other, what the source
     /// holds in the one folded counts as held in the one kept, as the target now holds it, and
-    /// the one folded is gone.
+    /// the one folded is gone; only the tie of two places at one time still reads the source's
+    /// own tree.
     fn places(&self, root: Uuid) -> HashMap<Uuid, Spot> {
         let ours = parents(self.target.root_group(), root);
         let mut theirs = parents(self.source.root_group(), root);
@@ -448,7 +463,7 @@ impl Merge<'_> {
             self.appended.insert(id);
             // A Group the Merge added is where the source has it, which is its only place, so
             // every Group moved here was the target's.
-            self.summary.groups_moved += 1;
+            self.moved.insert(id);
         }
         self.order_appended();
         for (&id, &(_, moved)) in &self.places {
@@ -555,20 +570,28 @@ impl Merge<'_> {
     }
 
     /// Whether the source has the element at `path` in another Group, `parent`, and moved it
-    /// there after the target last moved it. Moved at the same time, it goes where it is in a
-    /// Recycle Bin: a Merge moves what one Recycle Bin held into the other without timing it,
-    /// so a version that hasn't Merged since, or that an older keefast left holding the other
-    /// Recycle Bin as an ordinary Group, holds it elsewhere with the same time.
+    /// there after the target last moved it. Moved at the same time, it goes where it is in a Recycle Bin when only one place is: a
+    /// Merge moves what one Recycle Bin held into the other without timing it, so a version
+    /// that hasn't Merged since, or that an older keefast left holding the other Recycle Bin as
+    /// an ordinary Group, holds it elsewhere with the same time. Otherwise, both places in a
+    /// Recycle Bin or neither, it goes into the Group with the lower UUID, which either way
+    /// round of the Merge picks alike, so copies holding it in two places at one time agree.
+    /// Both places are read as each version has them: after a fold, the source's place in the
+    /// Recycle Bin folded goes by that one's UUID, not the kept one's, so that both ways round
+    /// compare the same two Groups.
     fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid) -> bool {
-        if self.target.parent_of(path) == Some(parent) {
+        let Some(ours) = self.target.parent_of(path) else {
+            return false;
+        };
+        if ours == parent {
             return false;
         }
-        let (theirs, ours) = (
+        let (theirs_moved, ours_moved) = (
             time(source, "LocationChanged"),
             time(self.target.at(path), "LocationChanged"),
         );
-        if theirs != ours {
-            return theirs > ours;
+        if theirs_moved != ours_moved {
+            return theirs_moved > ours_moved;
         }
         let theirs_binned = self.source.recycle_bin_path().is_some_and(|bin| {
             self.source
@@ -576,7 +599,10 @@ impl Merge<'_> {
                 .is_ok_and(|group| group.starts_with(&bin))
         });
         let ours_binned = self.target.in_recycle_bin(path);
-        theirs_binned && !ours_binned
+        if theirs_binned != ours_binned {
+            return theirs_binned;
+        }
+        parent < ours
     }
 
     /// Where the target's Group `id` is. Groups are merged before what they hold, so it is
@@ -833,7 +859,7 @@ impl Merge<'_> {
             .expect("a Recycle Bin is never the root Group");
         push(self.target.at_mut(parent), bin);
         if !self.added.contains(&kept) {
-            self.summary.groups_moved += 1;
+            self.moved.insert(kept);
         }
     }
 
