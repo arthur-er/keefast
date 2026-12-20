@@ -8,8 +8,10 @@
 // A press on a drag source becomes a drag once the pointer moves a few pixels with the button
 // held, so a plain click still selects. The source then captures the pointer, and the drag target
 // under it, an element marked `data-drag-target` by `useDragTarget`, shows it takes the drop.
-// Letting go drops there; Escape, or the window losing the pointer, puts nothing anywhere. The
-// click the browser fires after a drag is swallowed, so it doesn't select the row it ends on.
+// Letting go drops there; Escape, the window losing the pointer, or the source going away (a
+// Vault locking mid-drag) puts nothing anywhere. The click the browser fires after a drag is
+// swallowed, so it doesn't select the row it ends on. Near the top or bottom edge of a list that
+// scrolls, such as a long Group tree, the list scrolls, as the webview's own drags do.
 
 import { type DragEvent, type PointerEvent, useEffect, useId, useRef, useSyncExternalStore } from "react";
 
@@ -33,6 +35,10 @@ export interface DragTarget {
 
 /** How far, in px, the pointer moves with the button held before a press becomes a drag. */
 const THRESHOLD = 4;
+/** How near, in px, the pointer comes to a scrolling list's top or bottom before it scrolls. */
+const EDGE = 32;
+/** How far, in px, a list scrolls each frame with the pointer at its very edge. */
+const SPEED = 12;
 
 interface Drag {
   dragged: Dragged;
@@ -45,6 +51,8 @@ interface Drag {
 const targets = new Map<string, DragTarget>();
 let current: Drag | null = null;
 const watchers = new Set<() => void>();
+/** The animation frame that scrolls a list under the pointer, while dragging. */
+let frame = 0;
 
 function subscribe(watch: () => void) {
   watchers.add(watch);
@@ -56,13 +64,51 @@ function subscribe(watch: () => void) {
 function update(next: Drag | null) {
   current = next;
   document.documentElement.classList.toggle("is-dragging", next !== null);
+  if (next && !frame && typeof requestAnimationFrame === "function") frame = requestAnimationFrame(autoscroll);
+  if (!next && frame) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
   for (const watcher of watchers) watcher();
+}
+
+function elementAt(x: number, y: number): Element | null {
+  return typeof document.elementFromPoint === "function" ? document.elementFromPoint(x, y) : null;
 }
 
 /** The target at a point in the window, or the nearest one around what is there. */
 function targetAt(x: number, y: number): string | null {
-  const element = typeof document.elementFromPoint === "function" ? document.elementFromPoint(x, y) : null;
-  return element?.closest<HTMLElement>("[data-drag-target]")?.dataset.dragTarget ?? null;
+  return elementAt(x, y)?.closest<HTMLElement>("[data-drag-target]")?.dataset.dragTarget ?? null;
+}
+
+/** The list around `element` that scrolls up and down and has more to show, if any. */
+function scrollerAround(element: Element | null): HTMLElement | null {
+  for (let node = element; node; node = node.parentElement) {
+    if (!(node instanceof HTMLElement) || node.scrollHeight <= node.clientHeight) continue;
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+  }
+  return null;
+}
+
+/** Each frame of a drag: scrolls the list under the pointer when it is near its top or bottom,
+ * faster nearer the edge, and finds the target that scrolled under the pointer. */
+function autoscroll() {
+  frame = 0;
+  if (!current) return;
+  const { x, y } = current;
+  const list = scrollerAround(elementAt(x, y));
+  if (list) {
+    const { top, bottom } = list.getBoundingClientRect();
+    const near = y < top + EDGE ? -(top + EDGE - y) : y > bottom - EDGE ? y - (bottom - EDGE) : 0;
+    const before = list.scrollTop;
+    if (near) list.scrollTop += Math.round((Math.min(Math.abs(near), EDGE) / EDGE) * SPEED) * Math.sign(near);
+    if (list.scrollTop !== before) {
+      const over = targetAt(x, y);
+      if (over !== current.over) update({ ...current, over });
+    }
+  }
+  if (current && !frame) frame = requestAnimationFrame(autoscroll);
 }
 
 /** Swallows the click the browser fires on letting go, which would otherwise select the row the
@@ -87,6 +133,10 @@ export function useDragSource(start: () => Dragged | null): {
   useEffect(() => {
     latest.current = start;
   });
+  // The press or drag under way from this source, to end it if the source goes away mid-drag:
+  // otherwise its listeners and the grabbing cursor would stay until the button comes up.
+  const pressed = useRef<(() => void) | null>(null);
+  useEffect(() => () => pressed.current?.(), []);
   return {
     onPointerDown: (event) => {
       if (event.button !== 0 || current) return;
@@ -100,6 +150,7 @@ export function useDragSource(start: () => Dragged | null): {
         window.removeEventListener("pointercancel", cancel);
         window.removeEventListener("keydown", key, { capture: true });
         window.removeEventListener("blur", cancel);
+        pressed.current = null;
         if (source.hasPointerCapture?.(pointerId)) source.releasePointerCapture(pointerId);
       };
       const move = (event: globalThis.PointerEvent) => {
@@ -148,6 +199,7 @@ export function useDragSource(start: () => Dragged | null): {
       window.addEventListener("pointercancel", cancel);
       window.addEventListener("keydown", key, { capture: true });
       window.addEventListener("blur", cancel);
+      pressed.current = cancel;
     },
     // A picture or a link in the source would start the webview's own drag, which takes the
     // pointer away (and on Windows, goes to Tauri's handler for dropped files).
