@@ -132,6 +132,7 @@ impl Vault {
             source: other,
             binaries: HashMap::new(),
             added: HashSet::new(),
+            appended: HashSet::new(),
             chosen: None,
             folded: None,
             places: HashMap::new(),
@@ -193,6 +194,9 @@ struct Merge<'a> {
     binaries: HashMap<usize, usize>,
     /// The Entries and Groups this Merge added, so deleting one again isn't counted twice.
     added: HashSet<Uuid>,
+    /// The Groups this Merge added or moved, each last in the Group it went into until
+    /// [`Self::arrange`] orders them.
+    appended: HashSet<Uuid>,
     /// The Recycle Bin this Merge chose over another, which a deletion record doesn't delete.
     chosen: Option<Uuid>,
     /// The Recycle Bin this Merge folded into the one kept, and the one kept: where the
@@ -310,6 +314,7 @@ impl Merge<'_> {
                 push(self.target.at_mut(&to), group);
                 known.insert(id);
                 self.added.insert(id);
+                self.appended.insert(id);
                 self.summary.groups_added += 1;
             }
             self.add_groups(child, id, known);
@@ -402,14 +407,8 @@ impl Merge<'_> {
     /// Moves every Group of the target that isn't where `places` puts it there, with what it
     /// holds, and times each as its place is. Groups go in order of how deep they end up, so
     /// the Group each goes into is in its own place by then and never inside the one moving.
-    ///
-    /// Each Group moved goes last in the Group it goes into, and those going into the same
-    /// Group go in the order the source's file has them, as a Merge walking the source did, so
-    /// that a copy Merging another shows them in the order the other does, which the sidebar
-    /// shows. A Group moved goes where the source has it, so the source has an order for it,
-    /// after a fold too, where what the source holds in the Recycle Bin folded goes into the one
-    /// kept in the order the source has it there. Should a Group the source lacks move, it goes
-    /// after those, by UUID.
+    /// Each Group moved goes last in the Group it goes into, and [`Self::order_appended`] then
+    /// orders it among the others this Merge put there.
     fn arrange(&mut self) {
         let places = &self.places;
         // Bounded, so that a ring, which `places` never makes, can't spin here.
@@ -422,18 +421,14 @@ impl Merge<'_> {
             self.target.root_group(),
             id(self.target.root_group()).unwrap_or_default(),
         );
-        let order = file_order(self.source.root_group());
-        let mut moves: Vec<(usize, usize, Uuid, Uuid)> = places
+        let mut moves: Vec<(usize, Uuid, Uuid)> = places
             .iter()
             .map(|(&id, &(parent, _))| (id, parent))
             .filter(|(id, parent)| now.get(id).is_some_and(|&(at, _)| at != *parent))
-            .map(|(id, parent)| {
-                let order = order.get(&id).copied().unwrap_or(usize::MAX);
-                (depth(id), order, id, parent)
-            })
+            .map(|(id, parent)| (depth(id), id, parent))
             .collect();
         moves.sort();
-        for (_, _, id, parent) in moves {
+        for (_, id, parent) in moves {
             let (Some(from), Some(to)) = (self.group_path(id), self.group_path(parent)) else {
                 continue;
             };
@@ -446,10 +441,12 @@ impl Merge<'_> {
                 .group_path(parent)
                 .expect("the Group moved into is still there");
             push(self.target.at_mut(&to), group);
+            self.appended.insert(id);
             // A Group the Merge added is where the source has it, which is its only place, so
             // every Group moved here was the target's.
             self.summary.groups_moved += 1;
         }
+        self.order_appended();
         for (&id, &(_, moved)) in &self.places {
             if now.get(&id).is_some_and(|&(_, at)| at != moved)
                 && let Some(path) = self.group_path(id)
@@ -457,6 +454,56 @@ impl Merge<'_> {
                 set_location(self.target.at_mut(&path), moved);
             }
         }
+    }
+
+    /// Puts the Groups this Merge added to or moved into each Group in the order the source's
+    /// file has them, in the places they took there, which are after the Groups that Group
+    /// already held: so the Groups one copy put in a Group, new or moved, show in the sidebar in
+    /// the order they do on that copy, as when a Merge added and moved them in one walk of the
+    /// source. They all go where the source has them, so the source has an order for each,
+    /// after a fold too, where what the source holds in the Recycle Bin folded counts as held
+    /// in the one kept. Should one the source lacks be among them, it goes after, by UUID.
+    /// Nothing else moves: not the Groups the target held there, nor the Entries.
+    fn order_appended(&mut self) {
+        fn walk(group: &mut Element, appended: &HashSet<Uuid>, order: &HashMap<Uuid, usize>) {
+            let slots: Vec<usize> = (0..group.children.len())
+                .filter(|&slot| {
+                    matches!(&group.children[slot], Node::Element(child)
+                        if child.name == "Group" && id(child).is_some_and(|id| appended.contains(&id)))
+                })
+                .collect();
+            if slots.len() > 1 {
+                let mut groups: Vec<Node> = slots
+                    .iter()
+                    .map(|&slot| {
+                        std::mem::replace(&mut group.children[slot], Node::Text(String::new()))
+                    })
+                    .collect();
+                // A Group the source lacks sorts after every one it has.
+                groups.sort_by_key(|node| match node {
+                    Node::Element(child) => id(child).map(|id| {
+                        let order = order.get(&id);
+                        (order.is_none(), order.copied(), id)
+                    }),
+                    _ => None,
+                });
+                for (slot, child) in slots.into_iter().zip(groups) {
+                    group.children[slot] = child;
+                }
+            }
+            for child in &mut group.children {
+                if let Node::Element(child) = child
+                    && child.name == "Group"
+                {
+                    walk(child, appended, order);
+                }
+            }
+        }
+        if self.appended.len() < 2 {
+            return;
+        }
+        let order = file_order(self.source.root_group());
+        walk(self.target.at_mut(&[]), &self.appended, &order);
     }
 
     /// Takes the source Group's name, icon and other properties if it was modified later,

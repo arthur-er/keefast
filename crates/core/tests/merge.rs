@@ -1829,3 +1829,55 @@ fn groups_moved_into_one_group_keep_the_order_the_other_copy_moved_them_in() {
         assert_settled(&[&ours, &theirs]);
     }
 }
+
+#[test]
+fn groups_new_and_moved_into_one_group_end_after_the_ones_it_had_in_the_other_copys_order() {
+    // At the top: A, and B holding C. The other copy moves C to the top and makes a Group
+    // there, an ordinary one or its Recycle Bin, one before the other.
+    for case in [
+        "moved, then new",
+        "moved, then Recycle Bin",
+        "new, then moved",
+    ] {
+        let (copies, ids) = copies_with_groups(1, &["A:ROOT", "B:ROOT", "C:B"]);
+        let mut ours = copies[0].clone();
+        let root = ours.root().id();
+        let fields = EntryFields {
+            title: "Old".into(),
+            ..Default::default()
+        };
+        let old = ours.create_entry(root, &fields, second(0)).unwrap();
+        let mut theirs = ours.clone();
+        let (a, b, c) = (ids["A"], ids["B"], ids["C"]);
+        let new = match case {
+            "moved, then new" => {
+                theirs.move_group(c, root, second(100)).unwrap();
+                theirs.create_group(root, "N", second(200)).unwrap()
+            }
+            "moved, then Recycle Bin" => {
+                theirs.move_group(c, root, second(100)).unwrap();
+                theirs.delete_entry(old, second(200)).unwrap();
+                theirs.recycle_bin().unwrap()
+            }
+            _ => {
+                let new = theirs.create_group(root, "N", second(100)).unwrap();
+                theirs.move_group(c, root, second(200)).unwrap();
+                new
+            }
+        };
+        let order = subgroups(&theirs, root);
+        let expected = if case == "new, then moved" {
+            [a, b, new, c]
+        } else {
+            [a, b, c, new]
+        };
+        assert_eq!(order, expected, "{case}");
+
+        ours.merge(&theirs);
+        assert_eq!(subgroups(&ours, root), order, "{case}");
+
+        merge_both_ways(&mut ours, &mut theirs);
+        assert_eq!(subgroups(&ours, root), subgroups(&theirs, root), "{case}");
+        assert_settled(&[&ours, &theirs]);
+    }
+}
