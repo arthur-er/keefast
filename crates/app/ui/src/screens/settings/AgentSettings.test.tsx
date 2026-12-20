@@ -435,9 +435,9 @@ describe("a pairing that needs a new subgroup after a Merge", () => {
   }
 
   it("says which earlier pairing keeps its subgroup or its name, and doesn't count that subgroup as its own", () => {
-    expect(needsNewSubgroupText(laptop)).toBe("Needs a new subgroup: “claude”, paired earlier, holds this one's, so it reaches nothing there");
+    expect(needsNewSubgroupText(laptop)).toBe("Needs a new subgroup: “claude” holds its own");
     expect(needsNewSubgroupText({ ...laptop, name: "claude", group: "agentes", needsNewSubgroup: { earlier: "claude", sameSubgroup: false } })).toBe(
-      "Needs a new subgroup: “claude”, paired earlier, has its name, so it reaches nothing in its subgroup",
+      "Needs a new subgroup: “claude” has its name",
     );
     expect(needsNewSubgroupText(claude)).toBeNull();
     expect(readsText(laptop, settings)).toBe("Reaches Agents/shared · creates Entries");
@@ -446,7 +446,7 @@ describe("a pairing that needs a new subgroup after a Merge", () => {
   it("shows on its row, with New subgroup…, and not on the earlier pairing's", () => {
     showAgents([claude, laptop]);
 
-    expect(screen.getByText(/Needs a new subgroup: “claude”, paired earlier/)).toBeTruthy();
+    expect(screen.getByText(/Needs a new subgroup: “claude” holds its own/)).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "New subgroup…" })).toHaveLength(1);
   });
 
@@ -476,7 +476,7 @@ describe("a pairing that needs a new subgroup after a Merge", () => {
     const section = gatewaysSection(1, { ...settings, gateways: [{ ...agentes, group: "claude", needsNewSubgroup: { earlier: "claude", sameSubgroup: true } }] });
     render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
 
-    expect(screen.getByText(/Needs a new subgroup: “claude”, paired earlier/)).toBeTruthy();
+    expect(screen.getByText(/Needs a new subgroup: “claude” holds its own/)).toBeTruthy();
     expect(screen.getByText("Reaches Agents/shared · writes logins")).toBeTruthy();
   });
 });

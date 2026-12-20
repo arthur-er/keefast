@@ -58,7 +58,7 @@ const GATEWAY_IN_SCOPE_NOTE =
 const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
 
 const NEW_SUBGROUP_NOTE =
-  "Two copies of this Vault each paired into one Group, or under one name, before they were merged. The pairing made first keeps both. Give this one a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay.";
+  "Two copies of this Vault each paired into one Group, or under one name, before they were merged. The pairing made first keeps both, and this one reaches nothing in that Group until it has its own. Give it a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay.";
 
 /** A pairing's own subgroup, or `null` while it needs a new one and has none. */
 function ownGroup(pairing: AgentPairingView): GroupId | null {
@@ -70,9 +70,7 @@ function ownGroup(pairing: AgentPairingView): GroupId | null {
 export function needsNewSubgroupText(pairing: AgentPairingView): string | null {
   const needs = pairing.needsNewSubgroup;
   if (!needs) return null;
-  return needs.sameSubgroup
-    ? `Needs a new subgroup: “${needs.earlier}”, paired earlier, holds this one's, so it reaches nothing there`
-    : `Needs a new subgroup: “${needs.earlier}”, paired earlier, has its name, so it reaches nothing in its subgroup`;
+  return needs.sameSubgroup ? `Needs a new subgroup: “${needs.earlier}” holds its own` : `Needs a new subgroup: “${needs.earlier}” has its name`;
 }
 
 /** What an Agent pairing reaches, its own subgroup first, and where it writes. */
@@ -576,7 +574,7 @@ function NewSubgroupButton({ vault, pairing }: { vault: VaultId; pairing: AgentP
       }}
     >
       <PopoverTrigger asChild>
-        <Button size="sm" variant="primary">
+        <Button size="sm">
           New subgroup…
         </Button>
       </PopoverTrigger>
