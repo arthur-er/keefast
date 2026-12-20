@@ -607,21 +607,7 @@ fn a_browser_paired_again_after_its_revocation_stays_paired() {
 /// contents the file doesn't have, as files KeePass 2 damaged can, and with contents in its
 /// pool that nothing refers to.
 fn kdbx3_with_a_dangling_attachment() -> Vec<u8> {
-    use aes::Aes256;
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use cipher::block_padding::Pkcs7;
-    use cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
-    use sha2::{Digest, Sha256};
-
-    let sha256 = |parts: &[&[u8]]| -> [u8; 32] {
-        let mut digest = Sha256::new();
-        for part in parts {
-            digest.update(part);
-        }
-        digest.finalize().into()
-    };
-    let base64 = |bytes: &[u8]| BASE64.encode(bytes);
+    let base64 = |bytes: &[u8]| base64(bytes);
     let xml = format!(
         r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <KeePassFile><Meta><Generator>KeePass</Generator><Binaries>
@@ -639,7 +625,30 @@ fn kdbx3_with_a_dangling_attachment() -> Vec<u8> {
         root = base64(&[0x11; 16]),
         entry = base64(&[0x22; 16]),
     );
+    kdbx3(&xml)
+}
 
+fn base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    STANDARD.encode(bytes)
+}
+
+/// A KDBX 3.1 Vault file holding `xml`, opened with [`PASSWORD`]: for documents keefast itself
+/// never writes.
+fn kdbx3(xml: &str) -> Vec<u8> {
+    use aes::Aes256;
+    use cipher::block_padding::Pkcs7;
+    use cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
+    use sha2::{Digest, Sha256};
+
+    let sha256 = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut digest = Sha256::new();
+        for part in parts {
+            digest.update(part);
+        }
+        digest.finalize().into()
+    };
     let (master_seed, transform_seed, iv, start_bytes) = ([1; 32], [2; 32], [3; 16], [4; 32]);
     let rounds: u64 = 10;
     let mut header = vec![0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 1, 0, 3, 0];
@@ -1183,4 +1192,826 @@ fn a_recycle_bin_deleted_for_good_on_one_copy_leaves_the_other_copys() {
         assert_eq!(group_of(vault, email), bin);
         assert_eq!(entries_titled(vault, "Bank"), 0);
     }
+}
+
+/// Two copies of a Vault holding the Groups "A", "B" and "C" at its top, each with an Entry
+/// whose earlier password is in its history, and a Recycle Bin holding the Entry "Old".
+fn two_copies_with_groups_a_b_and_c() -> (Vault, Vault) {
+    let mut vault = Vault::create(
+        "Personal",
+        &CompositeKey::password(PASSWORD),
+        &Encryption::default(),
+        at(0),
+    )
+    .unwrap();
+    let root = vault.root().id();
+    for name in ["A", "B", "C"] {
+        let group = vault.create_group(root, name, at(0)).unwrap();
+        let fields = EntryFields {
+            title: format!("In {name}"),
+            password: SecretString::from(format!("{name} first")),
+            ..Default::default()
+        };
+        let entry = vault.create_entry(group, &fields, at(0)).unwrap();
+        let edited = Timestamp::from_unix_seconds(1_900_000_030);
+        set_password(&mut vault, entry, &format!("{name} second"), edited);
+    }
+    let old = EntryFields {
+        title: "Old".into(),
+        ..Default::default()
+    };
+    let old = vault.create_entry(root, &old, at(0)).unwrap();
+    vault.delete_entry(old, at(0)).unwrap();
+    (vault.clone(), vault)
+}
+
+/// Where every Group and Entry is, by UUID, with each Entry's current and earlier passwords:
+/// what copies that agree on the tree hold alike, in no particular order.
+fn tree(vault: &Vault) -> Vec<String> {
+    fn walk(group: &Group, lines: &mut Vec<String>) {
+        for child in group.groups() {
+            lines.push(format!(
+                "Group {} in {}",
+                child.id().to_hex(),
+                group.id().to_hex()
+            ));
+            walk(child, lines);
+        }
+        for entry in group.entries() {
+            let history: Vec<&str> = entry
+                .history()
+                .iter()
+                .map(|version| version.password().expose_secret())
+                .collect();
+            lines.push(format!(
+                "Entry {} in {}: {} after {history:?}",
+                entry.id().to_hex(),
+                group.id().to_hex(),
+                entry.password().expose_secret(),
+            ));
+        }
+    }
+    let mut lines = Vec::new();
+    walk(vault.root(), &mut lines);
+    lines.sort();
+    lines
+}
+
+/// The copies after each way two devices can Merge them: one after the other, either first,
+/// and both at once from what the other had before.
+fn every_merge_order(ours: &Vault, theirs: &Vault) -> Vec<(Vault, Vault)> {
+    let (mut a, mut b) = (ours.clone(), theirs.clone());
+    a.merge(&b);
+    b.merge(&a);
+    let ours_first = (a, b);
+    let (mut a, mut b) = (ours.clone(), theirs.clone());
+    b.merge(&a);
+    a.merge(&b);
+    let theirs_first = (a, b);
+    let (mut a, mut b) = (ours.clone(), theirs.clone());
+    a.merge(theirs);
+    b.merge(ours);
+    vec![ours_first, theirs_first, (a, b)]
+}
+
+/// The copies hold the same tree, and a further Merge either way changes nothing.
+fn assert_settled(copies: &[&Vault]) {
+    for (index, copy) in copies.iter().enumerate().skip(1) {
+        assert_eq!(tree(copies[0]), tree(copy), "copies 0 and {index} differ");
+    }
+    for target in copies {
+        for source in copies {
+            let again = (*target).clone().merge(source);
+            assert!(!again.changed(), "a further Merge changed {again:?}");
+        }
+    }
+}
+
+/// Nothing is lost, duplicated or made up: the Groups and Entries every copy in `before` held
+/// are in `after` once, in the tree that hangs from its root Group, with every password any
+/// copy had for them in their history, and `after` holds nothing no copy held.
+fn assert_nothing_lost(before: &[&Vault], after: &Vault) {
+    for group in all_groups(after) {
+        assert!(before.iter().any(|copy| copy.group(group).is_some()));
+    }
+    for entry in all_entries(after) {
+        assert!(before.iter().any(|copy| copy.entry(entry).is_some()));
+    }
+    let lines = tree(after);
+    let count = |kind: &str, id: String| {
+        lines
+            .iter()
+            .filter(|line| line.starts_with(&format!("{kind} {id} ")))
+            .count()
+    };
+    let first = before[0];
+    for group in all_groups(first).into_iter().skip(1) {
+        if before.iter().all(|copy| copy.group(group).is_some()) {
+            assert_eq!(
+                count("Group", group.to_hex()),
+                1,
+                "Group {}",
+                group.to_hex()
+            );
+        }
+    }
+    for entry in all_entries(first) {
+        if before.iter().all(|copy| copy.entry(entry).is_some()) {
+            assert_eq!(
+                count("Entry", entry.to_hex()),
+                1,
+                "Entry {}",
+                entry.to_hex()
+            );
+            let kept = after.entry(entry).unwrap();
+            let kept: Vec<&str> = kept
+                .history()
+                .iter()
+                .chain([kept])
+                .map(|version| version.password().expose_secret())
+                .collect();
+            for copy in before {
+                let had = copy.entry(entry).unwrap();
+                for version in had.history().iter().chain([had]) {
+                    assert!(kept.contains(&version.password().expose_secret()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn two_groups_each_moved_into_the_other_end_nested_as_the_later_move_put_them() {
+    // Whichever copy moved last, in every order of Merging.
+    for (a_into_b, b_into_a) in [(1, 2), (2, 1)] {
+        let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+        let (a, b) = (group_id(&ours, "A"), group_id(&ours, "B"));
+        let root = ours.root().id();
+        let before = (ours.clone(), theirs.clone());
+        ours.move_group(a, b, at(a_into_b)).unwrap();
+        theirs.move_group(b, a, at(b_into_a)).unwrap();
+
+        for (ours, theirs) in every_merge_order(&ours, &theirs) {
+            let (inner, outer) = if b_into_a > a_into_b { (b, a) } else { (a, b) };
+            for vault in [&ours, &theirs] {
+                assert_eq!(parent_of(vault, inner), outer);
+                assert_eq!(parent_of(vault, outer), root);
+                assert_nothing_lost(&[&before.0, &before.1], vault);
+            }
+            assert_settled(&[&ours, &theirs]);
+        }
+    }
+}
+
+#[test]
+fn two_groups_each_moved_into_the_other_at_the_same_time_end_as_the_lower_uuid_was_moved() {
+    // The UUIDs are random, so either Group's can be the lower.
+    for _ in 0..8 {
+        let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+        let (a, b) = (group_id(&ours, "A"), group_id(&ours, "B"));
+        let root = ours.root().id();
+        let before = (ours.clone(), theirs.clone());
+        ours.move_group(a, b, at(1)).unwrap();
+        theirs.move_group(b, a, at(1)).unwrap();
+        // The move of the Group with the lower UUID is kept, as the Recycle Bin with the
+        // lower UUID is when two copies set theirs at the same time.
+        let (inner, outer) = if a.to_hex() < b.to_hex() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+
+        for (ours, theirs) in every_merge_order(&ours, &theirs) {
+            for vault in [&ours, &theirs] {
+                assert_eq!(parent_of(vault, inner), outer);
+                assert_eq!(parent_of(vault, outer), root);
+                assert_nothing_lost(&[&before.0, &before.1], vault);
+            }
+            assert_settled(&[&ours, &theirs]);
+        }
+    }
+}
+
+#[test]
+fn the_recycle_bin_and_a_group_each_moved_into_the_other_end_nested_as_the_later_move_put_them() {
+    for (bin_into_a, a_deleted) in [(1, 2), (2, 1)] {
+        let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+        let a = group_id(&ours, "A");
+        let bin = ours.recycle_bin().unwrap();
+        let root = ours.root().id();
+        let before = (ours.clone(), theirs.clone());
+        ours.move_group(bin, a, at(bin_into_a)).unwrap();
+        // Deleting a Group moves it into the Recycle Bin.
+        theirs.delete_group(a, at(a_deleted)).unwrap();
+        assert_eq!(parent_of(&theirs, a), bin);
+
+        for (ours, theirs) in every_merge_order(&ours, &theirs) {
+            let (inner, outer) = if a_deleted > bin_into_a {
+                (a, bin)
+            } else {
+                (bin, a)
+            };
+            for vault in [&ours, &theirs] {
+                assert_eq!(vault.recycle_bin(), Some(bin));
+                assert_eq!(parent_of(vault, inner), outer);
+                assert_eq!(parent_of(vault, outer), root);
+                assert_nothing_lost(&[&before.0, &before.1], vault);
+            }
+            assert_settled(&[&ours, &theirs]);
+        }
+    }
+}
+
+/// Merges every copy into every other until a round changes nothing.
+fn settle(copies: &mut [Vault]) {
+    for _ in 0..8 {
+        let mut changed = false;
+        for i in 0..copies.len() {
+            for j in 0..copies.len() {
+                if i != j {
+                    let source = copies[j].clone();
+                    changed |= copies[i].merge(&source).changed();
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+    panic!("Merging round and round never stops changing");
+}
+
+#[test]
+fn three_groups_moved_in_a_ring_on_three_copies_end_as_the_two_later_moves_put_them() {
+    let (start, _) = two_copies_with_groups_a_b_and_c();
+    let (a, b, c) = (
+        group_id(&start, "A"),
+        group_id(&start, "B"),
+        group_id(&start, "C"),
+    );
+    let root = start.root().id();
+    let mut copies = [start.clone(), start.clone(), start.clone()];
+    copies[0].move_group(a, b, at(1)).unwrap();
+    copies[1].move_group(b, c, at(2)).unwrap();
+    copies[2].move_group(c, a, at(3)).unwrap();
+    // Every order in which the three copies first meet.
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut copies = order.map(|index| copies[index].clone());
+        let (first, rest) = copies.split_at_mut(1);
+        rest[0].merge(&first[0]);
+        let (merged, last) = rest.split_at_mut(1);
+        last[0].merge(&merged[0]);
+
+        settle(&mut copies);
+
+        for vault in &copies {
+            // A's move, the earliest, is the one undone.
+            assert_eq!(parent_of(vault, a), root);
+            assert_eq!(parent_of(vault, c), a);
+            assert_eq!(parent_of(vault, b), c);
+            assert_nothing_lost(&[&start], vault);
+        }
+        assert_settled(&copies.each_ref());
+    }
+}
+
+#[test]
+fn three_groups_moved_in_a_ring_across_two_copies_end_as_the_two_later_moves_put_them() {
+    let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+    let (a, b, c) = (
+        group_id(&ours, "A"),
+        group_id(&ours, "B"),
+        group_id(&ours, "C"),
+    );
+    let root = ours.root().id();
+    ours.move_group(a, b, at(1)).unwrap();
+    theirs.move_group(b, c, at(2)).unwrap();
+    theirs.move_group(c, a, at(3)).unwrap();
+
+    for (ours, theirs) in every_merge_order(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(parent_of(vault, a), root);
+            assert_eq!(parent_of(vault, c), a);
+            assert_eq!(parent_of(vault, b), c);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+fn all_groups(vault: &Vault) -> Vec<GroupId> {
+    fn walk(group: &Group, found: &mut Vec<GroupId>) {
+        for child in group.groups() {
+            found.push(child.id());
+            walk(child, found);
+        }
+    }
+    let mut found = vec![vault.root().id()];
+    walk(vault.root(), &mut found);
+    found
+}
+
+fn all_entries(vault: &Vault) -> Vec<EntryId> {
+    vault.root().all_entries().map(Entry::id).collect()
+}
+
+/// A time `seconds` after [`at`]'s first minute, for histories that need seconds.
+fn second(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_seconds(1_900_000_000 + seconds)
+}
+
+#[test]
+fn an_entry_moved_in_the_same_second_into_a_group_the_other_copy_deleted_ends_in_the_same_place() {
+    let (mut one, _) = two_copies_with_groups_a_b_and_c();
+    let a = group_id(&one, "A");
+    let bin = one.recycle_bin().unwrap();
+    let root = one.root().id();
+    let fields = EntryFields {
+        title: "Email".into(),
+        ..Default::default()
+    };
+    let email = one.create_entry(root, &fields, at(0)).unwrap();
+    let mut two = one.clone();
+    one.delete_group(a, at(11)).unwrap();
+    one.delete_entry(email, at(13)).unwrap();
+    // The same second: the Entry goes where it is in a Recycle Bin, which is A's on neither
+    // copy's own tree but the Recycle Bin's on one's.
+    two.move_entry(email, a, at(13)).unwrap();
+
+    for (one, two) in every_merge_order(&one, &two) {
+        for vault in [&one, &two] {
+            assert_eq!(parent_of(vault, a), bin);
+            assert_eq!(group_of(vault, email), bin);
+        }
+        assert_settled(&[&one, &two]);
+    }
+}
+
+#[test]
+fn a_merge_that_folds_a_recycle_bin_out_of_a_ring_of_moves_leaves_nothing_for_the_same_merge_again()
+{
+    // g1/g2 and g3/{g4, g5}, with e6 in g4 and e7 in g3, and no Recycle Bin.
+    let mut start = Vault::create(
+        "Personal",
+        &CompositeKey::password(PASSWORD),
+        &Encryption::default(),
+        at(0),
+    )
+    .unwrap();
+    let root = start.root().id();
+    let g1 = start.create_group(root, "g1", second(0)).unwrap();
+    let g2 = start.create_group(g1, "g2", second(0)).unwrap();
+    let g3 = start.create_group(root, "g3", second(0)).unwrap();
+    let g4 = start.create_group(g3, "g4", second(0)).unwrap();
+    let g5 = start.create_group(g3, "g5", second(0)).unwrap();
+    let entry = |vault: &mut Vault, group, title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        vault.create_entry(group, &fields, second(0)).unwrap()
+    };
+    let e6 = entry(&mut start, g4, "e6");
+    let e7 = entry(&mut start, g3, "e7");
+    let (mut zero, mut one) = (start.clone(), start);
+    let g8 = zero.create_group(g5, "g8", second(420)).unwrap();
+    one.merge(&zero);
+    // Each copy makes its own Recycle Bin; one's is set last, so it is the one kept.
+    zero.delete_entry(e7, second(900)).unwrap();
+    one.delete_entry(e6, second(1200)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    // A ring: zero's Recycle Bin into g2, g2 into g8, g8 into zero's Recycle Bin.
+    let zero_bin = zero.recycle_bin().unwrap();
+    zero.move_group(zero_bin, g2, second(1442)).unwrap();
+    one.move_group(g2, g8, second(1441)).unwrap();
+    zero.move_group(g8, zero_bin, second(1442)).unwrap();
+
+    let (mut zero_merged, mut one_merged) = (zero.clone(), one.clone());
+    zero_merged.merge(&one);
+    let again = zero_merged.clone().merge(&one);
+
+    assert!(!again.changed(), "the same Merge again changed {again:?}");
+    // With zero's Recycle Bin folded into one's, nothing is left of the ring, and g2 goes
+    // where one moved it last.
+    assert_eq!(zero_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&zero_merged, g8), kept);
+    assert_eq!(parent_of(&zero_merged, g2), g8);
+
+    // The other way round, g2's move into g8 is the target's own. The first settling undoes
+    // it, the earliest move of the ring, and gives g2 zero's time; after the fold nothing
+    // holds that move any more, so g2 stays where zero has it.
+    let again = {
+        one_merged.merge(&zero);
+        one_merged.clone().merge(&zero)
+    };
+    assert!(!again.changed(), "the same Merge again changed {again:?}");
+    assert_eq!(one_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&one_merged, g8), kept);
+    assert_eq!(parent_of(&one_merged, g2), g1);
+
+    // At the next Merge each way, both settle on the first tree.
+    let (zero_before, one_before) = (zero_merged.clone(), one_merged.clone());
+    zero_merged.merge(&one_before);
+    one_merged.merge(&zero_before);
+    assert_eq!(parent_of(&one_merged, g2), g8);
+    assert_settled(&[&zero_merged, &one_merged]);
+}
+
+/// Copies of a Vault holding the named Groups, each `name:parent` with `ROOT` for the root
+/// Group, made in one second, and the Groups by name.
+fn copies_with_groups(
+    copies: usize,
+    groups: &[&str],
+) -> (Vec<Vault>, std::collections::HashMap<String, GroupId>) {
+    let mut vault = Vault::create(
+        "Personal",
+        &CompositeKey::password(PASSWORD),
+        &Encryption::default(),
+        second(0),
+    )
+    .unwrap();
+    let mut ids = std::collections::HashMap::new();
+    ids.insert("ROOT".to_string(), vault.root().id());
+    for spec in groups {
+        let (name, parent) = spec.split_once(':').unwrap();
+        let id = vault.create_group(ids[parent], name, second(0)).unwrap();
+        ids.insert(name.to_string(), id);
+    }
+    (vec![vault; copies], ids)
+}
+
+#[test]
+fn a_move_undone_by_one_merge_wins_once_a_later_move_leaves_no_ring() {
+    // Copy 0 moves g1 into g4 and copy 1, earlier, g4 into g1. Copy 0 Merges copy 1 first
+    // and keeps the later move, g1's, putting g4 back where copy 0 has it, timed as there.
+    // Copy 2 then moves g1 back to the top, later than both. Once that reaches everyone, no
+    // ring is left: g4's move, which copy 1 still holds with its own time, is later than the
+    // time copy 0 gave g4, so every copy ends with g4 in g1.
+    let (mut copies, ids) = copies_with_groups(3, &["g1:ROOT", "g2:ROOT", "g3:g2", "g4:g3"]);
+    let (g1, g3, g4, root) = (ids["g1"], ids["g3"], ids["g4"], ids["ROOT"]);
+    copies[0].move_group(g1, g4, second(1202)).unwrap();
+    copies[1].move_group(g4, g1, second(1200)).unwrap();
+    copies[2].move_group(g1, root, second(1260)).unwrap();
+    let copy_one = copies[1].clone();
+    copies[0].merge(&copy_one);
+    assert_eq!(parent_of(&copies[0], g4), g3);
+    let copy_zero = copies[0].clone();
+    copies[2].merge(&copy_zero);
+
+    settle(&mut copies);
+
+    for vault in &copies {
+        assert_eq!(parent_of(vault, g1), root);
+        assert_eq!(parent_of(vault, g4), g1);
+    }
+    assert_settled(&copies.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_group_moved_to_the_same_group_on_two_copies_is_timed_by_the_later_move() {
+    // Both move A into B, the second copy later; a third moved A into C between the two. The
+    // later move into B wins over the third's, so the time kept for A in B is the later one.
+    let (copies, ids) = copies_with_groups(3, &["A:ROOT", "B:ROOT", "C:ROOT"]);
+    let (a, b, c) = (ids["A"], ids["B"], ids["C"]);
+    let [mut one, mut two, mut three] = <[Vault; 3]>::try_from(copies).unwrap();
+    one.move_group(a, b, second(100)).unwrap();
+    two.move_group(a, b, second(300)).unwrap();
+    three.move_group(a, c, second(200)).unwrap();
+
+    // One Merges two first, then three Merges what one has.
+    one.merge(&two);
+    three.merge(&one);
+    assert_eq!(parent_of(&three, a), b);
+    // And the other way round.
+    two.merge(&one);
+    let mut three_again = three.clone();
+    three_again.merge(&two);
+    assert_eq!(parent_of(&three_again, a), b);
+}
+
+#[test]
+fn a_group_deleted_on_one_copy_and_moved_on_the_other_in_the_same_second_ends_in_the_recycle_bin() {
+    let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+    let (a, b) = (group_id(&ours, "A"), group_id(&ours, "B"));
+    let bin = ours.recycle_bin().unwrap();
+    ours.delete_group(a, at(1)).unwrap();
+    theirs.move_group(a, b, at(1)).unwrap();
+
+    for (ours, theirs) in every_merge_order(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(parent_of(vault, a), bin);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn a_group_moved_into_one_the_target_holds_inside_it_goes_there_in_one_merge_when_no_ring_is_left()
+{
+    // Ours nests G/X/P. Theirs moves G into P, and X back to the top after that. Kept
+    // together there is no ring: X at the top, P in X, G in P. A Merge that moves each Group
+    // in turn finds P inside G when it comes to G, and used to skip G's move until the next
+    // Merge.
+    let (copies, ids) = copies_with_groups(2, &["G:ROOT", "X:ROOT", "P:ROOT"]);
+    let (g, x, p, root) = (ids["G"], ids["X"], ids["P"], ids["ROOT"]);
+    let [mut ours, mut theirs] = <[Vault; 2]>::try_from(copies).unwrap();
+    ours.move_group(x, g, second(100)).unwrap();
+    ours.move_group(p, x, second(200)).unwrap();
+    theirs.move_group(g, p, second(300)).unwrap();
+    theirs.move_group(x, root, second(400)).unwrap();
+
+    let mut merged = ours.clone();
+    merged.merge(&theirs);
+
+    assert_eq!(parent_of(&merged, x), root);
+    assert_eq!(parent_of(&merged, p), x);
+    assert_eq!(parent_of(&merged, g), p);
+    assert!(!merged.clone().merge(&theirs).changed());
+}
+
+#[test]
+fn a_group_deleted_into_a_recycle_bin_the_merge_folds_goes_into_the_one_kept_once_no_ring_is_left()
+{
+    let (copies, ids) = copies_with_groups(1, &["A:ROOT", "B:ROOT"]);
+    let (a, b) = (ids["A"], ids["B"]);
+    let mut zero = copies[0].clone();
+    let root = zero.root().id();
+    let mut entry = |title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        zero.create_entry(root, &fields, second(0)).unwrap()
+    };
+    let (e1, e2) = (entry("e1"), entry("e2"));
+    let mut one = zero.clone();
+    // Zero deletes A into its Recycle Bin and moves that into B; one moves B into A. One sets
+    // its Recycle Bin last, so it is the one kept.
+    zero.delete_entry(e1, second(600)).unwrap();
+    let folded = zero.recycle_bin().unwrap();
+    zero.delete_group(a, second(660)).unwrap();
+    zero.move_group(folded, b, second(780)).unwrap();
+    one.delete_entry(e2, second(720)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    one.move_group(b, a, second(900)).unwrap();
+
+    // One Merging zero: the ring A, zero's Recycle Bin, B undoes A's move, the earliest, on
+    // the first settling. Folding zero's Recycle Bin into one's ends the ring, and A goes into
+    // the one kept, as zero holds it in the one folded.
+    let mut one_merged = one.clone();
+    one_merged.merge(&zero);
+    assert_eq!(one_merged.recycle_bin(), Some(kept));
+    assert!(!has_group(&one_merged, folded));
+    assert_eq!(parent_of(&one_merged, a), kept);
+    assert_eq!(parent_of(&one_merged, b), a);
+    assert!(!one_merged.clone().merge(&zero).changed());
+
+    // Zero Merging one: A's move was the target's own, and the first settling gave A one's
+    // time; after the fold nothing holds that move any more, so A stays at the top. The next
+    // Merge each way settles both on the tree one Merging zero made.
+    let mut zero_merged = zero.clone();
+    zero_merged.merge(&one);
+    assert_eq!(zero_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&zero_merged, a), root);
+    assert_eq!(parent_of(&zero_merged, b), a);
+    let (before_one, before_zero) = (one_merged.clone(), zero_merged.clone());
+    one_merged.merge(&before_zero);
+    zero_merged.merge(&before_one);
+    for vault in [&one_merged, &zero_merged] {
+        assert_eq!(parent_of(vault, a), kept);
+        assert_eq!(parent_of(vault, b), a);
+    }
+    assert_settled(&[&one_merged, &zero_merged]);
+}
+
+#[test]
+fn a_merge_that_deletes_again_what_the_other_copy_still_holds_keeps_the_deletion_records_in_order()
+{
+    let (mut ours, theirs) = two_copies_without_a_recycle_bin();
+    ours.set_recycle_bin_enabled(false, at(1));
+    // Deleted for good, the Group first: the records list it before the Entry.
+    ours.delete_group(group_id(&ours, "Old"), at(2)).unwrap();
+    ours.delete_entry(entry_id(&ours, "Email"), at(3)).unwrap();
+
+    // The other copy still holds both: the Merge brings them back and deletes them again,
+    // which leaves the Vault as it was.
+    let summary = ours.merge(&theirs);
+
+    assert!(!summary.changed(), "{summary:?}");
+}
+
+/// The Groups directly under `parent`, in the order the Vault file holds them, which is the
+/// order the sidebar shows.
+fn subgroups(vault: &Vault, parent: GroupId) -> Vec<GroupId> {
+    vault
+        .group(parent)
+        .expect("the Group is in the Vault")
+        .groups()
+        .iter()
+        .map(|group| group.id())
+        .collect()
+}
+
+#[test]
+fn groups_moved_into_one_group_keep_the_order_the_other_copy_moved_them_in() {
+    // Both orders of the moves, with X's UUID below Y's, so that the order the UUIDs fall in
+    // can't pass for the moves'.
+    for first_x in [true, false] {
+        let start = vault_file_with_groups(&["P:ROOT", "X:ROOT", "Y:ROOT"], &[]);
+        let [p, x, y] = ["P", "X", "Y"].map(|name| named(&start, name));
+        let (mut ours, mut theirs) = (start.clone(), start);
+        let (one, two) = if first_x { (x, y) } else { (y, x) };
+        theirs.move_group(one, p, second(100)).unwrap();
+        theirs.move_group(two, p, second(200)).unwrap();
+        assert_eq!(subgroups(&theirs, p), [one, two]);
+
+        ours.merge(&theirs);
+        assert_eq!(subgroups(&ours, p), [one, two], "X moved first: {first_x}");
+
+        merge_both_ways(&mut ours, &mut theirs);
+        assert_eq!(subgroups(&ours, p), subgroups(&theirs, p));
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn groups_new_and_moved_into_one_group_end_after_the_ones_it_had_in_the_other_copys_order() {
+    // At the top: A, and B holding C. The other copy moves C to the top and makes a Group
+    // there, an ordinary one or its Recycle Bin, one before the other. C's UUID is below that
+    // of any Group made here, so one way or the other the order the UUIDs fall in differs
+    // from the source's.
+    for case in [
+        "moved, then new",
+        "moved, then Recycle Bin",
+        "new, then moved",
+    ] {
+        let mut ours = vault_file_with_groups(&["A:ROOT", "B:ROOT", "C:B"], &[]);
+        let [a, b, c] = ["A", "B", "C"].map(|name| named(&ours, name));
+        let root = ours.root().id();
+        let fields = EntryFields {
+            title: "Old".into(),
+            ..Default::default()
+        };
+        let old = ours.create_entry(root, &fields, second(0)).unwrap();
+        let mut theirs = ours.clone();
+        let new = match case {
+            "moved, then new" => {
+                theirs.move_group(c, root, second(100)).unwrap();
+                theirs.create_group(root, "N", second(200)).unwrap()
+            }
+            "moved, then Recycle Bin" => {
+                theirs.move_group(c, root, second(100)).unwrap();
+                theirs.delete_entry(old, second(200)).unwrap();
+                theirs.recycle_bin().unwrap()
+            }
+            _ => {
+                let new = theirs.create_group(root, "N", second(100)).unwrap();
+                theirs.move_group(c, root, second(200)).unwrap();
+                new
+            }
+        };
+        let order = subgroups(&theirs, root);
+        let expected = if case == "new, then moved" {
+            [a, b, new, c]
+        } else {
+            [a, b, c, new]
+        };
+        assert_eq!(order, expected, "{case}");
+
+        ours.merge(&theirs);
+        assert_eq!(subgroups(&ours, root), order, "{case}");
+
+        merge_both_ways(&mut ours, &mut theirs);
+        assert_eq!(subgroups(&ours, root), subgroups(&theirs, root), "{case}");
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+/// A Vault file holding the named Groups, each `name:parent` with `ROOT` for the root Group,
+/// in that order, with the UUIDs 1, 2, 3… in that order too, below any random UUID; those
+/// named in `without_location_changed` have no `LocationChanged`, as some other KeePass
+/// applications write them.
+fn vault_file_with_groups(groups: &[&str], without_location_changed: &[&str]) -> Vault {
+    fn group(name: &str, uuid: u128, all: &[(&str, &str)], bare: &[&str]) -> String {
+        let moved = if bare.contains(&name) {
+            ""
+        } else {
+            "<LocationChanged>2020-01-01T00:00:00Z</LocationChanged>"
+        };
+        let children: String = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, parent))| *parent == name)
+            .map(|(index, (child, _))| group(child, index as u128 + 1, all, bare))
+            .collect();
+        format!(
+            "<Group><UUID>{}</UUID><Name>{name}</Name><Times>\
+             <LastModificationTime>2020-01-01T00:00:00Z</LastModificationTime>{moved}\
+             </Times>{children}</Group>",
+            base64(&uuid.to_be_bytes())
+        )
+    }
+    let all: Vec<(&str, &str)> = groups
+        .iter()
+        .map(|spec| spec.split_once(':').expect("name:parent"))
+        .collect();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile><Meta><Generator>KeePass</Generator><RecycleBinEnabled>True</RecycleBinEnabled></Meta><Root>{}</Root></KeePassFile>"#,
+        group("ROOT", u128::MAX, &all, without_location_changed)
+    );
+    open(&kdbx3(&xml))
+}
+
+/// The one Group named `name`.
+fn named(vault: &Vault, name: &str) -> GroupId {
+    let found = groups_named(vault, name);
+    assert_eq!(found.len(), 1, "one Group named {name}");
+    found[0]
+}
+
+#[test]
+fn a_move_undone_of_a_group_without_location_changed_leaves_it_untimed_so_copies_settle() {
+    let start = vault_file_with_groups(
+        &["g1:ROOT", "g2:ROOT", "g3:g1", "g4:g3", "g5:g1", "g6:g5"],
+        &["g2"],
+    );
+    let root = start.root().id();
+    let [g1, g2, g3, g4, g5, g6] = ["g1", "g2", "g3", "g4", "g5", "g6"].map(|n| named(&start, n));
+    let mut copies = vec![start.clone(), start.clone(), start];
+    copies[1].move_group(g3, g2, second(60)).unwrap();
+    copies[0].delete_group(g1, second(540)).unwrap();
+    copies[0].move_group(g2, g6, second(660)).unwrap();
+    copies[2].move_group(g5, root, second(840)).unwrap();
+    let zero = copies[0].clone();
+    copies[2].merge(&zero);
+    copies[1].move_group(g1, g4, second(1080)).unwrap();
+
+    // Copy 1's moves of g1 into g4 and g3 into g2, with zero's of g2 into g6, make a ring,
+    // which a Merge undoes on copy 1 by putting g2 back where copy 1 holds it, with no time.
+    // Timed by the move it undid, g2 was then at the top on some copies and in g6 on others
+    // at the same time, for good.
+    settle(&mut copies);
+
+    assert_settled(&copies.iter().collect::<Vec<_>>());
+    assert_eq!(parent_of(&copies[0], g2), g6);
+}
+
+#[test]
+fn a_group_merged_into_one_leaves_the_groups_that_one_already_held_in_their_order() {
+    let start = vault_file_with_groups(&["P:ROOT", "Q:P", "R:P"], &[]);
+    let [p, q, r] = ["P", "Q", "R"].map(|name| named(&start, name));
+    let root = start.root().id();
+    let (mut ours, mut theirs) = (start.clone(), start);
+    // Ours holds R before Q, theirs Q before R, and theirs adds N and M to P.
+    ours.move_group(q, root, second(10)).unwrap();
+    ours.move_group(q, p, second(20)).unwrap();
+    assert_eq!(subgroups(&ours, p), [r, q]);
+    let n = theirs.create_group(p, "N", second(30)).unwrap();
+    let m = theirs.create_group(p, "M", second(40)).unwrap();
+    assert_eq!(subgroups(&theirs, p), [q, r, n, m]);
+
+    ours.merge(&theirs);
+
+    assert_eq!(subgroups(&ours, p), [r, q, n, m]);
+}
+
+#[test]
+fn groups_put_in_the_recycle_bin_kept_after_a_fold_keep_the_order_the_other_copy_has() {
+    // As in a_group_deleted_into_a_recycle_bin_the_merge_folds_…: zero deletes A, then D, into
+    // its Recycle Bin and moves that into B; one moves B into A, and its Recycle Bin is kept.
+    // One Merging zero puts D in the Recycle Bin on the first settling, and A on the second,
+    // after the fold.
+    let mut zero = vault_file_with_groups(&["A:ROOT", "B:ROOT", "D:ROOT"], &[]);
+    let [a, b, d] = ["A", "B", "D"].map(|name| named(&zero, name));
+    let root = zero.root().id();
+    let mut entry = |title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        zero.create_entry(root, &fields, second(0)).unwrap()
+    };
+    let (e1, e2) = (entry("e1"), entry("e2"));
+    let mut one = zero.clone();
+    zero.delete_entry(e1, second(600)).unwrap();
+    let folded = zero.recycle_bin().unwrap();
+    zero.delete_group(a, second(660)).unwrap();
+    zero.delete_group(d, second(670)).unwrap();
+    zero.move_group(folded, b, second(780)).unwrap();
+    assert_eq!(subgroups(&zero, folded), [a, d]);
+    one.delete_entry(e2, second(720)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    one.move_group(b, a, second(900)).unwrap();
+
+    one.merge(&zero);
+
+    assert_eq!(one.recycle_bin(), Some(kept));
+    assert_eq!(subgroups(&one, kept), [a, d]);
 }
