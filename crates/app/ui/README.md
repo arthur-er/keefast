@@ -139,7 +139,7 @@ src/
     queries.ts         TanStack Query hooks; everything refetches on `workspaceChanged`
     backend.ts         the Backend shape both backends implement, derived from the bindings
     tauri.ts           the real backend
-    mock/              the mock backend and its fake Vaults
+    mock/              the mock backend and its fake Vaults; each area's commands in commands/<area>.ts
   kit/                 React components over components.css (below)
   lib/
     theme.ts           System/Dark/Light → `data-theme` on <html>
@@ -254,5 +254,6 @@ const password = await api.revealPassword(vault, entry); // only when the user a
    Workspace through `core.update` (or `core.edit`, which autosaves) so the UI hears of it.
 2. List it in its module's `commands!` macro, which `specta_builder()` registers. A new module
    also goes in `specta_builder()`'s list (`crates/app/src/app.rs`).
-3. `pnpm bindings`, then implement it in the mock (`pnpm typecheck` tells you it's missing).
+3. `pnpm bindings`, then implement it in the mock, in its area's `src/api/mock/commands/<area>.ts`
+   (`pnpm typecheck` tells you it's missing).
 4. Commit `src/bindings.ts` with the change.
