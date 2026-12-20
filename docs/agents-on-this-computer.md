@@ -23,7 +23,8 @@ the AI tools. The dialog asks three things:
   under Always deny): tick it later under **Standing approvals…** if you want that.
 
 keefast pairs the tool, named after it ("Claude Code", then "Claude Code 2" if that name is
-taken), and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`
+taken; refused, naming the pairing, if another pairing's own subgroup was renamed to that name),
+and writes a `keefast` MCP server into its config. The server runs `keefast-agent mcp`
 with the token in `KEEFAST_AGENT_TOKEN`. keefast backs the config up first and changes nothing
 else in it, its line endings and byte order mark included. On Linux and macOS a config it puts
 the token in is left readable by you only: one it creates is `0600`, and one that was there loses

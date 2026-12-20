@@ -109,8 +109,10 @@ keefast-agent pairing list
 keefast-agent pairing revoke agentes-chat     # its token stops working at once
 ```
 
-`pairing add --gateway <name>` makes the subgroup `Agents/<name>` (or uses one already there) and
-prints the token **once**: the Vault keeps only its hash. While the Vault has no Agent group yet,
+`pairing add --gateway <name>` makes the subgroup `Agents/<name>` and prints the token **once**:
+the Vault keeps only its hash. A Group already there by that name, such as one a revoked pairing
+left, becomes its own subgroup, with the Entries in it, unless it is another live pairing's own
+subgroup that was renamed: then `add` is refused, naming that pairing, and changes nothing. While the Vault has no Agent group yet,
 add `--agent-group Agents` to make that Group the Agent group. `--read <group path>`, repeated as
 needed, gives it another Group of the Vault too, with its subgroups, by its path from the root
 Group, such as `Agents/shared` or `Logins/Shopping`; `--whole-vault` gives it every Group, never

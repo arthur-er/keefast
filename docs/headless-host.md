@@ -88,8 +88,11 @@ keefast-agent pairing list
 keefast-agent pairing revoke codex                      # its token stops working at once
 ```
 
-`add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
-**once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
+`add` makes the subgroup `Agents/claude` and prints the token, **once**: the Vault keeps only its
+hash. If `Agents` already holds a Group called `claude`, such as one a revoked pairing left, the new
+pairing takes it as its own subgroup, with the Entries in it. One that is another live pairing's own
+subgroup, renamed to `claude`, is never taken: `add` is refused, naming that pairing, and changes
+nothing; choose another name, or rename that Group first. Each `--read` names a Group by its path from the Vault's
 root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
 share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
 mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
