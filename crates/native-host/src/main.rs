@@ -8,7 +8,11 @@ use interprocess::local_socket::traits::Stream as _;
 use keefast_native_host::{ipc, relay};
 
 fn main() -> ExitCode {
-    let result = relay::run(io::stdin().lock(), io::stdout(), || {
+    // Once keefast goes away, the relay returns while its thread reading stdin is still blocked
+    // there, and returning from `main` exits the process, which ends that thread on every
+    // platform: the browser then sees the host disconnect at once. Nothing closes or cancels
+    // the read, which Windows would block on and no platform offers portably.
+    let result = relay::run(io::stdin(), io::stdout(), || {
         // The browser hears only that keefast isn't running. Where it isn't simply that, the
         // browser's log says why.
         let path = ipc::socket_path().inspect_err(report)?;

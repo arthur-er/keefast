@@ -5,7 +5,9 @@
 
 use std::io::{self, Cursor};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use keefast_native_host::ipc::{MAX_MESSAGE, read_frame, write_frame};
 use keefast_native_host::relay;
@@ -20,6 +22,10 @@ fn host(
     connect: impl FnOnce() -> io::Result<(UnixStream, UnixStream)> + Send + 'static,
 ) -> (UnixStream, JoinHandle<io::Result<()>>) {
     let (browser, host_end) = UnixStream::pair().unwrap();
+    // A reply that never comes fails the test rather than hanging it.
+    browser
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let out = host_end.try_clone().unwrap();
     let handle = thread::spawn(move || relay::run(host_end, out, connect));
     (browser, handle)
@@ -106,31 +112,72 @@ fn messages_are_relayed_both_ways_unchanged() {
     host.join().unwrap().unwrap();
 }
 
+/// A stand-in app that does what `app` says with its end of the connection, then quits.
+fn stand_in_app(
+    app: impl FnOnce(&mut UnixStream) + Send + 'static,
+) -> (
+    impl FnOnce() -> io::Result<(UnixStream, UnixStream)> + Send + 'static,
+    JoinHandle<()>,
+) {
+    let (mut app_side, host_side) = UnixStream::pair().unwrap();
+    let app = thread::spawn(move || app(&mut app_side));
+    (move || Ok((host_side.try_clone()?, host_side)), app)
+}
+
+/// Answers the next message with itself.
+fn echo(app: &mut UnixStream) {
+    let frame = read_frame(app).unwrap().unwrap();
+    write_frame(app, &frame).unwrap();
+}
+
+/// Waits for the host to end, failing rather than hanging if it doesn't.
+fn ends(host: JoinHandle<io::Result<()>>) {
+    let (ended, heard) = mpsc::channel();
+    thread::spawn(move || ended.send(host.join().unwrap()));
+    heard
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the host ends")
+        .unwrap();
+}
+
 #[test]
-fn when_the_app_goes_away_requests_get_the_not_running_error() {
-    let (app, app_end) = UnixStream::pair().unwrap();
-    let (mut browser, host) = host(move || Ok((app_end.try_clone()?, app_end)));
-    let app = thread::spawn(move || {
-        let mut app = app;
-        let frame = read_frame(&mut app).unwrap().unwrap();
-        write_frame(&mut app, &frame).unwrap();
-        // The app quits.
-    });
+fn the_host_ends_as_soon_as_the_app_goes_away_though_the_browser_is_silent() {
+    let (connect, app) = stand_in_app(echo);
+    let (mut browser, host) = host(connect);
 
     send(&mut browser, &json!({"action": "get-databasehash"}));
     assert_eq!(receive(&mut browser)["action"], "get-databasehash");
     app.join().unwrap();
-    // The host notices the app has gone once it tries to reach it, and ends.
-    let reply = loop {
-        send(&mut browser, &json!({"action": "test-associate"}));
-        let reply = receive(&mut browser);
-        if reply["errorCode"] == "5" {
-            break reply;
-        }
-    };
 
-    assert_eq!(reply["action"], "test-associate");
-    host.join().unwrap().unwrap();
+    // The browser sends nothing more, and still sees the host disconnect.
+    ends(host);
+}
+
+#[test]
+fn a_request_the_app_goes_away_without_answering_gets_the_not_running_error() {
+    let (connect, app) = stand_in_app(|app| {
+        echo(app);
+        // It reads the next request, then quits without answering it.
+        read_frame(app).unwrap().unwrap();
+    });
+    let (mut browser, host) = host(connect);
+    send(
+        &mut browser,
+        &json!({"action": "get-databasehash", "requestID": "1"}),
+    );
+    assert_eq!(receive(&mut browser)["requestID"], "1");
+
+    send(
+        &mut browser,
+        &json!({"action": "get-logins", "requestID": "2"}),
+    );
+    app.join().unwrap();
+    let reply = receive(&mut browser);
+
+    assert_eq!(reply["action"], "get-logins");
+    assert_eq!(reply["requestID"], "2");
+    assert_eq!(reply["errorCode"], "5");
+    ends(host);
 }
 
 #[test]
@@ -148,23 +195,12 @@ fn an_app_with_integration_off_is_treated_as_gone() {
 
     send(&mut browser, &json!({"action": "get-databasehash"}));
     assert_eq!(receive(&mut browser)["error"], "off");
-    send(&mut browser, &json!({"action": "get-databasehash"}));
-    let reply = receive(&mut browser);
 
-    assert_eq!(reply["errorCode"], "5");
-    assert!(
-        reply["error"]
-            .as_str()
-            .unwrap()
-            .contains("keefast is not running")
-    );
-    host.join().unwrap().unwrap();
+    // The host ends without the browser asking again, though the app is still there.
+    ends(host);
 }
 
 mod server {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
     use interprocess::local_socket::traits::Stream as _;
     use keefast_native_host::ipc::{self, Server, ServerEvent};
 
