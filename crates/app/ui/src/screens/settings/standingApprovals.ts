@@ -20,9 +20,11 @@ const NONE_HIDDEN: ReadonlySet<GroupId> = new Set();
 /** The Groups a Standing approval can go on for `pairing`: those it reaches, in tree order. */
 export function approvableGroups(settings: AgentSettingsView, pairing: AgentPairingView): ScopeGroup[] {
   const hidden = hiddenGroups(settings);
-  if (isWholeVault(settings, pairing.scope)) return settings.groups.filter((group) => !hidden.has(group.id));
-  const marks = scopeMarks(settings, pairing.group, pairing.scope);
-  return settings.groups.filter((group) => !hidden.has(group.id) && (marks.get(group.id) ?? "out") !== "out");
+  // A pairing that needs a new subgroup reaches nothing in the Group it was made with (#270).
+  const left = pairing.needsNewSubgroup ? pairing.group : null;
+  if (isWholeVault(settings, pairing.scope)) return settings.groups.filter((group) => !hidden.has(group.id) && group.id !== left);
+  const marks = scopeMarks(settings, left === null ? pairing.group : null, pairing.scope);
+  return settings.groups.filter((group) => !hidden.has(group.id) && group.id !== left && (marks.get(group.id) ?? "out") !== "out");
 }
 
 /** A Group as an approval names it: its path from the root, the Whole Vault for the root. */

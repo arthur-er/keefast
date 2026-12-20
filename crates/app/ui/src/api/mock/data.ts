@@ -151,6 +151,9 @@ export interface MockAgentPairing {
   mayWriteInScope?: boolean;
   /** A Gateway pairing (ADR 0015), listed apart from the Agents; an Agent pairing without it. */
   gateway?: boolean;
+  /** When it was made, in seconds since 1970 UTC; without it, before every pairing that has it.
+   * Of two pairings holding one own subgroup or one name, the earlier keeps them (#270). */
+  created?: number;
   /** An Agent pairing's Standing approvals (ADR 0016): the Group, when it ends (seconds since
    * 1970 UTC, or null for never) and its "also shells and interpreters" box. */
   /** `unreadable`: one a later keefast wrote, which this version can't read. */
@@ -366,6 +369,9 @@ export function fakeVaults(): MockVault[] {
           ],
         },
         { id: "ap-codex", name: "codex", group: "agent-codex", scope: ["saas"], canCreate: true },
+        // Paired on another copy of this Vault into claude's subgroup, before the two Merged: it
+        // needs a new subgroup, and reaches nothing in claude's (#270).
+        { id: "ap-laptop", name: "laptop", group: "agent-claude", scope: ["agent-shared"], canCreate: true, created: Math.floor(Date.parse("2026-12-10T09:00:00") / 1000) },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
       agentDecisions: [{ entry: "w10", pairing: "ap-claude", kind: "program", name: "gh", allow: true }],

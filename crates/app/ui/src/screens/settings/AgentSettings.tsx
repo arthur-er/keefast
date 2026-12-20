@@ -9,10 +9,12 @@
 // Standing approval, so it resolves their values unattended, except an Entry marked Always ask.
 // An Agent pairing's Standing approvals, which let it work unattended, open from its row
 // (./StandingApprovals.tsx). Connect, which pairs an AI tool and writes its MCP config, lists the
-// tools in a card of its own (./ConnectAiTool.tsx).
+// tools in a card of its own (./ConnectAiTool.tsx). A pairing that a Merge left sharing its own
+// subgroup or its name with an earlier one needs a new subgroup (#270): its row says so, and
+// gives it one under a new name.
 
 import { type ReactNode, useState } from "react";
-import { Bot, Copy, EyeOff, History, Plug, Plus, Waypoints } from "lucide-react";
+import { Bot, Copy, EyeOff, History, Plug, Plus, TriangleAlert, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AgentPairingView, AgentPolicy, AgentSettingsView, GroupId, VaultId } from "@/bindings";
@@ -55,9 +57,27 @@ const GATEWAY_IN_SCOPE_NOTE =
   "Also creates logins in any Group it reaches and changes the logins it lists, never one Hidden from Agents, without asking, as its Groups' Standing approvals allow. An Always ask Entry is never written by it. Its changes stay in each Entry's history.";
 const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
 
+const NEW_SUBGROUP_NOTE =
+  "Two copies of this Vault each paired into one Group, or under one name, before they were merged. The pairing made first keeps both. Give this one a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay.";
+
+/** A pairing's own subgroup, or `null` while it needs a new one and has none. */
+function ownGroup(pairing: AgentPairingView): GroupId | null {
+  return pairing.needsNewSubgroup ? null : pairing.group;
+}
+
+/** The line a pairing's row adds while it needs a new subgroup: which earlier pairing keeps its
+ * subgroup or its name. */
+export function needsNewSubgroupText(pairing: AgentPairingView): string | null {
+  const needs = pairing.needsNewSubgroup;
+  if (!needs) return null;
+  return needs.sameSubgroup
+    ? `Needs a new subgroup: “${needs.earlier}”, paired earlier, holds this one's, so it reaches nothing there`
+    : `Needs a new subgroup: “${needs.earlier}”, paired earlier, has its name, so it reaches nothing in its subgroup`;
+}
+
 /** What an Agent pairing reaches, its own subgroup first, and where it writes. */
 export function readsText(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  const reaches = scopeSummary(settings, pairing.group, pairing.scope);
+  const reaches = scopeSummary(settings, ownGroup(pairing), pairing.scope);
   if (!pairing.canCreate) return reaches;
   return `${reaches} · ${pairing.mayWriteInScope ? "writes in its scope" : "creates Entries"}`;
 }
@@ -65,13 +85,13 @@ export function readsText(pairing: AgentPairingView, settings: AgentSettingsView
 /** What a Gateway pairing reaches, its own subgroup first, and where it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
   const writes = !pairing.canCreate ? "read only" : pairing.mayWriteInScope ? "writes logins in its scope" : "writes logins";
-  return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${writes}`;
+  return `${scopeSummary(settings, ownGroup(pairing), pairing.scope)} · ${writes}`;
 }
 
 /** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
  * Group marked, such as the Agent group: it reads and writes nothing there until it is cleared. */
 export function ownSubgroupHiddenText(pairing: AgentPairingView, settings: AgentSettingsView, kind: "agent" | "gateway"): string | null {
-  if (!hiddenGroups(settings).has(pairing.group)) return null;
+  if (pairing.needsNewSubgroup || !hiddenGroups(settings).has(pairing.group)) return null;
   return `Its own subgroup is Hidden from Agents, so it reads and ${kind === "agent" ? "creates" : "writes"} nothing there`;
 }
 
@@ -463,8 +483,10 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
         </div>
         <div className="desc pair-meta truncate">{gatewayText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "gateway")} />
+        <NeedsNewSubgroupLine pairing={pairing} />
       </div>
       <div className="ctl">
+        <NewSubgroupButton vault={vault} pairing={pairing} />
         <Popover open={reading} onOpenChange={setReading}>
           <PopoverTrigger asChild>
             <Button size="sm" variant="ghost">
@@ -476,7 +498,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
             <p>{GATEWAY_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
-              own={pairing.group}
+              own={ownGroup(pairing)}
               scope={pairing.scope}
               onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />
@@ -507,6 +529,81 @@ function OwnSubgroupHidden({ text }: { text: string | null }) {
       <EyeOff className="ico-sm flex-none" aria-hidden />
       {text}
     </div>
+  );
+}
+
+function NeedsNewSubgroupLine({ pairing }: { pairing: AgentPairingView }) {
+  const text = needsNewSubgroupText(pairing);
+  if (text === null) return null;
+  return (
+    <div className="desc pair-meta pair-hidden">
+      <TriangleAlert className="ico-sm flex-none" aria-hidden />
+      {text}
+    </div>
+  );
+}
+
+/** Gives a pairing that needs a new subgroup one, under the name the user types: shown only
+ * while it needs one. */
+function NewSubgroupButton({ vault, pairing }: { vault: VaultId; pairing: AgentPairingView }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!pairing.needsNewSubgroup) return null;
+  const give = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const given = await api.givePairingNewSubgroup(vault, pairing.id, name);
+      setOpen(false);
+      toast(`“${given.name}” has its own subgroup`, { icon: "check" });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setName("");
+          setError(null);
+        }
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="primary">
+          New subgroup…
+        </Button>
+      </PopoverTrigger>
+      <RowPop onClose={() => setOpen(false)}>
+        <h4>A new subgroup for “{pairing.name}”</h4>
+        <p>{NEW_SUBGROUP_NOTE}</p>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy && name.trim() !== "") void give();
+          }}
+        >
+          <Field label="New name" htmlFor={`new-subgroup-${pairing.id}`} error={error}>
+            <Input id={`new-subgroup-${pairing.id}`} autoFocus value={name} invalid={error !== null} onChange={(event) => setName(event.target.value)} />
+          </Field>
+          <div className="hstack justify-end">
+            <Button size="sm" variant="ghost" type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" type="submit" disabled={busy || name.trim() === ""}>
+              Give it this subgroup
+            </Button>
+          </div>
+        </form>
+      </RowPop>
+    </Popover>
   );
 }
 
@@ -560,9 +657,11 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
+        <NeedsNewSubgroupLine pairing={pairing} />
         <UnattendedLine vault={vault} pairing={pairing.id} hidden={hiddenGroups(settings)} />
       </div>
       <div className="ctl">
+        <NewSubgroupButton vault={vault} pairing={pairing} />
         <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>
           Standing approvals…
         </Button>
@@ -578,7 +677,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
             <p>{AGENT_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
-              own={pairing.group}
+              own={ownGroup(pairing)}
               scope={pairing.scope}
               onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />

@@ -53,7 +53,7 @@ const tool = (view: Partial<AiToolView>): AiToolView => ({
 });
 
 const connected: ConnectedAiTool = {
-  pairing: { id: "p1", name: "Claude Code", group: "cc", scope: [], canCreate: false, mayWriteInScope: false },
+  pairing: { id: "p1", name: "Claude Code", group: "cc", scope: [], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null },
   configPath: "/home/you/.claude.json",
   snippet: null,
   linkTarget: null,

@@ -31,7 +31,7 @@ describe("Groups Hidden from Agents", () => {
 
 describe("where the Hidden from Agents mark shows", () => {
   const none = { agentGroup: null, pairings: [], gateways: [], groups, hiddenGroups: [] };
-  const pairing = { id: "p1", name: "claude", group: "claude", scope: [], canCreate: false, mayWriteInScope: false };
+  const pairing = { id: "p1", name: "claude", group: "claude", scope: [], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null };
 
   it("is every Vault where Agents are in use: one with an Agent group, an Agent pairing or a Gateway pairing", () => {
     expect(agentsInUse({ ...none, agentGroup: "agents" })).toBe(true);

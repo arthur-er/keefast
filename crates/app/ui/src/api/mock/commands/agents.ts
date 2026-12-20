@@ -47,12 +47,26 @@ function agentPairing(v: MockVault, pairingId: string) {
   return pairing;
 }
 
+/** Why `pairing` needs a new subgroup, as `AgentSettings::of` reads it (#270): an earlier live
+ * pairing, by when it was made and then by id, holds its own subgroup or has its name. */
+export function needsNewSubgroup(v: MockVault, pairing: MockAgentPairing): { earlier: string; sameSubgroup: boolean } | null {
+  const made = (p: MockAgentPairing) => p.created ?? Number.NEGATIVE_INFINITY;
+  const isEarlier = (p: MockAgentPairing) => made(p) < made(pairing) || (made(p) === made(pairing) && p.id < pairing.id);
+  const earlier = [...(v.agentPairings ?? [])]
+    .filter((p) => p.id !== pairing.id && isEarlier(p))
+    .sort((a, b) => made(a) - made(b) || (a.id < b.id ? -1 : 1))
+    .find((p) => p.group === pairing.group || p.name === pairing.name);
+  return earlier ? { earlier: earlier.name, sameSubgroup: earlier.group === pairing.group } : null;
+}
+
 /** The Groups `pairing` reaches: its own subgroup while in the Agent group, the Groups it was
- * given, and everything inside them, never the Recycle Bin. */
+ * given, and everything inside them, never the Recycle Bin, nor the Group it was made with while
+ * it needs a new subgroup. */
 function reachedGroups(v: MockVault, pairing: MockAgentPairing): Set<string> {
   const reached = new Set<string>();
+  const left = needsNewSubgroup(v, pairing) ? pairing.group : null;
   const walk = (g: MockGroup, inherited: boolean, inAgentGroup: boolean) => {
-    if (g.id === v.recycleBin) return;
+    if (g.id === v.recycleBin || g.id === left) return;
     const reads = inherited || pairing.scope.includes(g.id) || (inAgentGroup && g.id === pairing.group);
     if (reads) reached.add(g.id);
     for (const child of v.groups.filter((c) => c.parent === g.id)) walk(child, reads, inAgentGroup || g.id === v.agentGroup);
@@ -63,11 +77,12 @@ function reachedGroups(v: MockVault, pairing: MockAgentPairing): Set<string> {
 }
 
 /** A pairing as the app shows it, without its kind: Gateways are listed apart. */
-function pairingView(pairing: MockAgentPairing) {
+function pairingView(v: MockVault, pairing: MockAgentPairing) {
   return {
     id: pairing.id,
     name: pairing.name,
     group: pairing.group,
+    needsNewSubgroup: needsNewSubgroup(v, pairing),
     scope: [...pairing.scope],
     canCreate: pairing.canCreate,
     mayWriteInScope: pairing.mayWriteInScope ?? false,
@@ -140,11 +155,11 @@ export function agentCommands(ctx: MockContext) {
       own = { id: `g${ctx.state.nextId++}`, name: trimmed, parent: v.agentGroup };
       v.groups.push(own);
     }
-    const pairing = { id: `ap${ctx.state.nextId++}`, name: trimmed, group: own.id, scope: [...new Set(scope)], canCreate, ...(gateway ? { gateway } : {}) };
+    const pairing = { id: `ap${ctx.state.nextId++}`, name: trimmed, group: own.id, scope: [...new Set(scope)], canCreate, created: Math.floor(Date.now() / 1000), ...(gateway ? { gateway } : {}) };
     pairings.push(pairing);
     edited(v);
     const token = `kfa_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-    return { pairing: pairingView(pairing), token };
+    return { pairing: pairingView(v, pairing), token };
   }
 
   /** The pairing, in an unlocked Vault, whose token `tool`'s config "holds", if any. */
@@ -170,8 +185,8 @@ export function agentCommands(ctx: MockContext) {
         agentGroupName: agentGroup?.name ?? null,
         defaultAgentPolicy: v.agentPolicy ?? "ask",
         groups: scopeGroups(v),
-        pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map(pairingView),
-        gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map(pairingView),
+        pairings: (v.agentPairings ?? []).filter((p) => !p.gateway).map((p) => pairingView(v, p)),
+        gateways: (v.agentPairings ?? []).filter((p) => p.gateway).map((p) => pairingView(v, p)),
         hiddenGroups: markedHidden(v),
       };
     }),
@@ -246,6 +261,33 @@ export function agentCommands(ctx: MockContext) {
       edited(v);
       return null;
     }),
+    givePairingNewSubgroup: command((id, pairingId, name) => {
+      const v = vault(id);
+      const pairing = v.agentPairings?.find((p) => p.id === pairingId);
+      if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
+      if (!needsNewSubgroup(v, pairing)) throw new MockError("invalid", "This pairing has its own subgroup already.");
+      const trimmed = name.trim();
+      if (!trimmed) throw new MockError("invalid", "Give this Agent a name.");
+      if (trimmed.includes("/")) throw new MockError("invalid", "An Agent's name can't have a / in it: it names its subgroup.");
+      const others = (v.agentPairings ?? []).filter((p) => p.id !== pairing.id);
+      if (others.some((p) => p.name === trimmed)) throw new MockError("invalid", "This Vault already has a pairing with this name.");
+      let own = v.groups.find((g) => g.parent === v.agentGroup && g.name === trimmed);
+      const holder = own && others.find((p) => p.group === own!.id);
+      if (holder) {
+        const path = scopeGroups(v).find((g) => g.id === own!.id)?.path ?? trimmed;
+        throw new MockError("invalid", `The Group “${path}” is the own subgroup of the pairing “${holder.name}”: give this pairing another name, or rename that Group first.`);
+      }
+      if (!own) {
+        own = { id: `g${ctx.state.nextId++}`, name: trimmed, parent: v.agentGroup! };
+        v.groups.push(own);
+      }
+      const left = pairing.group;
+      pairing.name = trimmed;
+      pairing.group = own.id;
+      pairing.standingApprovals = pairing.standingApprovals?.filter((approval) => approval.group !== left);
+      edited(v);
+      return pairingView(v, pairing);
+    }),
     revokeAgentPairing: command((id, pairingId) => {
       const v = vault(id);
       if (!v.agentPairings?.some((p) => p.id === pairingId)) throw new MockError("invalid", "This Agent pairing was revoked.");
@@ -278,7 +320,7 @@ export function agentCommands(ctx: MockContext) {
         ? `Its shell doesn't get KEEFAST_AGENT_TOKEN: ${known.shellNotGiven} For keefast-agent run and store, set it yourself to the token in its config.`
         : null;
       const written = (pairing: MockAgentPairing, configPath: string) => ({
-        pairing: pairingView(pairing),
+        pairing: pairingView(v, pairing),
         configPath,
         linkTarget: null,
         backups: [`/home/you/.local/share/keefast/connect-backups/${tool.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}/${configPath.split("/").at(-1)}.20261216T120000Z`],
@@ -304,7 +346,7 @@ export function agentCommands(ctx: MockContext) {
       if (!known) {
         edited(v);
         return {
-          pairing: pairingView(pairing),
+          pairing: pairingView(v, pairing),
           configPath: null,
           linkTarget: null,
           backups: [],
@@ -366,7 +408,7 @@ export function agentCommands(ctx: MockContext) {
       const allowedHosts = [...(v.agentAllowedHosts?.[e.id] ?? [])];
       const agentsMayReveal = (v.agentsMayReveal ?? []).includes(e.id);
       const alwaysAsk = (v.agentAlwaysAsk ?? []).includes(e.id);
-      return { pairings: pairings.map(pairingView), decisions, allowedHosts, agentsMayReveal, alwaysAsk };
+      return { pairings: pairings.map((p) => pairingView(v, p)), decisions, allowedHosts, agentsMayReveal, alwaysAsk };
     }),
     rememberAgentDecision: command((id, entryId, pairingId, kind, given, allow) => {
       const [v, e] = entryOf(id, entryId);

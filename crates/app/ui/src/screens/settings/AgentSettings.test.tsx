@@ -13,17 +13,18 @@ vi.mock("@/api", () => ({
     setAgentPairingAccess: vi.fn(),
     setPairingWritesInScope: vi.fn(),
     setDefaultAgentPolicy: vi.fn(),
+    givePairingNewSubgroup: vi.fn(),
     copyText: vi.fn(),
   },
 }));
 
-const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText, ownSubgroupHiddenText } =
+const { agentsSection, gatewaysSection, PairAgentDialog, PairGatewayDialog, readsText, gatewayText, ownSubgroupHiddenText, needsNewSubgroupText } =
   await import("./AgentSettings");
 const { api } = await import("@/api");
 
-const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false, mayWriteInScope: false };
+const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["shared"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null };
 
-const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", scope: ["shared"], canCreate: true, mayWriteInScope: false };
+const agentes: AgentPairingView = { id: "g1", name: "agentes", group: "agentes", scope: ["shared"], canCreate: true, mayWriteInScope: false, needsNewSubgroup: null };
 
 const settings: AgentSettingsView = {
   agentGroup: "agents",
@@ -52,6 +53,7 @@ afterEach(() => {
   vi.mocked(api.setPairingWritesInScope).mockReset();
   vi.mocked(api.copyText).mockReset();
   vi.mocked(api.setDefaultAgentPolicy).mockReset();
+  vi.mocked(api.givePairingNewSubgroup).mockReset();
 });
 
 describe("the Default agent policy", () => {
@@ -84,7 +86,7 @@ describe("the Default agent policy", () => {
 describe("Pair an Agent", () => {
   it("pairs the Agent with the Groups it was given, anywhere in the Vault, then shows its token once", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: ["shared", "github"], canCreate: false, mayWriteInScope: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["shared", "github"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null },
       token: "kfa_secret-token",
     });
     const onClose = vi.fn();
@@ -111,7 +113,7 @@ describe("Pair an Agent", () => {
 
   it("lets the Agent create Entries in its own subgroup when asked to", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: [], canCreate: true, mayWriteInScope: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: [], canCreate: true, mayWriteInScope: false, needsNewSubgroup: null },
       token: "kfa_secret-token",
     });
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -137,7 +139,7 @@ describe("Pair an Agent", () => {
 
   it("gives the Agent the Whole Vault in one choice", async () => {
     vi.mocked(api.createAgentPairing).mockResolvedValue({
-      pairing: { id: "p2", name: "codex", group: "codex", scope: ["root"], canCreate: false, mayWriteInScope: false },
+      pairing: { id: "p2", name: "codex", group: "codex", scope: ["root"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null },
       token: "kfa_secret-token",
     });
     render(<PairAgentDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -171,7 +173,7 @@ describe("an Agent pairing's row", () => {
   it("says which Groups it reaches by path, its own subgroup first, and whether it creates Entries", () => {
     expect(readsText(claude, settings)).toBe("Reaches Agents/claude, Agents/shared");
     expect(readsText({ ...claude, scope: [] }, settings)).toBe("Reaches Agents/claude");
-    expect(readsText({ ...claude, scope: ["github"], canCreate: true, mayWriteInScope: false }, settings)).toBe("Reaches Agents/claude, Dev/GitHub · creates Entries");
+    expect(readsText({ ...claude, scope: ["github"], canCreate: true, mayWriteInScope: false, needsNewSubgroup: null }, settings)).toBe("Reaches Agents/claude, Dev/GitHub · creates Entries");
     expect(readsText({ ...claude, scope: ["root"] }, settings)).toBe("Reaches the Whole Vault");
   });
 
@@ -198,7 +200,7 @@ describe("an Agent pairing's row", () => {
   }
 
   it("turns on may write in its scope from its Access popover, off by default", async () => {
-    openAccess({ ...claude, canCreate: true, mayWriteInScope: false });
+    openAccess({ ...claude, canCreate: true, mayWriteInScope: false, needsNewSubgroup: null });
 
     const check = await screen.findByRole("checkbox", { name: "May write in its scope" });
     expect(check.getAttribute("aria-checked")).toBe("false");
@@ -223,7 +225,7 @@ describe("an Agent pairing's row", () => {
 describe("Pair a Gateway", () => {
   it("pairs the Gateway with the Groups it was given and whether it writes, then shows its token once", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", scope: ["dev"], canCreate: true, mayWriteInScope: false },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: ["dev"], canCreate: true, mayWriteInScope: false, needsNewSubgroup: null },
       token: "kfa_gateway-token",
     });
     const onClose = vi.fn();
@@ -249,7 +251,7 @@ describe("Pair a Gateway", () => {
 
   it("is read-only unless asked to write", async () => {
     vi.mocked(api.createGatewayPairing).mockResolvedValue({
-      pairing: { id: "g2", name: "chat", group: "chat", scope: [], canCreate: false, mayWriteInScope: false },
+      pairing: { id: "g2", name: "chat", group: "chat", scope: [], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null },
       token: "kfa_gateway-token",
     });
     render(<PairGatewayDialog vault={1} settings={settings} onClose={() => {}} />);
@@ -404,5 +406,77 @@ describe("a pairing whose own subgroup is Hidden from Agents", () => {
     const shown = gatewaysSection(1, settings);
     render(<>{shown.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
     expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
+describe("a pairing that needs a new subgroup after a Merge", () => {
+  // Paired on another copy of the Vault into claude's subgroup before the two were merged.
+  const laptop: AgentPairingView = {
+    id: "p2",
+    name: "laptop",
+    group: "claude",
+    scope: ["shared"],
+    canCreate: true,
+    mayWriteInScope: false,
+    needsNewSubgroup: { earlier: "claude", sameSubgroup: true },
+  };
+
+  function showAgents(pairings: AgentPairingView[]) {
+    const cards = agentsSection(1, { ...settings, pairings }, "Work")
+      .cards.flat()
+      .filter((item) => item.id !== "agentPolicy");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        {cards.map((item) => (
+          <div key={item.id}>{item.render()}</div>
+        ))}
+      </QueryClientProvider>,
+    );
+  }
+
+  it("says which earlier pairing keeps its subgroup or its name, and doesn't count that subgroup as its own", () => {
+    expect(needsNewSubgroupText(laptop)).toBe("Needs a new subgroup: “claude”, paired earlier, holds this one's, so it reaches nothing there");
+    expect(needsNewSubgroupText({ ...laptop, name: "claude", group: "agentes", needsNewSubgroup: { earlier: "claude", sameSubgroup: false } })).toBe(
+      "Needs a new subgroup: “claude”, paired earlier, has its name, so it reaches nothing in its subgroup",
+    );
+    expect(needsNewSubgroupText(claude)).toBeNull();
+    expect(readsText(laptop, settings)).toBe("Reaches Agents/shared · creates Entries");
+  });
+
+  it("shows on its row, with New subgroup…, and not on the earlier pairing's", () => {
+    showAgents([claude, laptop]);
+
+    expect(screen.getByText(/Needs a new subgroup: “claude”, paired earlier/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "New subgroup…" })).toHaveLength(1);
+  });
+
+  it("gives it the subgroup of the name typed", async () => {
+    vi.mocked(api.givePairingNewSubgroup).mockResolvedValue({ ...laptop, name: "laptop-2", group: "new", needsNewSubgroup: null });
+    showAgents([claude, laptop]);
+
+    fireEvent.click(screen.getByRole("button", { name: "New subgroup…" }));
+    fireEvent.change(await screen.findByLabelText("New name"), { target: { value: "laptop-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Give it this subgroup" }));
+
+    await waitFor(() => expect(api.givePairingNewSubgroup).toHaveBeenCalledWith(1, "p2", "laptop-2"));
+  });
+
+  it("says why a name was refused", async () => {
+    vi.mocked(api.givePairingNewSubgroup).mockRejectedValue(new Error("This Vault already has a pairing with this name."));
+    showAgents([claude, laptop]);
+
+    fireEvent.click(screen.getByRole("button", { name: "New subgroup…" }));
+    fireEvent.change(await screen.findByLabelText("New name"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByRole("button", { name: "Give it this subgroup" }));
+
+    expect(await screen.findByText("This Vault already has a pairing with this name.")).toBeTruthy();
+  });
+
+  it("shows on a Gateway's row too", () => {
+    const section = gatewaysSection(1, { ...settings, gateways: [{ ...agentes, group: "claude", needsNewSubgroup: { earlier: "claude", sameSubgroup: true } }] });
+    render(<>{section.cards.flat().map((item) => <div key={item.id}>{item.render()}</div>)}</>);
+
+    expect(screen.getByText(/Needs a new subgroup: “claude”, paired earlier/)).toBeTruthy();
+    expect(screen.getByText("Reaches Agents/shared · writes logins")).toBeTruthy();
   });
 });
