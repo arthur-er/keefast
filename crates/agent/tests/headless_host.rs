@@ -393,6 +393,48 @@ fn a_vault_with_agent_pairings_and_decisions_round_trips_through_serve_unchanged
 }
 
 #[test]
+fn pairing_add_refuses_a_name_a_live_pairings_own_subgroup_was_renamed_to_and_saves_nothing() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let agents = desktop.create_group(vault, root, "Agents").unwrap();
+    desktop.set_agent_group(vault, agents).unwrap();
+    let codex = desktop
+        .create_agent_pairing(vault, "codex", vec![], false)
+        .unwrap();
+    desktop
+        .rename_group(vault, codex.pairing.group(), "twin")
+        .unwrap();
+    desktop.save_vault(vault).unwrap();
+    drop(desktop);
+    let before = std::fs::read(&file.path).unwrap();
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+
+    let refused = served.ask(&AdminRequest::PairingCreate(PairingCreate {
+        name: "twin".to_owned(),
+        reads: Vec::new(),
+        can_create: true,
+        agent_group: None,
+        kind: keefast_agent::PairingKind::Gateway,
+    }));
+
+    let AdminReply::Error { kind, message } = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert_eq!(kind, AdminErrorKind::Pairing);
+    assert!(
+        message.contains("codex") && message.contains("Agents/twin"),
+        "{message}"
+    );
+    let settings = served.host.agent_settings().unwrap();
+    served.ask(&AdminRequest::Lock);
+    assert_eq!(settings.pairings().len(), 1);
+    assert_eq!(std::fs::read(&file.path).unwrap(), before);
+}
+
+#[test]
 fn pairing_list_names_no_group_hidden_from_agents_and_pairing_add_refuses_one() {
     let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
     let clock = FakeClock::at_unix_seconds(1_900_000_000);

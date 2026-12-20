@@ -114,6 +114,10 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
             AgentSettingsError::PairingNameTaken(_) => {
                 Self::invalid("This Vault already has a pairing with this name.")
             }
+            AgentSettingsError::SubgroupTaken { group, pairing } => Self::invalid(format!(
+                "The Group “{group}” is the own subgroup of the pairing “{pairing}”: give this \
+                 pairing another name, or rename that Group first."
+            )),
             AgentSettingsError::PairingNotFound => Self::invalid("This Agent pairing was revoked."),
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
