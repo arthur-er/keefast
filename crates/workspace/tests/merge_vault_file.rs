@@ -215,23 +215,59 @@ fn a_file_that_isnt_a_vault_is_refused() {
 }
 
 #[test]
-fn a_merge_finished_after_the_vault_locked_is_dropped() {
+fn a_merge_finished_while_the_vault_waits_to_lock_adds_nothing_to_it() {
     let mut h = harness();
     h.put_other_file(None, "Only in the backup");
-    let pending = h
+    let opened = h
         .workspace
         .begin_merge_vault_file(h.vault, other_file(), None)
+        .unwrap()
+        .open()
         .unwrap();
-    let opened = pending.open().unwrap();
-
+    // Unsaved, so the lock waits for the user's answer, and the Vault stays open meanwhile.
+    h.workspace.rename_vault(h.vault, "Renamed").unwrap();
     assert!(
         h.workspace
             .lock_all(&mut FakeClipboard::default())
             .is_empty()
     );
+    assert!(h.workspace.vault(h.vault).unwrap().is_locking());
+
     let finished = h.workspace.finish_merge_vault_file(opened);
 
     assert!(matches!(finished, Err(MergeFileError::VaultNotOpen)));
+    assert!(!h.has_entry_titled("Only in the backup"));
+}
+
+#[test]
+fn a_merge_begun_before_the_vault_locked_and_unlocked_again_is_dropped() {
+    let mut h = harness();
+    h.put_other_file(None, "Only in the backup");
+    let opened = h
+        .workspace
+        .begin_merge_vault_file(h.vault, other_file(), None)
+        .unwrap()
+        .open()
+        .unwrap();
+    assert!(
+        h.workspace
+            .lock_all(&mut FakeClipboard::default())
+            .is_empty()
+    );
+    let unlocked = h
+        .workspace
+        .open_vault(&personal_vault(), &UnlockSecrets::password(PASSWORD))
+        .unwrap();
+    assert_eq!(
+        unlocked, h.vault,
+        "the Vault keeps its id when unlocked again"
+    );
+
+    let finished = h.workspace.finish_merge_vault_file(opened);
+
+    assert!(matches!(finished, Err(MergeFileError::VaultNotOpen)));
+    assert!(!h.has_entry_titled("Only in the backup"));
+    assert!(!h.unsaved());
 }
 
 #[test]
