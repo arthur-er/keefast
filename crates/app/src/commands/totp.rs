@@ -22,6 +22,26 @@ use crate::drops::Drops;
 use crate::dto::{EntryId, VaultId};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_totp_code,
+            reveal_totp_setup,
+            preview_totp,
+            set_totp,
+            remove_totp,
+            show_totp_qr,
+            copy_totp_secret,
+            read_totp_qr_picture,
+            read_dropped_totp_qr,
+            pick_totp_qr_picture,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TotpAlgorithmChoice {

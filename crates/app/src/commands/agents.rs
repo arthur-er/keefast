@@ -23,6 +23,31 @@ use super::Core;
 use crate::dto::{EntryId, GroupId, VaultId};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_agent_settings,
+            set_agent_group,
+            set_default_agent_policy,
+            create_agent_pairing,
+            create_gateway_pairing,
+            set_agent_pairing_access,
+            set_pairing_writes_in_scope,
+            revoke_agent_pairing,
+            get_entry_agent_access,
+            remember_agent_decision,
+            forget_agent_decision,
+            set_entry_allowed_hosts,
+            set_entry_agents_may_reveal,
+            set_entry_always_ask,
+            get_vault_agent_activity,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// A Group a Pairing scope can hold: any Group of the Vault outside the Recycle Bin.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -21,6 +21,18 @@ use tauri_specta::Event;
 
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's events, as `specta_builder()` registers them for the web UI through
+/// `collect_all_events!`: a new event is listed here.
+macro_rules! events {
+    ($($chain:tt)*) => {
+        crate::events::collect_all_events!(@listed [
+            FilesDragged,
+            FilesDropped,
+        ] $($chain)*)
+    };
+}
+pub(crate) use events;
+
 /// Where files are over the window, in CSS pixels from its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -10,6 +10,21 @@ use super::Core;
 use crate::dto::{Color, EntryKey, GroupId, VaultId};
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            move_entries,
+            delete_entries,
+            entries_deleted_for_good,
+            restore_entries,
+            edit_entries,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// What a change to several Entries did.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -20,6 +20,24 @@ use crate::drops::Drops;
 use crate::dto::{EntryId, VaultId};
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            add_attachments,
+            remove_attachment,
+            preview_attachment,
+            save_attachment,
+            stage_attachments,
+            stage_dropped_files,
+            attach_staged,
+            discard_staged,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// How much of a text attachment a preview shows.
 const PREVIEW_TEXT_LIMIT: usize = 16 * 1024;
 

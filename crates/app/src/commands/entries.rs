@@ -33,6 +33,33 @@ use crate::dto::{
 use crate::error::{ApiError, ApiResult, ErrorKind, describe_totp};
 use crate::icon_protocol;
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            list_entries,
+            search_palette,
+            get_entry,
+            reveal_password,
+            reveal_custom_field,
+            create_entry,
+            update_entry,
+            add_tags,
+            remove_tag,
+            move_entry,
+            delete_entry,
+            restore_entry,
+            duplicate_entry,
+            forget_access,
+            set_hidden_from_browser,
+            open_entry_url,
+            set_tag_color,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// The orders the Entry list sorts in. Text sorts A to Z ignoring case, dates newest first;
 /// Entries without the value come last.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

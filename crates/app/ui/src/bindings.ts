@@ -193,27 +193,6 @@ export const commands = {
 	 */
 	duplicateEntry: (vault: VaultId, entry: EntryId) => typedError<EntryId, ApiError>(__TAURI_INVOKE("duplicate_entry", { vault, entry })),
 	/**
-	 *  Moves several Entries into a Group of `vault`. Entries of other Vaults stay where they are,
-	 *  and are skipped.
-	 */
-	moveEntries: (vault: VaultId, entries: EntryKey[], to: GroupId) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("move_entries", { vault, entries, to })),
-	/**
-	 *  Deletes several Entries: each to the Recycle Bin, or for good when it is in the Recycle Bin
-	 *  already or its Vault has none. Ask first when `entriesDeletedForGood` is more than 0.
-	 */
-	deleteEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("delete_entries", { entries })),
-	/**  How many of the Entries deleting would delete for good, rather than move to the Recycle Bin. */
-	entriesDeletedForGood: (entries: EntryKey[]) => typedError<number, ApiError>(__TAURI_INVOKE("entries_deleted_for_good", { entries })),
-	/**
-	 *  Moves several Entries out of the Recycle Bin, each back to the Group it was deleted from when
-	 *  the Vault file says which and that Group is still outside the Recycle Bin, or else to its
-	 *  Vault's top Group. This is how a delete is undone. Entries outside the Recycle Bin are
-	 *  skipped.
-	 */
-	restoreEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("restore_entries", { entries })),
-	/**  Tags or colours several Entries, keeping the version each replaces in its history. */
-	editEntries: (entries: EntryKey[], edit: EntriesEdit) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("edit_entries", { entries, edit })),
-	/**
 	 *  Forgets the Access decision remembered on the Entry for `host`, or for every host when none
 	 *  is given.
 	 */
@@ -235,6 +214,27 @@ export const commands = {
 	 *  to the colour the UI picks for the tag's name.
 	 */
 	setTagColor: (vault: VaultId, tag: string, color: "red" | "orange" | "yellow" | "green" | "blue" | "violet" | null) => typedError<null, ApiError>(__TAURI_INVOKE("set_tag_color", { vault, tag, color })),
+	/**
+	 *  Moves several Entries into a Group of `vault`. Entries of other Vaults stay where they are,
+	 *  and are skipped.
+	 */
+	moveEntries: (vault: VaultId, entries: EntryKey[], to: GroupId) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("move_entries", { vault, entries, to })),
+	/**
+	 *  Deletes several Entries: each to the Recycle Bin, or for good when it is in the Recycle Bin
+	 *  already or its Vault has none. Ask first when `entriesDeletedForGood` is more than 0.
+	 */
+	deleteEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("delete_entries", { entries })),
+	/**  How many of the Entries deleting would delete for good, rather than move to the Recycle Bin. */
+	entriesDeletedForGood: (entries: EntryKey[]) => typedError<number, ApiError>(__TAURI_INVOKE("entries_deleted_for_good", { entries })),
+	/**
+	 *  Moves several Entries out of the Recycle Bin, each back to the Group it was deleted from when
+	 *  the Vault file says which and that Group is still outside the Recycle Bin, or else to its
+	 *  Vault's top Group. This is how a delete is undone. Entries outside the Recycle Bin are
+	 *  skipped.
+	 */
+	restoreEntries: (entries: EntryKey[]) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("restore_entries", { entries })),
+	/**  Tags or colours several Entries, keeping the version each replaces in its history. */
+	editEntries: (entries: EntryKey[], edit: EntriesEdit) => typedError<EntriesChanged, ApiError>(__TAURI_INVOKE("edit_entries", { entries, edit })),
 	/**
 	 *  Every facet the Plugins contribute, in the order the Plugins were loaded: the editor offers
 	 *  to add the ones with a section of their own.
@@ -613,6 +613,11 @@ export const commands = {
 	 *  asks, and its Agent access decisions are kept but don't answer.
 	 */
 	setEntryAlwaysAsk: (vault: VaultId, entry: EntryId, alwaysAsk: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_entry_always_ask", { vault, entry, alwaysAsk })),
+	/**
+	 *  What Agents on this computer did with the Vault's secrets, newest first: the Vault's own
+	 *  audit log, which this desktop keeps as its in-app host (ADR 0012 "Audit").
+	 */
+	getVaultAgentActivity: (vault: VaultId) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_vault_agent_activity", { vault })),
 	getStandingApprovals: (vault: VaultId, pairing: string) => typedError<StandingApprovalView[], ApiError>(__TAURI_INVOKE("get_standing_approvals", { vault, pairing })),
 	/**
 	 *  Gives the Agent pairing a Standing approval on `group`, or changes the one it has there:
@@ -655,11 +660,6 @@ export const commands = {
 	answerAgentPairingRequest: (host: string, id: string, approve: boolean, code: string, name: string, scope: GroupId[], unattended: boolean, shells: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("answer_agent_pairing_request", { host, id, approve, code, name, scope, unattended, shells })),
 	/**  The Activity of the Agent host `host`: its audit log's latest records, newest first. */
 	getAgentActivity: (host: string) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_agent_activity", { host })),
-	/**
-	 *  What Agents on this computer did with the Vault's secrets, newest first: the Vault's own
-	 *  audit log, which this desktop keeps as its in-app host (ADR 0012 "Audit").
-	 */
-	getVaultAgentActivity: (vault: VaultId) => typedError<AgentActivityRecord[], ApiError>(__TAURI_INVOKE("get_vault_agent_activity", { vault })),
 	getAiTools: (vault: VaultId) => typedError<AiToolView[], ApiError>(__TAURI_INVOKE("get_ai_tools", { vault })),
 	/**
 	 *  Connects an AI tool to the Vault through the In-app host: pairs it, with the Groups `scope`

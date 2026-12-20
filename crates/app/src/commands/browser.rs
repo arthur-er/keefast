@@ -11,6 +11,21 @@ use super::workspace::{LoginTarget, RequestId};
 use crate::browser;
 use crate::error::{ApiError, ApiResult};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            approve_pairing,
+            deny_pairing,
+            answer_access,
+            save_login,
+            cancel_login,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// Pairs the extension that asked with its Vault, as `name`. A name the Vault can't take is
 /// refused, and the request stays pending.
 #[tauri::command]

@@ -9,6 +9,20 @@ use super::Core;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::updates::{self, UpdateState, Updates};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            get_updates,
+            check_for_updates_now,
+            install_update,
+            open_release_page,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 type UpdatesState<'a> = State<'a, Arc<Updates>>;
 
 #[tauri::command]

@@ -15,6 +15,19 @@ use super::Core;
 use super::entries::OwnedFieldKind;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 
+/// This module's commands, as `specta_builder()` registers them for the web UI through
+/// `collect_all_commands!`: a new command is listed here.
+macro_rules! commands {
+    ($($chain:tt)*) => {
+        crate::commands::collect_all_commands!(@listed [
+            list_facets,
+            format_owned_field,
+            validate_owned_field,
+        ] $($chain)*)
+    };
+}
+pub(crate) use commands;
+
 /// One of a facet's Owned fields, as its Plugin declares it.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
