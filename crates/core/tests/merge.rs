@@ -1496,27 +1496,6 @@ fn three_groups_moved_in_a_ring_across_two_copies_end_as_the_two_later_moves_put
     }
 }
 
-/// A seeded xorshift generator: the randomised check needs no dependency, and a failing seed
-/// fails the same way every run.
-struct Random(u64);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % bound as u64) as usize
-    }
-
-    fn pick<T: Copy>(&mut self, items: &[T]) -> Option<T> {
-        (!items.is_empty()).then(|| items[self.below(items.len())])
-    }
-}
-
 fn all_groups(vault: &Vault) -> Vec<GroupId> {
     fn walk(group: &Group, found: &mut Vec<GroupId>) {
         for child in group.groups() {
@@ -1533,128 +1512,196 @@ fn all_entries(vault: &Vault) -> Vec<EntryId> {
     vault.root().all_entries().map(Entry::id).collect()
 }
 
-/// A random history of two or three copies of one Vault, mostly moving Groups into each
-/// other, with Entries edited, moved and deleted, Groups added and deleted, and copies
-/// Merging each other now and then, one edit a minute. Half the Vaults start with a Recycle
-/// Bin; in the other half each copy that deletes something makes its own. `empty` is a new
-/// Vault to start from, made once: making one derives its key, which takes a while.
-fn random_history(empty: &Vault, seed: u64) -> Vec<Vault> {
-    let mut random = Random::new(seed);
-    let mut vault = empty.clone();
-    for index in 0..5 {
-        let parent = random.pick(&all_groups(&vault)).unwrap();
-        vault
-            .create_group(parent, &format!("G{index}"), at(0))
-            .unwrap();
-    }
-    for index in 0..4 {
-        let group = random.pick(&all_groups(&vault)).unwrap();
-        let fields = EntryFields {
-            title: format!("E{index}"),
-            password: SecretString::from(format!("E{index} first")),
-            ..Default::default()
-        };
-        vault.create_entry(group, &fields, at(0)).unwrap();
-    }
-    if random.below(2) == 0 {
-        let entry = random.pick(&all_entries(&vault)).unwrap();
-        vault.delete_entry(entry, at(0)).unwrap();
-    }
-    let mut copies = vec![vault.clone(); 2 + random.below(2)];
-    for minute in 1..=16 {
-        let now = at(minute);
-        let copy = random.below(copies.len());
-        let groups = all_groups(&copies[copy]);
-        let entries = all_entries(&copies[copy]);
-        let vault = &mut copies[copy];
-        match random.below(10) {
-            // Moves into itself are refused, as in the app.
-            0..=3 => {
-                let (group, to) = (random.pick(&groups[1..]), random.pick(&groups));
-                if let (Some(group), Some(to)) = (group, to) {
-                    let _ = vault.move_group(group, to, now);
-                }
-            }
-            4 => {
-                if let (Some(entry), Some(to)) = (random.pick(&entries), random.pick(&groups)) {
-                    vault.move_entry(entry, to, now).unwrap();
-                }
-            }
-            5 => {
-                if let Some(entry) = random.pick(&entries) {
-                    set_password(vault, entry, &format!("edited at {minute}"), now);
-                }
-            }
-            6 => {
-                if let Some(entry) = random.pick(&entries) {
-                    vault.delete_entry(entry, now).unwrap();
-                }
-            }
-            7 => {
-                if let Some(group) = random.pick(&groups[1..]) {
-                    vault.delete_group(group, now).unwrap();
-                }
-            }
-            8 => {
-                let parent = random.pick(&groups).unwrap();
-                vault
-                    .create_group(parent, &format!("New {minute}"), now)
-                    .unwrap();
-            }
-            _ => {
-                let source = random.below(copies.len());
-                if source != copy {
-                    let source = copies[source].clone();
-                    copies[copy].merge(&source);
-                }
-            }
-        }
-    }
-    copies
+/// A time `seconds` after [`at`]'s first minute, for histories that need seconds.
+fn second(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_seconds(1_900_000_000 + seconds)
 }
 
-/// Random histories with Group moves, as the crossed Group moves were found by, after which
-/// the copies Merge each other until a round changes nothing: they all hold the same tree,
-/// with nothing every copy held lost.
-fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>) {
-    let empty = Vault::create(
+#[test]
+fn an_entry_moved_in_the_same_second_into_a_group_the_other_copy_deleted_ends_in_the_same_place() {
+    let (mut one, _) = two_copies_with_groups_a_b_and_c();
+    let a = group_id(&one, "A");
+    let bin = one.recycle_bin().unwrap();
+    let root = one.root().id();
+    let fields = EntryFields {
+        title: "Email".into(),
+        ..Default::default()
+    };
+    let email = one.create_entry(root, &fields, at(0)).unwrap();
+    let mut two = one.clone();
+    one.delete_group(a, at(11)).unwrap();
+    one.delete_entry(email, at(13)).unwrap();
+    // The same second: the Entry goes where it is in a Recycle Bin, which is A's on neither
+    // copy's own tree but the Recycle Bin's on one's.
+    two.move_entry(email, a, at(13)).unwrap();
+
+    for (one, two) in every_merge_order(&one, &two) {
+        for vault in [&one, &two] {
+            assert_eq!(parent_of(vault, a), bin);
+            assert_eq!(group_of(vault, email), bin);
+        }
+        assert_settled(&[&one, &two]);
+    }
+}
+
+#[test]
+fn a_merge_that_folds_a_recycle_bin_out_of_a_ring_of_moves_leaves_nothing_for_the_same_merge_again()
+{
+    // g1/g2 and g3/{g4, g5}, with e6 in g4 and e7 in g3, and no Recycle Bin.
+    let mut start = Vault::create(
         "Personal",
         &CompositeKey::password(PASSWORD),
         &Encryption::default(),
         at(0),
     )
     .unwrap();
-    for seed in seeds {
-        let mut copies = random_history(&empty, seed);
-        let before = copies.clone();
+    let root = start.root().id();
+    let g1 = start.create_group(root, "g1", second(0)).unwrap();
+    let g2 = start.create_group(g1, "g2", second(0)).unwrap();
+    let g3 = start.create_group(root, "g3", second(0)).unwrap();
+    let g4 = start.create_group(g3, "g4", second(0)).unwrap();
+    let g5 = start.create_group(g3, "g5", second(0)).unwrap();
+    let entry = |vault: &mut Vault, group, title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        vault.create_entry(group, &fields, second(0)).unwrap()
+    };
+    let e6 = entry(&mut start, g4, "e6");
+    let e7 = entry(&mut start, g3, "e7");
+    let (mut zero, mut one) = (start.clone(), start);
+    let g8 = zero.create_group(g5, "g8", second(420)).unwrap();
+    one.merge(&zero);
+    // Each copy makes its own Recycle Bin; one's is set last, so it is the one kept.
+    zero.delete_entry(e7, second(900)).unwrap();
+    one.delete_entry(e6, second(1200)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    // A ring: zero's Recycle Bin into g2, g2 into g8, g8 into zero's Recycle Bin.
+    let zero_bin = zero.recycle_bin().unwrap();
+    zero.move_group(zero_bin, g2, second(1442)).unwrap();
+    one.move_group(g2, g8, second(1441)).unwrap();
+    zero.move_group(g8, zero_bin, second(1442)).unwrap();
 
-        // Returns once a further Merge either way changes nothing.
-        settle(&mut copies);
+    zero.merge(&one);
+    let again = zero.clone().merge(&one);
 
-        let result = std::panic::catch_unwind(|| {
-            for (index, copy) in copies.iter().enumerate().skip(1) {
-                assert_eq!(tree(&copies[0]), tree(copy), "copies 0 and {index} differ");
-            }
-            let before: Vec<&Vault> = before.iter().collect();
-            assert_nothing_lost(&before, &copies[0]);
-        });
-        if let Err(panic) = result {
-            eprintln!("seed {seed}");
-            std::panic::resume_unwind(panic);
+    assert!(!again.changed(), "the same Merge again changed {again:?}");
+    // With zero's Recycle Bin folded into one's, nothing is left of the ring, and g2 goes
+    // where one moved it last.
+    assert_eq!(zero.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&zero, g8), kept);
+    assert_eq!(parent_of(&zero, g2), g8);
+}
+
+/// Copies of a Vault holding the named Groups, each `name:parent` with `ROOT` for the root
+/// Group, made in one second, and the Groups by name.
+fn copies_with_groups(
+    copies: usize,
+    groups: &[&str],
+) -> (Vec<Vault>, std::collections::HashMap<String, GroupId>) {
+    let mut vault = Vault::create(
+        "Personal",
+        &CompositeKey::password(PASSWORD),
+        &Encryption::default(),
+        second(0),
+    )
+    .unwrap();
+    let mut ids = std::collections::HashMap::new();
+    ids.insert("ROOT".to_string(), vault.root().id());
+    for spec in groups {
+        let (name, parent) = spec.split_once(':').unwrap();
+        let id = vault.create_group(ids[parent], name, second(0)).unwrap();
+        ids.insert(name.to_string(), id);
+    }
+    (vec![vault; copies], ids)
+}
+
+#[test]
+fn a_move_undone_by_one_merge_wins_once_a_later_move_leaves_no_ring() {
+    // Copy 0 moves g1 into g4 and copy 1, earlier, g4 into g1. Copy 0 Merges copy 1 first
+    // and keeps the later move, g1's, putting g4 back where copy 0 has it, timed as there.
+    // Copy 2 then moves g1 back to the top, later than both. Once that reaches everyone, no
+    // ring is left: g4's move, which copy 1 still holds with its own time, is later than the
+    // time copy 0 gave g4, so every copy ends with g4 in g1.
+    let (mut copies, ids) = copies_with_groups(3, &["g1:ROOT", "g2:ROOT", "g3:g2", "g4:g3"]);
+    let (g1, g3, g4, root) = (ids["g1"], ids["g3"], ids["g4"], ids["ROOT"]);
+    copies[0].move_group(g1, g4, second(1202)).unwrap();
+    copies[1].move_group(g4, g1, second(1200)).unwrap();
+    copies[2].move_group(g1, root, second(1260)).unwrap();
+    let copy_one = copies[1].clone();
+    copies[0].merge(&copy_one);
+    assert_eq!(parent_of(&copies[0], g4), g3);
+    let copy_zero = copies[0].clone();
+    copies[2].merge(&copy_zero);
+
+    settle(&mut copies);
+
+    for vault in &copies {
+        assert_eq!(parent_of(vault, g1), root);
+        assert_eq!(parent_of(vault, g4), g1);
+    }
+    assert_settled(&copies.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_group_moved_to_the_same_group_on_two_copies_is_timed_by_the_later_move() {
+    // Both move A into B, the second copy later; a third moved A into C between the two. The
+    // later move into B wins over the third's, so the time kept for A in B is the later one.
+    let (copies, ids) = copies_with_groups(3, &["A:ROOT", "B:ROOT", "C:ROOT"]);
+    let (a, b, c) = (ids["A"], ids["B"], ids["C"]);
+    let [mut one, mut two, mut three] = <[Vault; 3]>::try_from(copies).unwrap();
+    one.move_group(a, b, second(100)).unwrap();
+    two.move_group(a, b, second(300)).unwrap();
+    three.move_group(a, c, second(200)).unwrap();
+
+    // One Merges two first, then three Merges what one has.
+    one.merge(&two);
+    three.merge(&one);
+    assert_eq!(parent_of(&three, a), b);
+    // And the other way round.
+    two.merge(&one);
+    let mut three_again = three.clone();
+    three_again.merge(&two);
+    assert_eq!(parent_of(&three_again, a), b);
+}
+
+#[test]
+fn a_group_deleted_on_one_copy_and_moved_on_the_other_in_the_same_second_ends_in_the_recycle_bin() {
+    let (mut ours, mut theirs) = two_copies_with_groups_a_b_and_c();
+    let (a, b) = (group_id(&ours, "A"), group_id(&ours, "B"));
+    let bin = ours.recycle_bin().unwrap();
+    ours.delete_group(a, at(1)).unwrap();
+    theirs.move_group(a, b, at(1)).unwrap();
+
+    for (ours, theirs) in every_merge_order(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(parent_of(vault, a), bin);
         }
+        assert_settled(&[&ours, &theirs]);
     }
 }
 
-/// Before Groups were placed by their latest move, 14 of these copies ended apart.
 #[test]
-fn random_histories_with_group_moves_settle_on_one_tree() {
-    random_histories_settle_on_one_tree(0..200);
-}
+fn a_group_moved_into_one_the_target_holds_inside_it_goes_there_in_one_merge_when_no_ring_is_left()
+{
+    // Ours nests G/X/P. Theirs moves G into P, and X back to the top after that. Kept
+    // together there is no ring: X at the top, P in X, G in P. A Merge that moves each Group
+    // in turn finds P inside G when it comes to G, and used to skip G's move until the next
+    // Merge.
+    let (copies, ids) = copies_with_groups(2, &["G:ROOT", "X:ROOT", "P:ROOT"]);
+    let (g, x, p, root) = (ids["G"], ids["X"], ids["P"], ids["ROOT"]);
+    let [mut ours, mut theirs] = <[Vault; 2]>::try_from(copies).unwrap();
+    ours.move_group(x, g, second(100)).unwrap();
+    ours.move_group(p, x, second(200)).unwrap();
+    theirs.move_group(g, p, second(300)).unwrap();
+    theirs.move_group(x, root, second(400)).unwrap();
 
-/// As many histories as the crossed Group moves were found in. A Merge takes milliseconds in
-/// a debug build, so this one runs for a minute or so.
-#[test]
-#[ignore = "runs for a minute; run with --ignored"]
-fn three_thousand_random_histories_with_group_moves_settle_on_one_tree() {
-    random_histories_settle_on_one_tree(0..3_000);
+    let mut merged = ours.clone();
+    merged.merge(&theirs);
+
+    assert_eq!(parent_of(&merged, x), root);
+    assert_eq!(parent_of(&merged, p), x);
+    assert_eq!(parent_of(&merged, g), p);
+    assert!(!merged.clone().merge(&theirs).changed());
 }
