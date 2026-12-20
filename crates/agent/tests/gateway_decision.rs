@@ -28,8 +28,7 @@ use std::time::{Duration, Instant};
 
 use keefast_agent::approver::{ApproverAnswer, ApproverEvent};
 use keefast_agent::gateway::{
-    GATEWAY_APPROVAL_TIMEOUT, GatewayError, GatewaySession, MAX_WAITING_RESOLVES, Resolve,
-    Unapproved, reference,
+    GATEWAY_APPROVAL_TIMEOUT, GatewayError, GatewaySession, Resolve, Unapproved, reference,
 };
 use keefast_agent::{
     AgentPairingId, AgentPrompt, AgentSettingsExt, Approval, ApproverHub, AuditAction,
@@ -795,10 +794,12 @@ fn only_a_few_of_one_gateways_resolves_wait_at_once_and_another_gateways_still_a
         })
     };
 
-    let waiting: Vec<_> = (0..MAX_WAITING_RESOLVES)
+    // Four, the limit the docs and the decision on #262 state, written out rather than as the
+    // constant, so that changing it fails here.
+    let waiting: Vec<_> = (0..4)
         .map(|_| resolving(session(&fixture.layout.agentes)))
         .collect();
-    let mut prompts: Vec<_> = (0..MAX_WAITING_RESOLVES)
+    let mut prompts: Vec<_> = (0..4)
         .map(|_| shown.recv_timeout(Duration::from_secs(10)).unwrap())
         .collect();
     // Past the cap, a resolve that would ask is refused at once, and nobody is shown it.

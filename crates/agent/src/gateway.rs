@@ -13,7 +13,7 @@ pub use items::{
     GatewayItem, ItemDetails, KEY_TAG, LOGIN_TAG, Matching, Website, gateway_item, reference,
 };
 pub use session::{
-    Field, GATEWAY_APPROVAL_TIMEOUT, GatewayError, GatewaySession, Listing, MAX_WAITING_RESOLVES,
-    Resolve, Unapproved, Whoami,
+    Field, GATEWAY_APPROVAL_TIMEOUT, GatewayError, GatewaySession, Listing, Resolve, Unapproved,
+    Whoami,
 };
 pub use writes::{LoginChange, NewLogin};

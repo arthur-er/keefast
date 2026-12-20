@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use super::items::{GatewayItem, gateway_item};
 use crate::approver::{
     AgentPrompt, Approval, Approver, Ask, Asked, CallOff, MAX_SHOWN_REFERENCE, MAX_SHOWN_TITLE,
-    NoApprover, RESOLVE, one_line,
+    MAX_WAITING_PROMPTS, NoApprover, RESOLVE, one_line,
 };
 use crate::audit::{
     AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, ClaimedFor, DecidingRule,
@@ -44,12 +44,6 @@ const MAX_VAULT_NAME: usize = 512;
 /// shorter than the minute a gateway such as agentes-chat waits for keefast, so that the
 /// refusal reaches it before it gives up, and the countdown an Approver shows is what is left.
 pub const GATEWAY_APPROVAL_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// How many of one Gateway pairing's resolves and writes may wait for the user at once. A chat
-/// gateway asks for a few people at a time; past this, a resolve or a write that would ask is
-/// refused at once, and nobody is shown it, so a gateway can neither flood an Approver with
-/// prompts nor hold the host's threads.
-pub const MAX_WAITING_RESOLVES: usize = 4;
 
 /// Why a Gateway's request was refused. Each has a code the Gateway tells apart, and a message
 /// of keefast's own, which never holds a value.
@@ -514,7 +508,7 @@ impl GatewaySession {
     /// pairing's Groups carries, whatever the Default agent policy or an Agent access decision
     /// says. For an Entry marked Always ask it asks the Approver, in three steps: decide, holding
     /// the Workspace; ask, without it, for up to [`GATEWAY_APPROVAL_TIMEOUT`], unless
-    /// [`MAX_WAITING_RESOLVES`] of the pairing's resolves wait already, or until `call_off`,
+    /// [`MAX_WAITING_PROMPTS`] of the pairing's resolves wait already, or until `call_off`,
     /// when the gateway goes away; then, holding it again, read the pairing and the Entry
     /// afresh, so that a lock, a revoke, or the Entry leaving the pairing's reach while the user
     /// was asked is answered as such, and hand out the value the Entry holds then. Each resolve
@@ -586,13 +580,13 @@ impl GatewaySession {
     }
 
     /// Asks the Approver `prompt`, for up to [`GATEWAY_APPROVAL_TIMEOUT`], unless
-    /// [`MAX_WAITING_RESOLVES`] of the pairing's resolves and writes wait already, or until
+    /// [`MAX_WAITING_PROMPTS`] of the pairing's resolves and writes wait already, or until
     /// `call_off`: `None` if the user allowed it, or else why not.
     pub(super) fn ask_user(&self, prompt: &AgentPrompt, call_off: &CallOff) -> Option<Unapproved> {
         let asked = self.approver.ask_as(&Ask {
             prompt,
             asker: self.pairing.as_str(),
-            waiting_at_most: MAX_WAITING_RESOLVES,
+            waiting_at_most: MAX_WAITING_PROMPTS,
             wait: GATEWAY_APPROVAL_TIMEOUT,
             call_off,
         });

@@ -17,7 +17,8 @@ use keefast_agent::host::{HeadlessHost, HostConfig};
 use keefast_agent::listen::Listen;
 use keefast_agent::serve::McpEndpoint;
 use keefast_agent::{
-    AgentDecision, AgentSettingsExt, AgentUse, AuditOutcome, StandingApprovalsExt,
+    AgentDecision, AgentSettingsExt, AgentUse, AuditOutcome, MAX_WAITING_PROMPTS,
+    StandingApprovalsExt,
 };
 use keefast_core::EntryFields;
 use keefast_workspace::{LocalStorage, UnlockSecrets, Workspace};
@@ -1224,6 +1225,53 @@ async fn reveal_secret_of_an_unmarked_entry_is_refused_and_says_what_to_use_inst
     let said = text(&result);
     assert!(said.contains("Agents may reveal"), "{said}");
     assert!(!said.contains("secret-value"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn past_four_waiting_prompts_run_answers_429_too_many_waiting_and_mcp_says_try_again_later() {
+    let served = Served::unlocked().await;
+    served.mark_claude_token_revealable().await;
+    let laptop = served.pair_approver("laptop");
+    let (_, stream) = served.approver_stream(&laptop).await;
+    let mut stream = stream.unwrap();
+    let runs: Vec<_> = (0..MAX_WAITING_PROMPTS)
+        .map(|_| served.run_gh_later())
+        .collect();
+    let mut ids = Vec::new();
+    for _ in 0..MAX_WAITING_PROMPTS {
+        let (_, prompt) = stream.next().await;
+        ids.push(prompt["id"].as_str().unwrap().to_owned());
+    }
+
+    let (status, refusal) = served
+        .use_secrets(
+            &served.claude,
+            &["Agents/claude/claude token#password"],
+            "gh",
+        )
+        .await;
+    let client = served.connect(&served.claude).await;
+    let revealed = reveal_secret(&client, "Agents/claude/claude token#password").await;
+
+    assert_eq!(status, 429, "{refusal}");
+    assert_eq!(refusal["error"], "too_many_waiting");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains("too many of this Agent pairing's prompts already wait"),
+        "{message}"
+    );
+    assert_eq!(revealed.is_error, Some(true));
+    let said = text(&revealed);
+    assert!(said.contains("try again later"), "{said}");
+    assert!(!said.contains("denied"), "{said}");
+    assert!(!said.contains("doesn't allow"), "{said}");
+    for id in &ids {
+        assert_eq!(served.answer(&laptop, id, true, false).await, 204);
+    }
+    for run in runs {
+        let (status, values) = run.await.unwrap();
+        assert_eq!(status, 200, "{values}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

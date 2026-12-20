@@ -140,7 +140,9 @@ The tools are those of a Headless host ([Running a Headless host](headless-host.
 or the Vault is locked, every call answers that keefast is locked; the Agent can't unlock it.
 Agent calls don't count as your activity, so the Vault still locks when you are idle.
 
-Prompts appear in the app, as coming from "this computer". To let an Agent work without them,
+Prompts appear in the app, as coming from "this computer". At most 4 of one pairing's prompts
+wait at once: past that, a use that would ask is refused at once, and you aren't shown it; the
+Agent is told to try again once you have answered. To let an Agent work without them,
 give its pairing a **Standing approval** on a Group of its scope, under Vault settings → Agents →
 **Standing approvals…**: its `run` and `http_request` then use that Group's Entries, and its
 subgroups', without asking, until the end date you chose or until you remove it. A program

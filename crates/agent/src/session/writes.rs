@@ -427,18 +427,19 @@ impl AgentSession {
         write: &Write<'_>,
     ) -> Result<(), AgentError> {
         let reference = asking.prompt.reference.clone();
-        let (reason, refusal) = match self.approver.ask(&asking.prompt) {
+        let (reason, refusal) = match self.ask_approver(&asking.prompt) {
             // Offered no remembering, so a wish to is ignored.
-            Approval::Allow { .. } => return Ok(()),
-            Approval::Deny { .. } => (
+            Some(Approval::Allow { .. }) => return Ok(()),
+            Some(Approval::Deny { .. }) => (
                 "denied once at a prompt",
                 AgentError::WriteDenied(reference),
             ),
-            Approval::Unanswered => (
+            Some(Approval::Unanswered) => (
                 "nobody answered the prompt in time",
                 AgentError::WriteUnanswered(reference),
             ),
-            Approval::NoApprover => (
+            None => (super::NOT_ASKED, AgentError::TooManyWaiting(reference)),
+            Some(Approval::NoApprover) => (
                 "no Approver to ask",
                 AgentError::WriteNeedsApprover {
                     reference,
