@@ -345,22 +345,36 @@ fn merge_checked(target: &mut Vault, source: &Vault) {
     let folds = target.recycle_bin_path().is_some()
         && source.recycle_bin_path().is_some()
         && target.recycle_bin_uuid() != source.recycle_bin_uuid();
+    let bins = [target.recycle_bin_uuid(), source.recycle_bin_uuid()];
     let summary = target.merge(source);
     let after = places_in(target);
-    // A Group the Merge put back where it was is no move: the summary counts at most the
-    // Groups the target held before and holds in another Group now.
-    let moved = after
-        .iter()
-        .filter(|&&(me, parent, _)| {
-            target.path_to(Kind::Group, me).is_ok()
-                && ours
-                    .iter()
-                    .any(|&(other, was, _)| other == me && was != parent)
-        })
-        .count();
+    // The summary counts the target's Groups the Merge moved that end in another Group. Each
+    // such Group is in another Group now, so that is the most it counts. It can count fewer:
+    // folding a Recycle Bin moves what the one folded held into the one kept without counting
+    // it, as nothing a user did. And it can't be told from here whether a Group the fold took
+    // there had been moved by the Merge before, so the least it counts leaves out every Group
+    // that went from the one folded straight into the one kept.
+    let kept = target.recycle_bin_uuid();
+    let folded = bins
+        .into_iter()
+        .flatten()
+        .find(|&bin| folds && Some(bin) != kept);
+    let (mut most, mut least) = (0, 0);
+    for &(me, parent, _) in &after {
+        let Some(&(_, was, _)) = ours.iter().find(|&&(other, ..)| other == me) else {
+            continue;
+        };
+        if target.path_to(Kind::Group, me).is_err() || was == parent {
+            continue;
+        }
+        most += 1;
+        if !(was.is_some() && was == folded && parent == kept) {
+            least += 1;
+        }
+    }
     assert!(
-        summary.groups_moved <= moved,
-        "{} Group moves counted, {moved} Groups in another Group",
+        (least..=most).contains(&summary.groups_moved),
+        "{} Group moves counted, {least} to {most} Groups in another Group",
         summary.groups_moved
     );
     let mut seen = HashSet::new();
