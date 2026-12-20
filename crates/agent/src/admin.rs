@@ -423,7 +423,7 @@ fn create_pairing(
             ));
         }
     };
-    own_subgroup_for(open.vault(), &create.name, in_group).map_err(failed)?;
+    own_subgroup_for(open.vault(), &create.name, in_group, None).map_err(failed)?;
     if let Some(path) = made_agent_group {
         let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
         workspace.set_agent_group(vault, group).map_err(failed)?;

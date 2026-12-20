@@ -314,6 +314,11 @@ pub enum AgentError {
 }
 
 /// Why the audit log says a use or a write refused as [`AgentError::TooManyWaiting`] was refused.
+/// Why a pairing that needs a new subgroup (#270) writes nothing in its own subgroup, as the
+/// audit log and the host's log say it.
+pub(crate) const NEEDS_NEW_SUBGROUP: &str = "the pairing needs a new subgroup in Vault settings \
+     → Agents: an earlier pairing holds its own subgroup or its name";
+
 const NOT_ASKED: &str = "not asked: too many of the pairing's prompts were waiting for an answer";
 
 /// What [`AgentError::NotAllowed`] tells the Agent: where the user can allow the use ahead of

@@ -171,7 +171,7 @@ An AI agent, or a gateway relaying for several, that reaches a Vault's secrets t
 _Avoid_: Client, bot, integration, AI
 
 **Agent pairing**:
-The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool.
+The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool. When a Merge leaves two live pairings holding one own subgroup, or one name, the later one **needs a new subgroup**: it reaches nothing in that Group until the user gives it one in Vault settings → Agents.
 _Avoid_: Token, API key, connection, grant
 
 **Connect**:
