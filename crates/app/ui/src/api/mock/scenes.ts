@@ -93,7 +93,7 @@ export function createSimulate(ctx: MockContext) {
         url: "https://keefast.home.example:7807",
         trustsOwnCertificate: true,
         state: "disconnected",
-        problem: "can't reach https://keefast.home.example:7807: Connection refused",
+        problem: "can't reach https://keefast.home.example:7807: nothing is listening there",
       },
     ];
   }
@@ -463,7 +463,7 @@ export function createSimulate(ctx: MockContext) {
       case "update-failed":
         ctx.state.settings.checkForUpdates = true;
         ctx.state.release = "0.2.0";
-        setUpdates({ kind: "failed", message: "keefast couldn't download the update: error sending request", update: mockRelease(ctx.state.release) });
+        setUpdates({ kind: "failed", message: "keefast couldn't download the update: the update server can't be reached, or didn't answer.", update: mockRelease(ctx.state.release) });
         break;
       case "closed": {
         // The prototype's Open a Vault story: Family locked, the others recent Vault files.
