@@ -260,7 +260,7 @@ impl Merge<'_> {
             return;
         };
 
-        if self.moved_later(source, &path, parent, parent)
+        if self.moved_later(source, &path, parent)
             && let Some(group) = self.group_path(parent)
         {
             let entry = self.target.take(&path);
@@ -352,7 +352,8 @@ impl Merge<'_> {
     ///
     /// After [`Self::recycle_bins`] folded one Recycle Bin into the other, what the source
     /// holds in the one folded counts as held in the one kept, as the target now holds it, and
-    /// the one folded is gone.
+    /// the one folded is gone; only the tie of two places at one time still reads the source's
+    /// own tree.
     fn places(&self, root: Uuid) -> HashMap<Uuid, Spot> {
         let ours = parents(self.target.root_group(), root);
         let mut theirs = parents(self.source.root_group(), root);
@@ -391,8 +392,7 @@ impl Merge<'_> {
                     let theirs_later = self.target.path_to(Kind::Group, id).is_ok_and(|target| {
                         self.source.path_to(Kind::Group, id).is_ok_and(|source| {
                             let parent = their_parents[&id];
-                            let source = self.source.at(&source);
-                            self.moved_later(source, &target, parent, their_parent)
+                            self.moved_later(self.source.at(&source), &target, parent)
                         })
                     });
                     let (later, earlier) = if theirs_later {
@@ -570,20 +570,20 @@ impl Merge<'_> {
     }
 
     /// Whether the source has the element at `path` in another Group, `parent`, and moved it
-    /// there after the target last moved it. `counted` is the Group the source's place counts
-    /// as, `parent` but after a fold, where the Recycle Bin kept stands for the one folded.
-    ///
-    /// Moved at the same time, it goes where it is in a Recycle Bin when only one place is: a
+    /// there after the target last moved it. Moved at the same time, it goes where it is in a Recycle Bin when only one place is: a
     /// Merge moves what one Recycle Bin held into the other without timing it, so a version
     /// that hasn't Merged since, or that an older keefast left holding the other Recycle Bin as
     /// an ordinary Group, holds it elsewhere with the same time. Otherwise, both places in a
     /// Recycle Bin or neither, it goes into the Group with the lower UUID, which either way
     /// round of the Merge picks alike, so copies holding it in two places at one time agree.
-    fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid, counted: Uuid) -> bool {
+    /// Both places are read as each version has them: after a fold, the source's place in the
+    /// Recycle Bin folded goes by that one's UUID, not the kept one's, so that both ways round
+    /// compare the same two Groups.
+    fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid) -> bool {
         let Some(ours) = self.target.parent_of(path) else {
             return false;
         };
-        if ours == counted {
+        if ours == parent {
             return false;
         }
         let (theirs_moved, ours_moved) = (
@@ -602,7 +602,7 @@ impl Merge<'_> {
         if theirs_binned != ours_binned {
             return theirs_binned;
         }
-        counted < ours
+        parent < ours
     }
 
     /// Where the target's Group `id` is. Groups are merged before what they hold, so it is

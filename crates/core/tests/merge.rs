@@ -2141,3 +2141,48 @@ fn copies_an_older_keefast_left_each_holding_two_groups_nested_its_own_way_at_on
         assert_settled(&[&one, &two]);
     }
 }
+
+#[test]
+fn a_group_in_two_recycle_bins_at_one_time_ends_in_the_same_place_either_way_round_when_one_is_folded()
+ {
+    // T deletes Q, making its Recycle Bin, and moves G into Q in the same second; S deletes G,
+    // making its own. Both places are in a Recycle Bin, so G goes into the Group with the lower
+    // UUID: Q against S's Recycle Bin, though T's, kept, takes in what S's held. The UUIDs are
+    // random, so the order this needs, T's Recycle Bin below Q below S's, is waited for.
+    let empty = Vault::create(
+        "Personal",
+        &CompositeKey::password(PASSWORD),
+        &Encryption::default(),
+        second(0),
+    )
+    .unwrap();
+    let mut seen = false;
+    for _ in 0..500 {
+        let mut start = empty.clone();
+        let root = start.root().id();
+        let q = start.create_group(root, "Q", second(0)).unwrap();
+        let g = start.create_group(root, "G", second(0)).unwrap();
+        let (mut t, mut s) = (start.clone(), start.clone());
+        t.delete_group(q, second(100)).unwrap();
+        t.move_group(g, q, second(100)).unwrap();
+        s.delete_group(g, second(100)).unwrap();
+        let (t_bin, s_bin) = (t.recycle_bin().unwrap(), s.recycle_bin().unwrap());
+        let order = [t_bin, q, s_bin].map(|id| id.to_hex());
+        let wanted = order[0] < order[1] && order[1] < order[2];
+        seen |= wanted;
+
+        let (mut t_merged, mut s_merged) = (t.clone(), s.clone());
+        t_merged.merge(&s);
+        s_merged.merge(&t);
+        assert_eq!(tree(&t_merged), tree(&s_merged));
+        if wanted {
+            assert_eq!(t_merged.recycle_bin(), Some(t_bin));
+            assert_eq!(parent_of(&t_merged, g), q);
+        }
+        assert_settled(&[&t_merged, &s_merged]);
+        if seen {
+            return;
+        }
+    }
+    panic!("T's Recycle Bin, Q and S's never fell in that order");
+}
