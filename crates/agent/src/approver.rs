@@ -15,9 +15,9 @@
 //! would ask is refused at once, so an Agent fails fast instead of hanging.
 //!
 //! [`Approver::ask_as`] asks for one asker, a pairing of either kind: at most so many of its
-//! prompts wait at once ([`MAX_WAITING_PROMPTS`]), each for as long as it says (never longer than the hub's timeout, which
-//! is what an Approver's countdown shows), and it can [`CallOff`] its prompt when it goes away,
-//! which withdraws it from every Approver.
+//! prompts wait at once ([`MAX_WAITING_PROMPTS`]), each for as long as it says (never longer
+//! than the hub's timeout, which is what an Approver's countdown shows), and it can [`CallOff`]
+//! its prompt when it goes away, which withdraws it from every Approver.
 //!
 //! This module has no async runtime of its own, as the Workspace has none: the hub tells each
 //! connected Approver through a callback, which the HTTP endpoint turns into an event stream.

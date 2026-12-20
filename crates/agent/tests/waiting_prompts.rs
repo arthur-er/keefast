@@ -98,7 +98,9 @@ impl Fixture {
         let network = FakeNetwork::new();
         network.resolves("api.github.com", &["140.82.112.6"]);
         network.answers("https://api.github.com/user", 200, &[], b"{}");
-        // Prompts wait a day: the test answers them, or they are refused before they are asked.
+        // The hub's own timeout is a day, so an Agent's prompt waits the minute its use asks for
+        // (ask_as takes the shorter), far longer than these tests: each is answered by the test,
+        // or refused before it is asked.
         let hub = ApproverHub::with_timeout(Duration::from_secs(24 * 60 * 60));
         let (send, shown) = mpsc::channel();
         let send = std::sync::Mutex::new(send);
@@ -309,6 +311,28 @@ fn with_four_of_a_pairings_prompts_waiting_each_use_that_would_ask_is_refused_at
         "each refusal is logged, by the rule it would have asked under"
     );
 
+    for id in &ids {
+        fixture.allow(id);
+    }
+    for run in &runs {
+        assert_eq!(answer_of(run), Ok(()));
+    }
+}
+
+#[test]
+fn four_of_an_agent_pairings_prompts_wait_at_once_and_the_fifth_use_is_refused() {
+    let fixture = Fixture::new();
+
+    // The limit the docs and the decision on #262 state, written out rather than as the
+    // constant, so that changing it fails here.
+    let runs: Vec<_> = (0..4).map(|_| fixture.waiting_run()).collect();
+    let ids: Vec<String> = (0..4).map(|_| fixture.next_prompt().0).collect();
+    let fifth = answer_of(&fixture.waiting_run());
+
+    assert!(
+        matches!(fifth, Err(AgentError::TooManyWaiting(_))),
+        "{fifth:?}"
+    );
     for id in &ids {
         fixture.allow(id);
     }

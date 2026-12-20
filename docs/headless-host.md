@@ -379,7 +379,8 @@ gives up after a minute before it does. An allow hands it the value once; anythi
 `not_approved`, a refusal of its own that the gateway tells apart from not found, not writable and
 locked, with a `reason`: `denied` (`403`), `unanswered`, `no_approver` or `too_many_waiting`
 (`429`). At most 4 of one Gateway pairing's resolves wait at once, as for any pairing
-([Approvers](#approvers)); the next is refused at once, logged, and shown to nobody. A gateway that hangs up withdraws its prompt from every Approver. See
+([Approvers](#approvers)); the next is refused at once, logged, and shown to nobody. A gateway
+that hangs up withdraws its prompt from every Approver. See
 [Connecting agentes-chat](agentes-chat.md#always-ask). The gateway still lists the Entry. A reverse
 proxy in front of the host needs a read timeout longer than those 45 seconds: nginx's default
 `proxy_read_timeout`, 60 seconds, is; Caddy's `reverse_proxy` has none by default. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent

@@ -33,7 +33,6 @@ use keefast_agent::gateway::{
 use keefast_agent::{
     AgentPairingId, AgentPrompt, AgentSettingsExt, Approval, ApproverHub, AuditAction,
     AuditOutcome, AuditRecord, AuditSink, CallOff, ClaimedFor, DecidingRule, DefaultAgentPolicy,
-    MAX_WAITING_PROMPTS,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::{Clipboard, UnsavedLock, VaultId, Workspace};
@@ -795,10 +794,12 @@ fn only_a_few_of_one_gateways_resolves_wait_at_once_and_another_gateways_still_a
         })
     };
 
-    let waiting: Vec<_> = (0..MAX_WAITING_PROMPTS)
+    // Four, the limit the docs and the decision on #262 state, written out rather than as the
+    // constant, so that changing it fails here.
+    let waiting: Vec<_> = (0..4)
         .map(|_| resolving(session(&fixture.layout.agentes)))
         .collect();
-    let mut prompts: Vec<_> = (0..MAX_WAITING_PROMPTS)
+    let mut prompts: Vec<_> = (0..4)
         .map(|_| shown.recv_timeout(Duration::from_secs(10)).unwrap())
         .collect();
     // Past the cap, a resolve that would ask is refused at once, and nobody is shown it.
