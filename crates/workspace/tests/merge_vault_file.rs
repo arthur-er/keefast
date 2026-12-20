@@ -187,7 +187,7 @@ fn a_wrong_key_is_refused_as_unlocking_refuses_one_and_merges_nothing() {
 
 #[test]
 fn the_vaults_own_file_is_refused_before_any_key_derivation() {
-    let mut h = harness();
+    let h = harness();
     let VaultLocation::Local(own) = personal_vault() else {
         unreachable!()
     };
