@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::future::Future;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -95,11 +97,10 @@ impl Served {
 
     async fn unlock(&self) {
         let host = Arc::clone(&self.host);
-        tokio::task::spawn_blocking(move || {
+        let unlocked = tokio::task::spawn_blocking(move || {
             host.unlock(UnlockSecrets::password(PASSWORD)).unwrap()
-        })
-        .await
-        .unwrap();
+        });
+        within_limit("unlocking the host", unlocked).await.unwrap();
     }
 
     fn url(&self, path: &str) -> String {
@@ -107,12 +108,12 @@ impl Served {
     }
 
     async fn approver_stream(&self) -> ApproverStream {
-        let response = http()
-            .get(self.url("/approver/events"))
-            .header("authorization", format!("Bearer {}", self.laptop))
-            .send()
-            .await
-            .unwrap();
+        let response = send(
+            http()
+                .get(self.url("/approver/events"))
+                .header("authorization", format!("Bearer {}", self.laptop)),
+        )
+        .await;
         assert_eq!(response.status(), 200);
         ApproverStream {
             response,
@@ -122,31 +123,27 @@ impl Served {
 
     /// Answers the consent `id` as the `laptop` Approver: the status and the reply.
     async fn answer_consent(&self, id: &str, answer: Value) -> (u16, String) {
-        let response = http()
-            .post(self.url(&format!("/approver/consents/{id}")))
-            .header("authorization", format!("Bearer {}", self.laptop))
-            .body(answer.to_string())
-            .send()
-            .await
-            .unwrap();
-        (response.status().as_u16(), response.text().await.unwrap())
+        let response = send(
+            http()
+                .post(self.url(&format!("/approver/consents/{id}")))
+                .header("authorization", format!("Bearer {}", self.laptop))
+                .body(answer.to_string()),
+        )
+        .await;
+        (response.status().as_u16(), body_text(response).await)
     }
 
     /// Registers a client called `name` by hand, as an MCP client does: its id.
     async fn register(&self, name: &str) -> String {
-        let response = http()
-            .post(self.url("/oauth/register"))
-            .json(&json!({
-                "client_name": name,
-                "redirect_uris": [REDIRECT],
-                "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"],
-            }))
-            .send()
-            .await
-            .unwrap();
+        let response = send(http().post(self.url("/oauth/register")).json(&json!({
+            "client_name": name,
+            "redirect_uris": [REDIRECT],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+        })))
+        .await;
         assert_eq!(response.status(), 201);
-        let body: Value = response.json().await.unwrap();
+        let body = body_json(response).await;
         body["client_id"].as_str().unwrap().to_owned()
     }
 
@@ -171,47 +168,44 @@ impl Served {
     }
 
     async fn authorize(&self, query: &[(&str, &str)]) -> reqwest::Response {
-        http()
-            .get(format!(
-                "{}?{}",
-                self.url("/oauth/authorize"),
-                encode(query)
-            ))
-            .send()
-            .await
-            .unwrap()
+        send(http().get(format!(
+            "{}?{}",
+            self.url("/oauth/authorize"),
+            encode(query)
+        )))
+        .await
     }
 
     /// Begins a consent for `client` as a browser at `source` does through a reverse proxy on
     /// this machine, which says where the request came from: the response.
     async fn authorize_from(&self, source: &str, client: &str) -> reqwest::Response {
-        http()
-            .get(format!(
-                "{}?{}",
-                self.url("/oauth/authorize"),
-                encode(&[
-                    ("response_type", "code"),
-                    ("client_id", client),
-                    ("redirect_uri", REDIRECT),
-                    ("code_challenge", &"a".repeat(43)),
-                    ("code_challenge_method", "S256"),
-                ])
-            ))
-            .header("x-forwarded-for", source)
-            .send()
-            .await
-            .unwrap()
+        send(
+            http()
+                .get(format!(
+                    "{}?{}",
+                    self.url("/oauth/authorize"),
+                    encode(&[
+                        ("response_type", "code"),
+                        ("client_id", client),
+                        ("redirect_uri", REDIRECT),
+                        ("code_challenge", &"a".repeat(43)),
+                        ("code_challenge_method", "S256"),
+                    ])
+                ))
+                .header("x-forwarded-for", source),
+        )
+        .await
     }
 
     /// The consent page at `path`, as the browser shows it.
     async fn consent_at(&self, path: String) -> Consent {
-        let page = http().get(self.url(&path)).send().await.unwrap();
+        let page = send(http().get(self.url(&path))).await;
         assert_eq!(page.status(), 200);
         let csp = page.headers()["content-security-policy"]
             .to_str()
             .unwrap()
             .to_owned();
-        let html = page.text().await.unwrap();
+        let html = body_text(page).await;
         let code = html
             .split("<b>")
             .nth(1)
@@ -229,16 +223,11 @@ impl Served {
     /// Where the consent page sends the browser, once it is answered.
     async fn redirect_when_answered(&self, consent: &Consent) -> String {
         for _ in 0..50 {
-            let status: Value = http()
-                .get(self.url(&format!("{}/status", consent.path)))
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
+            let status =
+                body_json(send(http().get(self.url(&format!("{}/status", consent.path)))).await)
+                    .await;
             if status["state"] == "done" {
-                let page = http().get(self.url(&consent.path)).send().await.unwrap();
+                let page = send(http().get(self.url(&consent.path))).await;
                 assert_eq!(page.status(), 303);
                 assert_eq!(location(&page), status["redirect"].as_str().unwrap());
                 return location(&page);
@@ -249,14 +238,15 @@ impl Served {
     }
 
     async fn token(&self, form: &[(&str, &str)]) -> (u16, Value) {
-        let response = http()
-            .post(self.url("/oauth/token"))
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(encode(form))
-            .send()
-            .await
-            .unwrap();
-        (response.status().as_u16(), response.json().await.unwrap())
+        let response = send(
+            http()
+                .post(self.url("/oauth/token"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(encode(form)),
+        )
+        .await;
+        let status = response.status().as_u16();
+        (status, body_json(response).await)
     }
 
     /// The tokens for `client` after its consent is approved and its code exchanged.
@@ -293,10 +283,12 @@ impl Served {
                 can_create: false,
             },
         };
-        let reply =
-            tokio::task::spawn_blocking(move || keefast_agent::admin::handle(&host, request))
-                .await
-                .unwrap();
+        let reply = within_limit(
+            "`pairing approve` on the host",
+            tokio::task::spawn_blocking(move || keefast_agent::admin::handle(&host, request)),
+        )
+        .await
+        .unwrap();
         match reply {
             AdminReply::Error { .. } => Err(reply),
             reply => Ok(reply),
@@ -313,7 +305,7 @@ impl Served {
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
-        let response = request.send().await.unwrap();
+        let response = send(request).await;
         let challenge = response
             .headers()
             .get("www-authenticate")
@@ -374,14 +366,55 @@ impl ApproverStream {
                 }
                 return (field("event:"), serde_json::from_str(&data).unwrap());
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk())
+            let chunk = within_limit("the Approver stream's next event", self.response.chunk())
                 .await
-                .expect("an event within 10 s")
                 .unwrap()
                 .expect("the stream stays open");
             self.buffer.push_str(&String::from_utf8_lossy(&chunk));
         }
     }
+}
+
+/// How long one step of a test may take: a request and its answer, reading an answer's body,
+/// an Approver event, an rmcp call. Each is a loopback round trip of milliseconds, so this is
+/// room for a loaded Windows runner rather than an expected wait (#267).
+const STEP_LIMIT: Duration = Duration::from_secs(10);
+
+/// Waits for `step` for up to [`STEP_LIMIT`], then fails the test naming `what`, so a stuck
+/// connection fails in seconds and says where it was stuck rather than holding CI for an hour.
+async fn within_limit<T>(what: &str, step: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(STEP_LIMIT, step).await {
+        Ok(done) => done,
+        Err(_) => {
+            let why = format!("{what}: nothing within {} s", STEP_LIMIT.as_secs());
+            // Straight to stderr as well as in the panic, which the test harness holds until the
+            // test ends: a step stuck in a blocking task keeps the runtime's drop, and so the
+            // test, waiting for that task, and only this line would say which step it was.
+            let _ = writeln!(std::io::stderr(), "{why}");
+            panic!("{why}");
+        }
+    }
+}
+
+/// Sends `request` and waits for its answer within [`STEP_LIMIT`], the step named by the
+/// request's method and path.
+async fn send(request: reqwest::RequestBuilder) -> reqwest::Response {
+    let (client, request) = request.build_split();
+    let request = request.unwrap();
+    let what = format!("{} {}", request.method(), request.url().path());
+    within_limit(&what, client.execute(request)).await.unwrap()
+}
+
+/// The body of `response` as text, read within [`STEP_LIMIT`].
+async fn body_text(response: reqwest::Response) -> String {
+    let what = format!("the body of {}", response.url().path());
+    within_limit(&what, response.text()).await.unwrap()
+}
+
+/// The body of `response` as JSON, read within [`STEP_LIMIT`].
+async fn body_json(response: reqwest::Response) -> Value {
+    let what = format!("the body of {}", response.url().path());
+    within_limit(&what, response.json()).await.unwrap()
 }
 
 /// A browser that doesn't follow redirects, so the test sees where it is sent.
@@ -420,23 +453,12 @@ async fn a_request_without_a_token_says_where_the_protected_resource_metadata_is
         .and_then(|rest| rest.split('"').next())
         .unwrap()
         .to_owned();
-    let resource: Value = http()
-        .get(&metadata_url)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let resource = body_json(send(http().get(&metadata_url)).await).await;
     let issuer = resource["authorization_servers"][0].as_str().unwrap();
-    let server: Value = http()
-        .get(format!("{issuer}/.well-known/oauth-authorization-server"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let server = body_json(
+        send(http().get(format!("{issuer}/.well-known/oauth-authorization-server"))).await,
+    )
+    .await;
 
     assert_eq!(status, 401);
     assert!(challenge.starts_with("Bearer "), "{challenge}");
@@ -468,18 +490,27 @@ async fn an_mcp_client_pairs_by_oauth_once_an_approver_types_the_code_and_lists_
     let (_, challenge) = served.mcp_status(None).await;
 
     // The MCP client's side, as rmcp does it: discovery from the 401, registration, PKCE.
-    let mut oauth = OAuthState::new(served.endpoint.url(), None).await.unwrap();
-    oauth
-        .start_authorization(
+    let mut oauth = within_limit(
+        "rmcp's OAuth state for the endpoint",
+        OAuthState::new(served.endpoint.url(), None),
+    )
+    .await
+    .unwrap();
+    within_limit(
+        "rmcp's discovery and registration (start_authorization)",
+        oauth.start_authorization(
             AuthorizationRequest::new(REDIRECT)
                 .with_client_name("Executor")
                 .with_challenge(challenge),
-        )
+        ),
+    )
+    .await
+    .unwrap();
+    let authorize_url = within_limit("rmcp's authorization URL", oauth.get_authorization_url())
         .await
         .unwrap();
-    let authorize_url = oauth.get_authorization_url().await.unwrap();
     // The user's browser follows it to the consent page.
-    let response = http().get(&authorize_url).send().await.unwrap();
+    let response = send(http().get(&authorize_url)).await;
     assert_eq!(response.status(), 303);
     let consent = served.consent_at(location(&response)).await;
     // The desktop keefast is asked, and the user types the code the page shows.
@@ -504,20 +535,31 @@ async fn an_mcp_client_pairs_by_oauth_once_an_approver_types_the_code_and_lists_
         .await;
     let dismissed = laptop.next().await;
     let redirect = served.redirect_when_answered(&consent).await;
-    oauth.handle_callback_url(&redirect).await.unwrap();
+    within_limit(
+        "rmcp's code exchange (handle_callback_url)",
+        oauth.handle_callback_url(&redirect),
+    )
+    .await
+    .unwrap();
     let manager = oauth.into_authorization_manager().unwrap();
-    let access = manager.get_access_token().await.unwrap();
-    let client = ()
-        .serve(StreamableHttpClientTransport::with_client(
+    let access = within_limit("rmcp's access token", manager.get_access_token())
+        .await
+        .unwrap();
+    let client = within_limit(
+        "rmcp's MCP session over streamable HTTP (serve)",
+        ().serve(StreamableHttpClientTransport::with_client(
             AuthClient::new(reqwest::Client::new(), manager),
             StreamableHttpClientTransportConfig::with_uri(served.endpoint.url()),
-        ))
-        .await
-        .unwrap();
-    let listed = client
-        .call_tool(CallToolRequestParams::new("list_secrets"))
-        .await
-        .unwrap();
+        )),
+    )
+    .await
+    .unwrap();
+    let listed = within_limit(
+        "rmcp's list_secrets call",
+        client.call_tool(CallToolRequestParams::new("list_secrets")),
+    )
+    .await
+    .unwrap();
     let listed: String = listed
         .content
         .iter()
@@ -610,7 +652,7 @@ async fn pairing_approve_on_the_host_approves_the_code_the_page_shows() {
 async fn a_subgroup_hidden_from_agents_is_neither_offered_to_nor_given_by_a_consent() {
     let served = Served::start().await;
     let host = Arc::clone(&served.host);
-    tokio::task::spawn_blocking(move || {
+    let hidden = tokio::task::spawn_blocking(move || {
         let (_, saved) = host
             .edit(|workspace, vault| {
                 let agents = workspace
@@ -626,9 +668,10 @@ async fn a_subgroup_hidden_from_agents_is_neither_offered_to_nor_given_by_a_cons
             })
             .unwrap();
         saved.unwrap();
-    })
-    .await
-    .unwrap();
+    });
+    within_limit("hiding the subgroup from Agents", hidden)
+        .await
+        .unwrap();
     let mut laptop = served.approver_stream().await;
     let client = served.register("Executor").await;
     let (consent, _) = served.begin(&client).await;
@@ -827,11 +870,7 @@ async fn an_approver_that_denies_or_a_cancel_on_the_page_sends_the_browser_back_
     let (first_gone, _) = laptop.next().await;
     let (cancelled, _) = served.begin(&client).await;
     let (_, second) = laptop.next().await;
-    let cancel = http()
-        .post(served.url(&format!("{}/cancel", cancelled.path)))
-        .send()
-        .await
-        .unwrap();
+    let cancel = send(http().post(served.url(&format!("{}/cancel", cancelled.path)))).await;
     let (event, gone) = loop {
         let (event, body) = laptop.next().await;
         if body["id"] == second["id"] {
@@ -888,12 +927,12 @@ async fn the_authorization_endpoint_needs_pkce_s256_and_a_registered_redirect() 
             ("resource", "https://other.example/mcp"),
         ])
         .await;
-    let insecure = http()
-        .post(served.url("/oauth/register"))
-        .json(&json!({ "redirect_uris": ["http://attacker.example/cb"] }))
-        .send()
-        .await
-        .unwrap();
+    let insecure = send(
+        http()
+            .post(served.url("/oauth/register"))
+            .json(&json!({ "redirect_uris": ["http://attacker.example/cb"] })),
+    )
+    .await;
 
     assert_eq!(plain.status(), 303);
     assert!(location(&plain).starts_with(REDIRECT));
@@ -921,9 +960,12 @@ async fn an_access_token_works_while_live_and_its_expiry_asks_for_a_refresh_even
 
     let live = served.mcp_status(Some(&access)).await.0;
     let host = Arc::clone(&served.host);
-    tokio::task::spawn_blocking(move || host.lock().unwrap())
-        .await
-        .unwrap();
+    within_limit(
+        "locking the host",
+        tokio::task::spawn_blocking(move || host.lock().unwrap()),
+    )
+    .await
+    .unwrap();
     let live_while_locked = served.mcp_status(Some(&access)).await.0;
     tokio::time::sleep(Duration::from_millis(3100)).await;
     let expired_while_locked = served.mcp_status(Some(&access)).await.0;
@@ -980,8 +1022,7 @@ async fn a_desktops_approver_client_hears_the_consent_and_approves_it_with_the_c
     let _client = ApproverClient::start(host.clone(), move |event| {
         let _ = send.send(event);
     });
-    let next =
-        || tokio::task::block_in_place(|| heard.recv_timeout(Duration::from_secs(10)).unwrap());
+    let next = || tokio::task::block_in_place(|| heard.recv_timeout(STEP_LIMIT).unwrap());
     assert_eq!(next(), ApproverClientEvent::Connected);
     let client = served.register("Executor").await;
     let (consent, _) = served.begin(&client).await;
@@ -1049,31 +1090,31 @@ async fn no_web_page_elsewhere_may_read_registration_or_token_answers() {
     // MCP clients register and fetch tokens from their own processes or servers, never from a
     // web page, so the host lets no other origin's page read the answers.
     let served = Served::start().await;
-    let register = http()
-        .post(served.url("/oauth/register"))
-        .header("origin", "https://attacker.example")
-        .json(&json!({ "client_name": "page", "redirect_uris": [REDIRECT] }))
-        .send()
-        .await
-        .unwrap();
-    let token = http()
-        .post(served.url("/oauth/token"))
-        .header("origin", "https://attacker.example")
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(encode(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", "kfor_nobody"),
-        ]))
-        .send()
-        .await
-        .unwrap();
-    let preflight = http()
-        .request(reqwest::Method::OPTIONS, served.url("/oauth/token"))
-        .header("origin", "https://attacker.example")
-        .header("access-control-request-method", "POST")
-        .send()
-        .await
-        .unwrap();
+    let register = send(
+        http()
+            .post(served.url("/oauth/register"))
+            .header("origin", "https://attacker.example")
+            .json(&json!({ "client_name": "page", "redirect_uris": [REDIRECT] })),
+    )
+    .await;
+    let token = send(
+        http()
+            .post(served.url("/oauth/token"))
+            .header("origin", "https://attacker.example")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(encode(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "kfor_nobody"),
+            ])),
+    )
+    .await;
+    let preflight = send(
+        http()
+            .request(reqwest::Method::OPTIONS, served.url("/oauth/token"))
+            .header("origin", "https://attacker.example")
+            .header("access-control-request-method", "POST"),
+    )
+    .await;
 
     for response in [&register, &token, &preflight] {
         assert!(
@@ -1097,27 +1138,27 @@ async fn a_client_paired_by_oauth_reaches_only_mcp_not_run_or_stores_endpoints()
     let client = served.register("Executor").await;
     let (access, _) = served.paired_tokens(&client, "executor").await;
 
-    let use_secrets = http()
-        .post(served.url("/agent/use-secrets"))
-        .header("authorization", format!("Bearer {access}"))
-        .json(&json!({
-            "references": ["executor/anything#password"],
-            "command": ["gh", "auth", "status"],
-        }))
-        .send()
-        .await
-        .unwrap();
-    let store = http()
-        .post(served.url("/agent/store"))
-        .header("authorization", format!("Bearer {access}"))
-        .json(&json!({ "reference": "executor/anything#password", "value": "x" }))
-        .send()
-        .await
-        .unwrap();
+    let use_secrets = send(
+        http()
+            .post(served.url("/agent/use-secrets"))
+            .header("authorization", format!("Bearer {access}"))
+            .json(&json!({
+                "references": ["executor/anything#password"],
+                "command": ["gh", "auth", "status"],
+            })),
+    )
+    .await;
+    let store = send(
+        http()
+            .post(served.url("/agent/store"))
+            .header("authorization", format!("Bearer {access}"))
+            .json(&json!({ "reference": "executor/anything#password", "value": "x" })),
+    )
+    .await;
 
     for response in [use_secrets, store] {
         assert_eq!(response.status(), 403);
-        let body: Value = response.json().await.unwrap();
+        let body = body_json(response).await;
         assert_eq!(body["error"], "mcp_only", "{body}");
     }
     assert_eq!(served.mcp_status(Some(&access)).await.0, 200);
