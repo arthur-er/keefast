@@ -218,3 +218,9 @@
 @layer components {
   .kreset-all { display: flex; justify-content: flex-end; margin-top: 8px; }
 }
+
+/* What a Merge of another Vault file changed (MergeVaultFile.tsx). */
+@layer components {
+  .merge-changes { margin: 4px 0 0; padding-left: 18px; list-style: disc; color: var(--fg-1); }
+  .merge-changes li + li { margin-top: 2px; }
+}

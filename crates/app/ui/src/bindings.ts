@@ -112,6 +112,19 @@ export const commands = {
 	 *  `SaveFailed` event.
 	 */
 	checkVaultFile: (vault: VaultId) => typedError<boolean, ApiError>(__TAURI_INVOKE("check_vault_file", { vault })),
+	/**  Asks the user for a Vault file to Merge into an open Vault. */
+	chooseVaultFileToMerge: () => typedError<string | null, ApiError>(__TAURI_INVOKE("choose_vault_file_to_merge")),
+	/**
+	 *  Merges the Vault file at `path`, on this machine, into an open Vault, as a sync Merges
+	 *  another version of its own Vault file (ADR 0002): decrypted with `key`, or without one with
+	 *  the Vault's own Master key, deriving the key off the main thread. The file is only read; the
+	 *  Merge is an unsaved change to the Vault, saved as any edit is. The Vault's own Vault file and
+	 *  a file that isn't a Vault are refused, and a wrong key as unlocking refuses one.
+	 */
+	mergeVaultFile: (vault: VaultId, path: string, key: {
+	password: string,
+	keyFile: string | null,
+} | null) => typedError<VaultFileMerged, ApiError>(__TAURI_INVOKE("merge_vault_file", { vault, path, key })),
 	/**  The Vault's Groups, from its top Group down. */
 	listGroups: (vault: VaultId) => typedError<GroupNode, ApiError>(__TAURI_INVOKE("list_groups", { vault })),
 	/**  Makes a new Group in `parent`, and returns it. */
@@ -2530,6 +2543,15 @@ checkedAt: number } | { kind: "available"; update: AvailableUpdate } |
 progress: number | null } | 
 /**  Checking failed, or installing `update` did. */
 { kind: "failed"; message: string; update: AvailableUpdate | null };
+
+/**  What Merging another Vault file into a Vault changed. */
+export type VaultFileMerged = {
+	/**
+	 *  One line per kind of change, such as "2 Entries added". Empty when the Vault had
+	 *  everything the file holds already.
+	 */
+	changes: string[],
+};
 
 /**  A Vault, unlocked or locked, by the number it keeps while the app runs. */
 export type VaultId = number;
