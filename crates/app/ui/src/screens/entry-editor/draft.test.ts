@@ -45,6 +45,7 @@ const entry = (overrides: Partial<EntryDetail> = {}): EntryDetail => ({
   groupPath: ["Personal"],
   deletesForGood: false,
   hiddenFromBrowser: false,
+  groupHidingFromBrowser: null,
   ...overrides,
 });
 

@@ -1353,6 +1353,11 @@ export type EntryDetail = {
 	rememberedAccess: RememberedAccessView[],
 	/**  Whether the Entry itself is hidden from browsers (KeePassXC's `BrowserHideEntry`). */
 	hiddenFromBrowser: boolean,
+	/**
+	 *  The name of the Group hiding the Entry from browsers whatever its own mark says: its
+	 *  Group or one above that hides its Entries. `None` when no Group hides it.
+	 */
+	groupHidingFromBrowser: string | null,
 	/**  The Groups from the top Group (the Vault) down to the Entry's. */
 	groupPath: string[],
 	/**  Whether deleting it deletes it for good rather than moving it to the Recycle Bin. */
