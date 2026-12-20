@@ -120,13 +120,15 @@ describe("leaving the Entry editor", SLOW, () => {
 
 describe("quitting from the Entry editor", SLOW, () => {
   const quitAsked = () => screen.queryByRole("alertdialog", { name: /and quit\?|before quitting\?/ });
+  /** The question about quitting takes a round trip to the backend, slower beside the rest of the suite. */
+  const ASKED = { timeout: 10_000 };
 
   it("asks before Ctrl Q drops unsaved changes, and Keep editing returns to them", async () => {
     const title = await editing();
     change(title);
 
     fireEvent.keyDown(title, { key: "q", ctrlKey: true });
-    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" })).toBeTruthy();
+    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" }, ASKED)).toBeTruthy();
     // The question about quitting is the only one: the editor's own isn't asked as well.
     expect(asked()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Keep editing/ }));
@@ -153,7 +155,7 @@ describe("quitting from the Entry editor", SLOW, () => {
     });
     fireEvent.click(quit);
 
-    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" })).toBeTruthy();
+    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" }, ASKED)).toBeTruthy();
     expect(asked()).toBeNull();
   });
 
@@ -178,7 +180,7 @@ describe("quitting from the Entry editor", SLOW, () => {
 
     fireEvent.keyDown(title, { key: "q", ctrlKey: true });
 
-    const question = await screen.findByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" });
+    const question = await screen.findByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" }, ASKED);
     expect(within(question).getByText(/Your changes to “GitHub” in the Entry editor aren't in a Vault yet/)).toBeTruthy();
     expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
     expect(asked()).toBeNull();
