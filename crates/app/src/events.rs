@@ -144,4 +144,9 @@ pub trait Notifier: Send + Sync {
 
     /// Exits keefast, once quitting has nothing left to wait for (`AppCore::request_quit`).
     fn quit(&self);
+
+    /// Says `line` on stderr, for whoever runs keefast from a terminal.
+    fn log(&self, line: &str) {
+        eprintln!("keefast: {line}");
+    }
 }

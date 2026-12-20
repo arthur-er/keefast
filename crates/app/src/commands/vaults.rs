@@ -318,13 +318,7 @@ pub async fn unlock_vault(
         Err(error) => return Err(error.into()),
     };
     let unlocked = blocking(move || pending.unlock()).await??;
-    let added = core.add_unlocked(unlocked);
-    let unwatched = added.and_then(|id| core.read(|workspace| workspace.vault(id)?.watch_error()));
-    if let Some(error) = unwatched {
-        // Its own words, never the OS's, which may hold the Vault file's path.
-        eprintln!("keefast: can't watch a Vault file for changes made elsewhere: {error}");
-    }
-    Ok(added.map(Into::into))
+    Ok(core.add_unlocked(unlocked).map(Into::into))
 }
 
 /// Writes a new Vault file, never over an existing file, deriving the key off the main thread,
@@ -351,7 +345,7 @@ pub async fn create_vault(core: Core<'_>, input: NewVaultInput) -> ApiResult<Vau
     let pending = core.read(|workspace| workspace.begin_create(location, new))?;
     let created = blocking(move || pending.create()).await??;
     Ok(core
-        .update(|workspace| workspace.add_unlocked(created))
+        .add_unlocked(created)
         .expect("a Vault just created is always added")
         .into())
 }
