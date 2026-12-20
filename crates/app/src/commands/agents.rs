@@ -722,6 +722,28 @@ mod tests {
     }
 
     #[test]
+    fn pairing_as_a_live_pairings_renamed_subgroup_tells_the_user_which_pairing_holds_it() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let settings = workspace.agent_settings(vault).unwrap();
+        let claude = settings.pairings().iter().find(|p| p.name() == "claude");
+        workspace
+            .rename_group(vault, claude.unwrap().group(), "twin")
+            .unwrap();
+
+        let refused = workspace
+            .create_agent_pairing(vault, "twin", vec![], false)
+            .unwrap_err();
+        let shown = crate::error::ApiError::from(refused);
+
+        assert_eq!(shown.kind, crate::error::ErrorKind::Invalid);
+        assert_eq!(
+            shown.message,
+            "The Group “Agents/twin” is the own subgroup of the pairing “claude”: give this \
+             pairing another name, or rename that Group first."
+        );
+    }
+
+    #[test]
     fn a_pairings_may_write_in_its_scope_switch_is_shown_on_its_row() {
         let (mut workspace, vault, _dir) = vault_with_a_gateway();
         let settings = workspace.agent_settings(vault).unwrap();

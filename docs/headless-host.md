@@ -88,17 +88,21 @@ keefast-agent pairing list
 keefast-agent pairing revoke codex                      # its token stops working at once
 ```
 
-`add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
-**once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
-root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
-share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
-mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
-neither is a Group or an Entry marked **Hidden from Agents** in the desktop app, nor anything
-in such a Group: `--read` refuses a hidden Group, and `pairing list` doesn't name one.
-`--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
-that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
-pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
-are. `pairing create`, `--reads` and `--can-create`, the names these had before, still work.
+`add` makes the subgroup `Agents/claude` and prints the token, **once**: the Vault keeps only
+its hash. If `Agents` already holds a Group called `claude`, such as one a revoked pairing left,
+the new pairing takes it as its own subgroup, with the Entries in it. One that is another live
+pairing's own subgroup, renamed to `claude`, is never taken: `add` is refused, naming that
+pairing, and makes no pairing and no Group; choose another name, or rename that Group first.
+Each `--read` names a Group by its path from the Vault's root Group, such as `Dev/GitHub` or
+`Agents/shared`; a path that no Group has, that two Groups share, or that is empty, as an unset
+variable gives, is refused: only `/` and `--whole-vault` mean the whole Vault. The Recycle Bin
+is never in a scope, even with `--whole-vault`, and neither is a Group or an Entry marked
+**Hidden from Agents** in the desktop app, nor anything in such a Group: `--read` refuses a
+hidden Group, and `pairing list` doesn't name one. `--agent-group <path>` is needed only while
+the Vault has no Agent group; it makes the Group at that path if it is missing. The desktop app
+does the same under Vault settings → Agents, where a pairing's scope can be changed later.
+Revoking leaves the subgroup and its Entries where they are. `pairing create`, `--reads` and
+`--can-create`, the names these had before, still work.
 
 Give the token to the Agent. For Claude Code:
 
