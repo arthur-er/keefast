@@ -402,6 +402,14 @@ impl Merge<'_> {
     /// Moves every Group of the target that isn't where `places` puts it there, with what it
     /// holds, and times each as its place is. Groups go in order of how deep they end up, so
     /// the Group each goes into is in its own place by then and never inside the one moving.
+    ///
+    /// Each Group moved goes last in the Group it goes into, and those going into the same
+    /// Group go in the order the source's file has them, as a Merge walking the source did, so
+    /// that a copy Merging another shows them in the order the other does, which the sidebar
+    /// shows. A Group moved goes where the source has it, so the source has an order for it,
+    /// after a fold too, where what the source holds in the Recycle Bin folded goes into the one
+    /// kept in the order the source has it there. Should a Group the source lacks move, it goes
+    /// after those, by UUID.
     fn arrange(&mut self) {
         let places = &self.places;
         // Bounded, so that a ring, which `places` never makes, can't spin here.
@@ -414,14 +422,18 @@ impl Merge<'_> {
             self.target.root_group(),
             id(self.target.root_group()).unwrap_or_default(),
         );
-        let mut moves: Vec<(usize, Uuid, Uuid)> = places
+        let order = file_order(self.source.root_group());
+        let mut moves: Vec<(usize, usize, Uuid, Uuid)> = places
             .iter()
             .map(|(&id, &(parent, _))| (id, parent))
             .filter(|(id, parent)| now.get(id).is_some_and(|&(at, _)| at != *parent))
-            .map(|(id, parent)| (depth(id), id, parent))
+            .map(|(id, parent)| {
+                let order = order.get(&id).copied().unwrap_or(usize::MAX);
+                (depth(id), order, id, parent)
+            })
             .collect();
         moves.sort();
-        for (_, id, parent) in moves {
+        for (_, _, id, parent) in moves {
             let (Some(from), Some(to)) = (self.group_path(id), self.group_path(parent)) else {
                 continue;
             };
@@ -920,6 +932,23 @@ fn parents(group: &Element, root: Uuid) -> HashMap<Uuid, Spot> {
     }
     let mut found = HashMap::new();
     walk(group, root, &mut found);
+    found
+}
+
+/// Every Group below `group` by UUID, numbered in the order the file has them, parents before
+/// what they hold.
+fn file_order(group: &Element) -> HashMap<Uuid, usize> {
+    fn walk(group: &Element, found: &mut HashMap<Uuid, usize>) {
+        for child in group.children_named("Group") {
+            if let Some(id) = id(child) {
+                let next = found.len();
+                found.entry(id).or_insert(next);
+                walk(child, found);
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    walk(group, &mut found);
     found
 }
 

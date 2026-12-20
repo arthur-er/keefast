@@ -1796,3 +1796,36 @@ fn a_merge_that_deletes_again_what_the_other_copy_still_holds_keeps_the_deletion
 
     assert!(!summary.changed(), "{summary:?}");
 }
+
+/// The Groups directly under `parent`, in the order the Vault file holds them, which is the
+/// order the sidebar shows.
+fn subgroups(vault: &Vault, parent: GroupId) -> Vec<GroupId> {
+    vault
+        .group(parent)
+        .expect("the Group is in the Vault")
+        .groups()
+        .iter()
+        .map(|group| group.id())
+        .collect()
+}
+
+#[test]
+fn groups_moved_into_one_group_keep_the_order_the_other_copy_moved_them_in() {
+    // Both orders of the moves, so that the order the UUIDs fall in can't pass for the moves'.
+    for first_x in [true, false] {
+        let (copies, ids) = copies_with_groups(2, &["P:ROOT", "X:ROOT", "Y:ROOT"]);
+        let (p, x, y) = (ids["P"], ids["X"], ids["Y"]);
+        let (mut ours, mut theirs) = (copies[0].clone(), copies[1].clone());
+        let (one, two) = if first_x { (x, y) } else { (y, x) };
+        theirs.move_group(one, p, second(100)).unwrap();
+        theirs.move_group(two, p, second(200)).unwrap();
+        assert_eq!(subgroups(&theirs, p), [one, two]);
+
+        ours.merge(&theirs);
+        assert_eq!(subgroups(&ours, p), [one, two], "X moved first: {first_x}");
+
+        merge_both_ways(&mut ours, &mut theirs);
+        assert_eq!(subgroups(&ours, p), subgroups(&theirs, p));
+        assert_settled(&[&ours, &theirs]);
+    }
+}
