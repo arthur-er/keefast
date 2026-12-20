@@ -38,9 +38,9 @@ describe("the update notice", () => {
   });
 
   it("says an install failed, but not a check that failed unattended", () => {
-    const message = "keefast couldn't download the update: timed out";
+    const message = "keefast couldn't download the update: the update server can't be reached, or didn't answer.";
     expect(updateNotice(state({ kind: "failed", message, update }), true, none)).toEqual({ kind: "failed", update, message });
-    expect(updateNotice(state({ kind: "failed", message: "keefast couldn't check for updates: offline", update: null }), true, none)).toBeNull();
+    expect(updateNotice(state({ kind: "failed", message: "keefast couldn't check for updates: the update server can't be reached, or didn't answer.", update: null }), true, none)).toBeNull();
   });
 });
 
