@@ -82,6 +82,17 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
   });
 
+  it("refuses to restart for an update while the Entry editor holds a draft", async () => {
+    const backend = createMockBackend();
+    const api = unwrap(backend.commands);
+    backend.simulate("update-available");
+    await api.setEditorDraft("GitHub");
+
+    await expect(api.installUpdate()).rejects.toThrow("Finish editing “GitHub” before updating: keefast restarts to update.");
+    await api.setEditorDraft(null);
+    await expect(api.installUpdate()).resolves.toBeNull();
+  });
+
   it("asks before closing a Vault with unsaved changes, then forgets it and offers its Vault file again", async () => {
     const api = unwrap(createMockBackend().commands);
     await api.setAutosave(false);

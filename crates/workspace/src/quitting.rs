@@ -106,6 +106,12 @@ impl Workspace {
         self.editor_draft = draft;
     }
 
+    /// The Entry editor's draft, by its Entry's title (empty for a new Entry), while it holds
+    /// changes not yet in a Vault.
+    pub fn editor_draft(&self) -> Option<&str> {
+        self.editor_draft.as_deref()
+    }
+
     /// Answers whether to save the unsaved changes before quitting. Saving returns the saves
     /// to run, after which keefast quits; if one fails, the user is asked again. Discarding
     /// quits once the saves already running are done. Cancelling keeps keefast running.
