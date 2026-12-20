@@ -17,6 +17,7 @@ mod favicons;
 mod generator;
 mod locking;
 mod master_key;
+mod merge_file;
 mod os_lock;
 mod quitting;
 mod secret_store;
@@ -72,6 +73,7 @@ pub use favicons::{DownloadedFavicon, Favicon, FaviconSource, HttpFavicons, Pend
 pub use generator::{GeneratedPassword, GeneratorMode, GeneratorSettings};
 pub use locking::{LockedVault, UnsavedLock};
 pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
+pub use merge_file::{MergeFileError, OpenedVaultFile, PendingFileMerge};
 pub use os_lock::watch_os_lock;
 #[cfg(target_os = "linux")]
 pub use os_lock::watch_os_lock_on;
