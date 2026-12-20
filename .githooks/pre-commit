@@ -21,7 +21,7 @@ if grep -q '\.rs$' <<< "$staged"; then
 fi
 
 # The commands, DTOs and events crates/app/ui/src/bindings.ts is generated from.
-bindings='^crates/app/src/(commands/|dto\.rs|error\.rs|events\.rs|updates\.rs|app\.rs)|^crates/app/ui/src/bindings\.ts$'
+bindings='^crates/app/src/(commands/|dto\.rs|error\.rs|events\.rs|updates\.rs|drops\.rs|app\.rs)|^crates/app/ui/src/bindings\.ts$'
 if grep -Eq "$bindings" <<< "$staged"; then
   echo "pre-commit: pnpm bindings:check (builds the keefast crate)"
   if ! CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" run cargo test --quiet -p keefast --bin keefast \

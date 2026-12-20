@@ -250,6 +250,7 @@ const password = await api.revealPassword(vault, entry); // only when the user a
    (`no_field_reaches_the_ui_as_null_unless_it_is_an_option`) fails on a float outside an
    `Option`. Change the
    Workspace through `core.update` (or `core.edit`, which autosaves) so the UI hears of it.
-2. Register it in `specta_builder()` in `crates/app/src/app.rs`.
+2. List it in its module's `commands!` macro, which `specta_builder()` registers. A new module
+   also goes in `specta_builder()`'s list (`crates/app/src/app.rs`).
 3. `pnpm bindings`, then implement it in the mock (`pnpm typecheck` tells you it's missing).
 4. Commit `src/bindings.ts` with the change.
