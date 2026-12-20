@@ -170,6 +170,14 @@ pub enum AgentSettingsError {
     PairingNameHasSlash,
     #[error("a pairing called {0} exists already")]
     PairingNameTaken(String),
+    /// The Group directly in the Agent group that a new pairing would take as its own subgroup,
+    /// by its name, is a live pairing's own subgroup, as one the user renamed to that name is:
+    /// both would write there (#266). `group` is its path from the root Group.
+    #[error(
+        "the Group “{group}” is the own subgroup of the pairing “{pairing}”: give this pairing \
+         another name, or rename that Group first"
+    )]
+    SubgroupTaken { group: String, pairing: String },
     #[error("the Vault has no such Agent pairing")]
     PairingNotFound,
     #[error("the Vault has no Agent group yet: choose one first")]
@@ -806,9 +814,10 @@ pub trait AgentSettingsExt {
 
     /// Creates a pairing of `kind` called `name` with a new bearer token, and its own subgroup
     /// of the Agent group by the same name, unless one is there already, such as one a revoked
-    /// pairing left. Its Pairing scope is that subgroup and the Groups `scope`, anywhere in the
-    /// Vault. If `can_create`, it creates Entries in its own subgroup (an Agent) or creates and
-    /// changes logins there (a Gateway).
+    /// pairing left. Refused with [`AgentSettingsError::SubgroupTaken`] when the Group of that
+    /// name is a live pairing's own subgroup. Its Pairing scope is that subgroup and the Groups
+    /// `scope`, anywhere in the Vault. If `can_create`, it creates Entries in its own subgroup
+    /// (an Agent) or creates and changes logins there (a Gateway).
     fn create_pairing(
         &mut self,
         vault: VaultId,
@@ -1333,8 +1342,15 @@ struct InSubgroup<'a> {
     kind: PairingKind,
 }
 
-/// Adds `pairing`, and its own subgroup of the Agent group by the same name, unless one is
-/// there already, such as one a revoked pairing left.
+/// Adds `pairing`, and its own subgroup of the Agent group by the same name, unless a Group
+/// directly in the Agent group has that name already, such as one a revoked pairing left: the
+/// new pairing takes that Group, with the Entries in it, as its own subgroup.
+///
+/// A Group with that name that is a live pairing's own subgroup, of either kind, is never
+/// taken: a pairing holds its own subgroup by id, so the user may have renamed it to that name,
+/// and two pairings would then write in one subgroup (#266). The pairing is refused, naming the
+/// pairing that holds the Group, and nothing is written, rather than made in a second Group
+/// under another name.
 fn pair_in_subgroup(
     workspace: &mut Workspace,
     vault: VaultId,
@@ -1367,12 +1383,29 @@ fn pair_in_subgroup(
     let agent_group = settings
         .agent_group()
         .ok_or(AgentSettingsError::NoAgentGroup)?;
-    let existing = workspace
+    let open = workspace
         .readable_vault(vault)
-        .and_then(|open| open.vault().group(agent_group))
-        .and_then(|group| group.groups().iter().find(|child| child.name() == name))
-        .map(|group| group.id());
-    let group = match existing {
+        .ok_or(EditVaultError::VaultNotOpen)?
+        .vault();
+    let named: Vec<GroupId> = open
+        .group(agent_group)
+        .map(|group| group.groups().iter())
+        .into_iter()
+        .flatten()
+        .filter(|child| child.name() == name)
+        .map(Group::id)
+        .collect();
+    let holder = settings
+        .pairings()
+        .iter()
+        .find(|pairing| named.contains(&pairing.group()));
+    if let Some(holder) = holder {
+        return Err(AgentSettingsError::SubgroupTaken {
+            group: crate::scope::group_path(open, holder.group()).unwrap_or_else(|| name.into()),
+            pairing: holder.name().to_owned(),
+        });
+    }
+    let group = match named.first().copied() {
         Some(group) => group,
         None => workspace.create_group(vault, agent_group, name)?,
     };

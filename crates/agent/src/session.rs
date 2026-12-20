@@ -19,7 +19,10 @@
 //! Default agent policy. When the Entry is marked Always ask, when neither of the others
 //! answers, or when the program is a shell or interpreter, the session's [`Approver`] is asked,
 //! without holding the Workspace, for up to a minute; with nobody to ask, the use is refused at
-//! once, saying how to allow it ahead of time in the desktop app where that can be done. Every
+//! once, saying how to allow it ahead of time in the desktop app where that can be done, and with
+//! [`MAX_WAITING_PROMPTS`] of the pairing's prompts already waiting, it is refused at once too,
+//! asking nobody, so that one pairing can't flood the user with prompts or hold its host's
+//! threads. Every
 //! list and use goes to the audit log, with the rule that decided it and never with a value.
 //!
 //! A pairing with the create right also writes, only directly in its own subgroup: see
@@ -35,7 +38,10 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::approver::{AgentPrompt, Approval, Approver, NoApprover};
+use crate::approver::{
+    APPROVAL_TIMEOUT, AgentPrompt, Approval, Approver, Ask, Asked, CallOff, MAX_WAITING_PROMPTS,
+    NoApprover,
+};
 use crate::audit::{AuditAction, AuditEntry, AuditOutcome, AuditRecord, AuditSink, DecidingRule};
 use crate::decision::{self, Decision, Verdict};
 use crate::hosts::{Allowed, allows, is_private_address, url_host};
@@ -200,6 +206,14 @@ pub enum AgentError {
     Unanswered { reference: String, program: String },
     #[error("the user doesn't allow this Agent pairing to use {reference} with {program}")]
     Denied { reference: String, program: String },
+    /// A use, a reveal or a write that would ask the user, refused at once because
+    /// [`MAX_WAITING_PROMPTS`](crate::MAX_WAITING_PROMPTS) of the pairing's prompts already wait:
+    /// nobody was shown it, and it may work later.
+    #[error(
+        "too many of this Agent pairing's prompts already wait for the user's answer, so keefast \
+         didn't ask them about {0}: try again later, once they have answered"
+    )]
+    TooManyWaiting(String),
     #[error(
         "what let this Agent pairing use {reference} with {program} without asking, a Standing \
          approval or a remembered answer, ended or was removed while keefast asked the user about \
@@ -298,6 +312,9 @@ pub enum AgentError {
     )]
     Mismatch(String),
 }
+
+/// Why the audit log says a use or a write refused as [`AgentError::TooManyWaiting`] was refused.
+const NOT_ASKED: &str = "not asked: too many of the pairing's prompts were waiting for an answer";
 
 /// What [`AgentError::NotAllowed`] tells the Agent: where the user can allow the use ahead of
 /// time, which for a shell or an interpreter is only a Standing approval with its shells box.
@@ -544,6 +561,26 @@ impl AgentSession {
 
     pub fn pairing(&self) -> &AgentPairingId {
         &self.pairing
+    }
+
+    /// Asks the Approver `prompt` for this pairing: `None`, and nobody asked, when
+    /// [`MAX_WAITING_PROMPTS`] of its prompts already wait, so that one pairing can neither flood
+    /// the user with prompts nor hold every thread of the host that serves it.
+    fn ask_approver(&self, prompt: &AgentPrompt) -> Option<Approval> {
+        let asked = self.approver.ask_as(&Ask {
+            prompt,
+            asker: self.pairing.as_str(),
+            waiting_at_most: MAX_WAITING_PROMPTS,
+            wait: APPROVAL_TIMEOUT,
+            // An Agent's prompt waits out its minute even if the Agent goes away meanwhile.
+            call_off: &CallOff::new(),
+        });
+        match asked {
+            Asked::Answered(approval) => Some(approval),
+            Asked::TooManyWaiting => None,
+            // Never called off, so never withdrawn.
+            Asked::Withdrawn => Some(Approval::Unanswered),
+        }
     }
 
     /// Handles `request` against the Vault `vault` reaches. It never notes activity: Agents
@@ -854,8 +891,9 @@ impl AgentSession {
         for asking in asking {
             let reference = asking.prompt.reference.clone();
             let can_remember = asking.prompt.can_remember;
-            let (reason, refusal) = match self.approver.ask(&asking.prompt) {
-                Approval::Allow { remember: wants } => {
+            let (reason, refusal) = match self.ask_approver(&asking.prompt) {
+                None => (NOT_ASKED, Some(AgentError::TooManyWaiting(reference))),
+                Some(Approval::Allow { remember: wants }) => {
                     if wants && can_remember {
                         remember.push((asking.entry, AgentDecision::Allow));
                         ("allowed and remembered at a prompt", None)
@@ -863,7 +901,7 @@ impl AgentSession {
                         ("allowed once at a prompt", None)
                     }
                 }
-                Approval::Deny { remember: wants } => {
+                Some(Approval::Deny { remember: wants }) => {
                     let reason = if wants && can_remember {
                         remember.push((asking.entry, AgentDecision::Deny));
                         "denied and remembered at a prompt"
@@ -873,14 +911,14 @@ impl AgentSession {
                     let program = name.clone();
                     (reason, Some(AgentError::Denied { reference, program }))
                 }
-                Approval::Unanswered => (
+                Some(Approval::Unanswered) => (
                     "nobody answered the prompt in time",
                     Some(AgentError::Unanswered {
                         reference,
                         program: name.clone(),
                     }),
                 ),
-                Approval::NoApprover => (
+                Some(Approval::NoApprover) => (
                     "no Approver to ask",
                     Some(match used_for {
                         // Nothing allows a reveal ahead of time, so the user can only be asked.

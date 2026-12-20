@@ -88,17 +88,21 @@ keefast-agent pairing list
 keefast-agent pairing revoke codex                      # its token stops working at once
 ```
 
-`add` makes the subgroup `Agents/claude` (or uses one already there) and prints the token,
-**once**: the Vault keeps only its hash. Each `--read` names a Group by its path from the Vault's
-root Group, such as `Dev/GitHub` or `Agents/shared`; a path that no Group has, that two Groups
-share, or that is empty, as an unset variable gives, is refused: only `/` and `--whole-vault`
-mean the whole Vault. The Recycle Bin is never in a scope, even with `--whole-vault`, and
-neither is a Group or an Entry marked **Hidden from Agents** in the desktop app, nor anything
-in such a Group: `--read` refuses a hidden Group, and `pairing list` doesn't name one.
-`--agent-group <path>` is needed only while the Vault has no Agent group; it makes the Group at
-that path if it is missing. The desktop app does the same under Vault settings → Agents, where a
-pairing's scope can be changed later. Revoking leaves the subgroup and its Entries where they
-are. `pairing create`, `--reads` and `--can-create`, the names these had before, still work.
+`add` makes the subgroup `Agents/claude` and prints the token, **once**: the Vault keeps only
+its hash. If `Agents` already holds a Group called `claude`, such as one a revoked pairing left,
+the new pairing takes it as its own subgroup, with the Entries in it. One that is another live
+pairing's own subgroup, renamed to `claude`, is never taken: `add` is refused, naming that
+pairing, and makes no pairing and no Group; choose another name, or rename that Group first.
+Each `--read` names a Group by its path from the Vault's root Group, such as `Dev/GitHub` or
+`Agents/shared`; a path that no Group has, that two Groups share, or that is empty, as an unset
+variable gives, is refused: only `/` and `--whole-vault` mean the whole Vault. The Recycle Bin
+is never in a scope, even with `--whole-vault`, and neither is a Group or an Entry marked
+**Hidden from Agents** in the desktop app, nor anything in such a Group: `--read` refuses a
+hidden Group, and `pairing list` doesn't name one. `--agent-group <path>` is needed only while
+the Vault has no Agent group; it makes the Group at that path if it is missing. The desktop app
+does the same under Vault settings → Agents, where a pairing's scope can be changed later.
+Revoking leaves the subgroup and its Entries where they are. `pairing create`, `--reads` and
+`--can-create`, the names these had before, still work.
 
 Give the token to the Agent. For Claude Code:
 
@@ -374,8 +378,9 @@ holding the Vault, for 45 seconds rather than a minute, so the refusal reaches a
 gives up after a minute before it does. An allow hands it the value once; anything else answers it
 `not_approved`, a refusal of its own that the gateway tells apart from not found, not writable and
 locked, with a `reason`: `denied` (`403`), `unanswered`, `no_approver` or `too_many_waiting`
-(`429`). At most 4 of one Gateway pairing's resolves wait at once; the next is refused at once,
-logged, and shown to nobody. A gateway that hangs up withdraws its prompt from every Approver. See
+(`429`). At most 4 of one Gateway pairing's resolves wait at once, as for any pairing
+([Approvers](#approvers)); the next is refused at once, logged, and shown to nobody. A gateway
+that hangs up withdraws its prompt from every Approver. See
 [Connecting agentes-chat](agentes-chat.md#always-ask). The gateway still lists the Entry. A reverse
 proxy in front of the host needs a read timeout longer than those 45 seconds: nginx's default
 `proxy_read_timeout`, 60 seconds, is; Caddy's `reverse_proxy` has none by default. The mark is kept in the Vault and survives a Merge, like the Entry's other Agent
@@ -601,6 +606,13 @@ an Entry marked [Always ask](#always-ask), whose prompt says so and offers no re
 Gateway pairing's resolve of one shows as a Gateway request, with whom it says it is for. A prompt
 nobody answers within 60 seconds is denied, a Gateway's resolve's within 45; the countdown shows
 what is left. With several Approvers, the first answer wins and the others dismiss the prompt.
+At most 4 of one pairing's prompts wait at once: an Agent pairing's `run`s, `http_request`s,
+reveals and writes together, or a Gateway pairing's resolves and writes. Past that, a use that
+would ask is refused at once, logged, and shown to nobody, and the Agent is told that too many of
+its pairing's prompts already wait and to try again once you have answered (`keefast-agent run`
+and `store` get `429` and `too_many_waiting`). A `run` that names several Entries asks about them
+one at a time, so it holds one of the 4. Another pairing's prompts are unaffected, and so is a use
+that needs no prompt, such as one a Standing approval allows.
 "With no Approver online" means none connected when the prompt is asked: one asked while an
 Approver was connected keeps waiting if it disconnects, since a desktop that reconnects, as one
 waking from sleep does, is shown the prompts still waiting, and with none back it ends as

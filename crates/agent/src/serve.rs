@@ -629,6 +629,8 @@ fn agent_refusal(error: &AgentError) -> Response {
         }
         AgentError::Denied { .. } => (StatusCode::FORBIDDEN, "denied"),
         AgentError::Unanswered { .. } => (StatusCode::FORBIDDEN, "unanswered"),
+        // Worth trying again later, as a Gateway's `too_many_waiting` is.
+        AgentError::TooManyWaiting(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_waiting"),
         AgentError::NoLongerAllowed { .. } => (StatusCode::FORBIDDEN, "no_longer_allowed"),
         AgentError::NoCreateRight => (StatusCode::FORBIDDEN, "no_create_right"),
         AgentError::NotOwnEntry(_) => (StatusCode::FORBIDDEN, "not_own_entry"),

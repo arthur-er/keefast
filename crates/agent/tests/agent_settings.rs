@@ -389,6 +389,168 @@ fn a_pairing_made_again_after_a_revoke_gets_the_subgroup_its_entries_were_left_i
     assert_ne!(again.token, first.token);
 }
 
+/// A Group directly in the Agent group: its id, its name and the titles of its Entries.
+type Subgroup = (GroupId, String, Vec<String>);
+
+/// What a refused pairing must leave as it was: the Vault's custom data, where pairings are
+/// kept, and each Group directly in the Agent group with the titles of its Entries.
+fn agent_group_and_pairings(
+    workspace: &Workspace,
+    vault: VaultId,
+    agents: GroupId,
+) -> (Vec<(String, String)>, Vec<Subgroup>) {
+    let open = workspace.readable_vault(vault).unwrap().vault();
+    let subgroups = open
+        .group(agents)
+        .unwrap()
+        .groups()
+        .iter()
+        .map(|group| {
+            let titles = group.entries().iter().map(|e| e.title().to_owned());
+            (group.id(), group.name().to_owned(), titles.collect())
+        })
+        .collect();
+    (open.custom_data().collect(), subgroups)
+}
+
+#[test]
+fn a_pairing_named_as_a_live_pairings_renamed_subgroup_is_refused_and_changes_nothing() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [agents, _, _]) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let codex = workspace
+        .create_agent_pairing(vault, "codex", vec![], true)
+        .unwrap();
+    let subgroup = codex.pairing.group();
+    workspace
+        .create_entry(vault, subgroup, &titled("codex's login"))
+        .unwrap();
+    // Renamed in the app, it stays codex's own subgroup: a pairing holds its own by id.
+    workspace.rename_group(vault, subgroup, "twin").unwrap();
+    let before = agent_group_and_pairings(&workspace, vault, agents);
+
+    let as_agent = workspace
+        .create_agent_pairing(vault, "twin", vec![], true)
+        .unwrap_err();
+    let as_gateway = workspace
+        .create_gateway_pairing(vault, "twin", vec![], true)
+        .unwrap_err();
+
+    let held = AgentSettingsError::SubgroupTaken {
+        group: "Agents/twin".to_owned(),
+        pairing: "codex".to_owned(),
+    };
+    assert_eq!(as_agent, held);
+    assert_eq!(as_gateway, held);
+    assert_eq!(
+        held.to_string(),
+        "the Group “Agents/twin” is the own subgroup of the pairing “codex”: give this pairing \
+         another name, or rename that Group first"
+    );
+    assert_eq!(agent_group_and_pairings(&workspace, vault, agents), before);
+    assert_eq!(pairing_names(&workspace, vault), ["codex"]);
+    let settings = workspace.agent_settings(vault).unwrap();
+    assert_eq!(settings.pairings()[0].group(), subgroup);
+}
+
+/// Pairs `holder`, of `kind`, and renames its own subgroup to `twin`, beside a free Group
+/// `twin` made directly in the Agent group before it if `free_first`, after it if not. Then
+/// pairs an Agent and a Gateway called `twin`, and says what each was answered and whether the
+/// Agent group and the pairings were left as they were.
+fn pair_beside_two_twins(
+    kind: PairingKind,
+    free_first: bool,
+) -> [Result<GroupId, AgentSettingsError>; 2] {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, [agents, _, _]) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let free = free_first.then(|| workspace.create_group(vault, agents, "twin").unwrap());
+    let holder = workspace
+        .create_pairing(vault, kind, "holder", vec![], true)
+        .unwrap();
+    let held = holder.pairing.group();
+    workspace.rename_group(vault, held, "twin").unwrap();
+    let free = free.unwrap_or_else(|| workspace.create_group(vault, agents, "twin").unwrap());
+    let twins: Vec<GroupId> = agent_group_and_pairings(&workspace, vault, agents)
+        .1
+        .into_iter()
+        .filter(|(_, name, _)| name == "twin")
+        .map(|(id, _, _)| id)
+        .collect();
+    let order = if free_first {
+        [free, held]
+    } else {
+        [held, free]
+    };
+    assert_eq!(
+        twins, order,
+        "the Agent group's Groups called twin, in order"
+    );
+    let before = agent_group_and_pairings(&workspace, vault, agents);
+
+    let answers = [PairingKind::Agent, PairingKind::Gateway].map(|kind| {
+        workspace
+            .create_pairing(vault, kind, "twin", vec![], true)
+            .map(|created| created.pairing.group())
+    });
+
+    if answers.iter().all(Result::is_err) {
+        assert_eq!(agent_group_and_pairings(&workspace, vault, agents), before);
+        assert_eq!(pairing_names(&workspace, vault), ["holder"]);
+    }
+    answers
+}
+
+fn held_by_holder() -> Result<GroupId, AgentSettingsError> {
+    Err(AgentSettingsError::SubgroupTaken {
+        group: "Agents/twin".to_owned(),
+        pairing: "holder".to_owned(),
+    })
+}
+
+#[test]
+fn a_pairing_is_refused_when_the_second_group_of_its_name_is_a_live_pairings_own_subgroup() {
+    for kind in [PairingKind::Agent, PairingKind::Gateway] {
+        assert_eq!(
+            pair_beside_two_twins(kind, true),
+            [held_by_holder(), held_by_holder()],
+            "held by a {kind:?} pairing"
+        );
+    }
+}
+
+#[test]
+fn a_pairing_is_refused_when_the_first_group_of_its_name_is_a_live_pairings_own_subgroup() {
+    for kind in [PairingKind::Agent, PairingKind::Gateway] {
+        assert_eq!(
+            pair_beside_two_twins(kind, false),
+            [held_by_holder(), held_by_holder()],
+            "held by a {kind:?} pairing"
+        );
+    }
+}
+
+#[test]
+fn a_pairing_named_as_a_revoked_pairings_renamed_subgroup_takes_it_on() {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (file, _) = vault_with_agent_group(&clock);
+    let (mut workspace, vault) = file.open(&clock);
+    let codex = workspace
+        .create_agent_pairing(vault, "codex", vec![], true)
+        .unwrap();
+    let subgroup = codex.pairing.group();
+    workspace.rename_group(vault, subgroup, "twin").unwrap();
+    workspace
+        .revoke_agent_pairing(vault, codex.pairing.id())
+        .unwrap();
+
+    let twin = workspace
+        .create_gateway_pairing(vault, "twin", vec![], true)
+        .unwrap();
+
+    assert_eq!(twin.pairing.group(), subgroup);
+}
+
 #[test]
 fn a_pairing_needs_an_agent_group_and_a_name_no_other_pairing_has() {
     let clock = FakeClock::at_unix_seconds(1_900_000_000);
