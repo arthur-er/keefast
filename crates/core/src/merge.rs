@@ -64,8 +64,9 @@ pub struct MergeSummary {
     pub entries_deleted: usize,
     pub groups_added: usize,
     pub groups_updated: usize,
-    /// The Group moves the Merge made, each counted: a Group moved and then put back where it
-    /// started, as folding one Recycle Bin into the other can make a Merge do, counts too.
+    /// The Groups the Merge moved that end in another Group than the one they were in: a Group
+    /// moved and then put back where it started, as settling the Groups' places again after
+    /// folding one Recycle Bin into the other can make a Merge do, doesn't count.
     pub groups_moved: usize,
     pub groups_deleted: usize,
     changed: bool,
@@ -140,14 +141,18 @@ impl Vault {
             chosen: None,
             folded: None,
             places: HashMap::new(),
+            moved: HashSet::new(),
             summary: MergeSummary::default(),
         };
         merge.group_properties(other.root_group(), root);
         // The source's new Groups first, so that what goes in them has somewhere to go. Then
         // the Entries and Groups' properties, on the target's tree as it is, so that a tie
         // between two places of an Entry reads each version's own tree.
+        // Where the target's Groups start, so that a Group the Merge puts back there isn't
+        // counted as moved.
+        let started = parents(merge.target.root_group(), root);
         let mut known = HashSet::from([root]);
-        known.extend(parents(merge.target.root_group(), root).into_keys());
+        known.extend(started.keys());
         merge.add_groups(other.root_group(), root, &mut known);
         merge.group(other.root_group(), root);
         // Every Group's place, settled from both versions, then every Group put there.
@@ -162,6 +167,12 @@ impl Vault {
             merge.places = merge.places(root);
             merge.arrange();
         }
+        // Before deletions, so that a Group moved and then deleted counts as both.
+        let now = parents(merge.target.root_group(), root);
+        let parent = |places: &HashMap<Uuid, Spot>, id| places.get(id).map(|&(parent, _)| parent);
+        merge.summary.groups_moved = (merge.moved.iter())
+            .filter(|id| parent(&started, id) != parent(&now, id))
+            .count();
         merge.deletions();
         merge.meta();
         let mut summary = merge.summary;
@@ -208,6 +219,9 @@ struct Merge<'a> {
     folded: Option<(Uuid, Uuid)>,
     /// Where each Group goes, by [`Self::places`].
     places: HashMap<Uuid, Spot>,
+    /// The target's Groups this Merge moved, which the summary counts where they end in
+    /// another Group than the one they started in.
+    moved: HashSet<Uuid>,
     summary: MergeSummary,
 }
 
@@ -449,7 +463,7 @@ impl Merge<'_> {
             self.appended.insert(id);
             // A Group the Merge added is where the source has it, which is its only place, so
             // every Group moved here was the target's.
-            self.summary.groups_moved += 1;
+            self.moved.insert(id);
         }
         self.order_appended();
         for (&id, &(_, moved)) in &self.places {
@@ -845,7 +859,7 @@ impl Merge<'_> {
             .expect("a Recycle Bin is never the root Group");
         push(self.target.at_mut(parent), bin);
         if !self.added.contains(&kept) {
-            self.summary.groups_moved += 1;
+            self.moved.insert(kept);
         }
     }
 

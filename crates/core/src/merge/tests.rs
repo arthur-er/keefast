@@ -345,8 +345,24 @@ fn merge_checked(target: &mut Vault, source: &Vault) {
     let folds = target.recycle_bin_path().is_some()
         && source.recycle_bin_path().is_some()
         && target.recycle_bin_uuid() != source.recycle_bin_uuid();
-    target.merge(source);
+    let summary = target.merge(source);
     let after = places_in(target);
+    // A Group the Merge put back where it was is no move: the summary counts at most the
+    // Groups the target held before and holds in another Group now.
+    let moved = after
+        .iter()
+        .filter(|&&(me, parent, _)| {
+            target.path_to(Kind::Group, me).is_ok()
+                && ours
+                    .iter()
+                    .any(|&(other, was, _)| other == me && was != parent)
+        })
+        .count();
+    assert!(
+        summary.groups_moved <= moved,
+        "{} Group moves counted, {moved} Groups in another Group",
+        summary.groups_moved
+    );
     let mut seen = HashSet::new();
     for &(me, parent, _) in &after {
         assert!(seen.insert(me), "{me} is in the Vault twice");
