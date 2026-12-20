@@ -15,9 +15,9 @@
 //!   `RecycleBinChanged` records, or on a tie the one with the lower UUID. What the other holds
 //!   moves into it, and the other is deleted.
 //! - An Entry or Group moved at the same time in both versions, to different Groups, goes where
-//!   it is in a Recycle Bin: the two Groups were one Recycle Bin, kept on one side only.
-//!   Outside a Recycle Bin it stays where the target has it, so copies holding something in two
-//!   places at one time can stay apart (ADR 0002, update of 2026-12-19).
+//!   it is in a Recycle Bin when only one place is: the two Groups were one Recycle Bin, kept on
+//!   one side only. Otherwise it goes into the Group with the lower UUID, so that copies
+//!   holding something in two places at one time agree (ADR 0002, update of 2026-12-20).
 //!
 //! There is no conflict to resolve by hand. Like edits, a Merge changes the Vault's XML document
 //! in place and keeps everything keefast doesn't model (ADR 0002).
@@ -113,10 +113,10 @@ impl Vault {
     /// Merges `other`, another version of this Vault, into this one with KeePass's rules (see
     /// the module docs). Merging the same version again changes nothing, unless a Group or
     /// Entry is in different Groups with the same `LocationChanged` in the two: the Recycle Bin
-    /// that tie goes by is read on the target's tree, which the first Merge may have
-    /// rearranged. Either way round gives the same tree, unless such an item stays where each
-    /// target has it, or a Recycle Bin is folded out of a ring of moves; after a fold the two
-    /// copies settle on one tree at their next Merge (ADR 0002, update of 2026-12-19).
+    /// that tie goes by first is read on the target's tree, which the first Merge may have
+    /// rearranged. Either way round gives the same tree, unless a Recycle Bin is folded out of
+    /// a ring of moves; after a fold the two copies settle on one tree at their next Merge
+    /// (ADR 0002, updates of 2026-12-19 and 2026-12-20).
     ///
     /// The Groups a Merge adds to a Group or moves into it end after the Groups the target
     /// already held there, in the order the other version's file has them. Copies that put
@@ -246,7 +246,7 @@ impl Merge<'_> {
             return;
         };
 
-        if self.moved_later(source, &path, parent)
+        if self.moved_later(source, &path, parent, parent)
             && let Some(group) = self.group_path(parent)
         {
             let entry = self.target.take(&path);
@@ -377,7 +377,8 @@ impl Merge<'_> {
                     let theirs_later = self.target.path_to(Kind::Group, id).is_ok_and(|target| {
                         self.source.path_to(Kind::Group, id).is_ok_and(|source| {
                             let parent = their_parents[&id];
-                            self.moved_later(self.source.at(&source), &target, parent)
+                            let source = self.source.at(&source);
+                            self.moved_later(source, &target, parent, their_parent)
                         })
                     });
                     let (later, earlier) = if theirs_later {
@@ -555,20 +556,28 @@ impl Merge<'_> {
     }
 
     /// Whether the source has the element at `path` in another Group, `parent`, and moved it
-    /// there after the target last moved it. Moved at the same time, it goes where it is in a
-    /// Recycle Bin: a Merge moves what one Recycle Bin held into the other without timing it,
-    /// so a version that hasn't Merged since, or that an older keefast left holding the other
-    /// Recycle Bin as an ordinary Group, holds it elsewhere with the same time.
-    fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid) -> bool {
-        if self.target.parent_of(path) == Some(parent) {
+    /// there after the target last moved it. `counted` is the Group the source's place counts
+    /// as, `parent` but after a fold, where the Recycle Bin kept stands for the one folded.
+    ///
+    /// Moved at the same time, it goes where it is in a Recycle Bin when only one place is: a
+    /// Merge moves what one Recycle Bin held into the other without timing it, so a version
+    /// that hasn't Merged since, or that an older keefast left holding the other Recycle Bin as
+    /// an ordinary Group, holds it elsewhere with the same time. Otherwise, both places in a
+    /// Recycle Bin or neither, it goes into the Group with the lower UUID, which either way
+    /// round of the Merge picks alike, so copies holding it in two places at one time agree.
+    fn moved_later(&self, source: &Element, path: &[usize], parent: Uuid, counted: Uuid) -> bool {
+        let Some(ours) = self.target.parent_of(path) else {
+            return false;
+        };
+        if ours == counted {
             return false;
         }
-        let (theirs, ours) = (
+        let (theirs_moved, ours_moved) = (
             time(source, "LocationChanged"),
             time(self.target.at(path), "LocationChanged"),
         );
-        if theirs != ours {
-            return theirs > ours;
+        if theirs_moved != ours_moved {
+            return theirs_moved > ours_moved;
         }
         let theirs_binned = self.source.recycle_bin_path().is_some_and(|bin| {
             self.source
@@ -576,7 +585,10 @@ impl Merge<'_> {
                 .is_ok_and(|group| group.starts_with(&bin))
         });
         let ours_binned = self.target.in_recycle_bin(path);
-        theirs_binned && !ours_binned
+        if theirs_binned != ours_binned {
+            return theirs_binned;
+        }
+        counted < ours
     }
 
     /// Where the target's Group `id` is. Groups are merged before what they hold, so it is

@@ -392,20 +392,6 @@ fn settle_checked(copies: &mut [Vault]) -> bool {
     false
 }
 
-/// Whether some Group or Entry is in different Groups at the same time on two copies: the
-/// one case the rules leave to which copy Merges, the target keeping its own.
-fn held_apart_at_one_time(copies: &[Vault]) -> bool {
-    let all: Vec<_> = copies.iter().map(places_in).collect();
-    all.iter().any(|a| {
-        all.iter().any(|b| {
-            a.iter().any(|&(me, parent, moved)| {
-                b.iter()
-                    .any(|&(other, at, when)| other == me && at != parent && when == moved)
-            })
-        })
-    })
-}
-
 /// Whether two copies edited one Entry differently in the same second. Versions saved in the
 /// same second count once, as in KeePassXC, so which of the two a copy keeps in its history
 /// depends on the order it Merged them in, and the copies can stay apart on that alone.
@@ -542,10 +528,9 @@ fn random_history(empty: &Vault, seed: u64, clock: Clock) -> Vec<Vault> {
 /// [`merge_checked`] does: nothing lost, duplicated or made up, and every Group where one
 /// version has it. Every history settles: a round comes where no copy Merging any other changes
 /// anything, so a further Merge of the same version changes nothing. And the copies then end
-/// alike. With equal times the last is excused where some Group or Entry is in two places at
-/// one time, or an Entry was edited two ways in one second, which hold the copies apart on
-/// `main` too; with distinct times neither can happen, and nothing is excused, so crossed moves
-/// that a Merge left with equal times fail here.
+/// alike, even where some Group or Entry is in two places at one time. With equal times the
+/// last is excused only where an Entry was edited two ways in one second, which can hold the
+/// copies apart on its own; with distinct times that can't happen, and nothing is excused.
 fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock) {
     let empty = Vault::create(
         "Personal",
@@ -561,8 +546,7 @@ fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock
                 settle_checked(&mut copies),
                 "Merging round and round never stops changing"
             );
-            let excused = matches!(clock, Clock::Seconds)
-                && (held_apart_at_one_time(&copies) || edited_apart_at_one_time(&copies));
+            let excused = matches!(clock, Clock::Seconds) && edited_apart_at_one_time(&copies);
             if !excused {
                 for (index, copy) in copies.iter().enumerate().skip(1) {
                     assert_eq!(
@@ -587,8 +571,10 @@ fn random_histories_with_group_moves_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..200, Clock::Minutes);
 }
 
+/// Before one item's two places at one time went by the Recycle Bin and then the lower UUID,
+/// 10 of these histories didn't settle on one tree, the first at seed 12.
 #[test]
-fn random_histories_with_moves_in_the_same_second_settle_unless_something_is_in_two_places() {
+fn random_histories_with_moves_in_the_same_second_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..200, Clock::Seconds);
 }
 

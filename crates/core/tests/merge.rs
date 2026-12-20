@@ -2015,3 +2015,129 @@ fn groups_put_in_the_recycle_bin_kept_after_a_fold_keep_the_order_the_other_copy
     assert_eq!(one.recycle_bin(), Some(kept));
     assert_eq!(subgroups(&one, kept), [a, d]);
 }
+
+/// The copies after each way two devices can Merge them, with `ours` and `theirs` swapped
+/// too: each copy's own place for an item first in turn, so a rule that favours the target or
+/// the source can't pass.
+fn every_merge_order_either_way(ours: &Vault, theirs: &Vault) -> Vec<(Vault, Vault)> {
+    let mut orders = every_merge_order(ours, theirs);
+    orders.extend(every_merge_order(theirs, ours));
+    orders
+}
+
+/// An Entry "E" in P, and a Group G, at the top of a Vault holding the Groups X and Y with the
+/// UUIDs 1 and 2, below any random UUID, and the Groups named.
+fn vault_with_x_and_y() -> (Vault, [GroupId; 4], EntryId) {
+    let mut vault = vault_file_with_groups(&["X:ROOT", "Y:ROOT", "P:ROOT", "G:ROOT"], &[]);
+    let groups = ["X", "Y", "P", "G"].map(|name| named(&vault, name));
+    let fields = EntryFields {
+        title: "E".into(),
+        ..Default::default()
+    };
+    let entry = vault.create_entry(groups[2], &fields, second(0)).unwrap();
+    (vault, groups, entry)
+}
+
+#[test]
+fn an_entry_moved_in_the_same_second_to_different_groups_on_two_copies_ends_in_the_one_with_the_lower_uuid()
+ {
+    let (start, [x, y, ..], e) = vault_with_x_and_y();
+    let (mut ours, mut theirs) = (start.clone(), start.clone());
+    ours.move_entry(e, x, second(100)).unwrap();
+    theirs.move_entry(e, y, second(100)).unwrap();
+
+    for (ours, theirs) in every_merge_order_either_way(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(group_of(vault, e), x);
+            assert_nothing_lost(&[&start], vault);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn a_group_moved_in_the_same_second_to_different_groups_on_two_copies_ends_in_the_one_with_the_lower_uuid()
+ {
+    let (start, [x, y, _, g], _) = vault_with_x_and_y();
+    let (mut ours, mut theirs) = (start.clone(), start.clone());
+    ours.move_group(g, x, second(100)).unwrap();
+    theirs.move_group(g, y, second(100)).unwrap();
+
+    for (ours, theirs) in every_merge_order_either_way(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(parent_of(vault, g), x);
+            assert_nothing_lost(&[&start], vault);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn an_entry_and_a_group_moved_in_the_same_second_to_different_groups_in_the_recycle_bin_end_in_the_one_with_the_lower_uuid()
+ {
+    let (mut start, [x, y, _, g], e) = vault_with_x_and_y();
+    start.delete_group(x, second(10)).unwrap();
+    start.delete_group(y, second(10)).unwrap();
+    let bin = start.recycle_bin().unwrap();
+    assert_eq!((parent_of(&start, x), parent_of(&start, y)), (bin, bin));
+    let (mut ours, mut theirs) = (start.clone(), start.clone());
+    ours.move_entry(e, x, second(100)).unwrap();
+    ours.move_group(g, x, second(100)).unwrap();
+    theirs.move_entry(e, y, second(100)).unwrap();
+    theirs.move_group(g, y, second(100)).unwrap();
+
+    for (ours, theirs) in every_merge_order_either_way(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(group_of(vault, e), x);
+            assert_eq!(parent_of(vault, g), x);
+            assert_nothing_lost(&[&start], vault);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn an_entry_and_a_group_deleted_in_the_same_second_another_copy_moved_them_end_in_the_recycle_bin_whatever_its_uuid()
+ {
+    // X's UUID is below any random one, so below the Recycle Bin's: the Recycle Bin wins all
+    // the same.
+    let (start, [x, _, _, g], e) = vault_with_x_and_y();
+    let (mut ours, mut theirs) = (start.clone(), start.clone());
+    ours.move_entry(e, x, second(100)).unwrap();
+    ours.move_group(g, x, second(100)).unwrap();
+    theirs.delete_entry(e, second(100)).unwrap();
+    theirs.delete_group(g, second(100)).unwrap();
+    let bin = theirs.recycle_bin().unwrap();
+
+    for (ours, theirs) in every_merge_order_either_way(&ours, &theirs) {
+        for vault in [&ours, &theirs] {
+            assert_eq!(group_of(vault, e), bin);
+            assert_eq!(parent_of(vault, g), bin);
+        }
+        assert_settled(&[&ours, &theirs]);
+    }
+}
+
+#[test]
+fn copies_an_older_keefast_left_each_holding_two_groups_nested_its_own_way_at_one_time_settle_on_one_tree()
+ {
+    // An older keefast Merged two copies that had each moved A and B into the other, and gave
+    // both Groups the later time of the two on both copies, each keeping its own nesting. A's
+    // UUID is 1 and B's 2, both moved at the same time, and the root Group's UUID is the
+    // highest: A in B is the place with the lower UUID for A, and B in A for B, which makes a
+    // ring; A, the lower UUID, is taken first.
+    let ours = vault_file_with_groups(&["A:ROOT", "B:A"], &[]);
+    let theirs = vault_file_with_groups(&["A:B", "B:ROOT"], &[]);
+    let [a, b] = ["A", "B"].map(|name| named(&ours, name));
+    assert_eq!([a, b], ["A", "B"].map(|name| named(&theirs, name)));
+    let root = ours.root().id();
+
+    for (one, two) in every_merge_order_either_way(&ours, &theirs) {
+        for vault in [&one, &two] {
+            assert_eq!(parent_of(vault, a), b);
+            assert_eq!(parent_of(vault, b), root);
+            assert_nothing_lost(&[&ours, &theirs], vault);
+        }
+        assert_settled(&[&one, &two]);
+    }
+}
