@@ -53,6 +53,32 @@ import { agentCommands } from "./commands/agents";
 import { approverCommands } from "./commands/approver";
 import { dropboxCommands } from "./commands/dropbox";
 
+/** Each area's commands, by the file under `commands/` that has them. */
+export const COMMAND_AREAS = {
+  workspace: workspaceCommands,
+  plugins: pluginCommands,
+  vaults: vaultCommands,
+  groups: groupCommands,
+  entries: entryCommands,
+  history: historyCommands,
+  totp: totpCommands,
+  files: fileCommands,
+  clipboard: clipboardCommands,
+  generator: generatorCommands,
+  settings: settingsCommands,
+  updates: updateCommands,
+  browser: browserCommands,
+  agents: agentCommands,
+  approver: approverCommands,
+  dropbox: dropboxCommands,
+};
+
+type Factories = typeof COMMAND_AREAS;
+/** All the areas' commands in one object: what `commands` must have, so a command no area has
+ * fails the typecheck. */
+type AreaCommands = UnionToIntersection<ReturnType<Factories[keyof Factories]>>;
+type UnionToIntersection<U> = (U extends unknown ? (union: U) => void : never) extends (meet: infer I) => void ? I : never;
+
 export type { MockScene } from "./scenes";
 export { MOCK_CONSENT_CODE } from "./commands/approver";
 
@@ -62,24 +88,9 @@ export function createMockBackend(): Backend & {
   dropFiles(names: string[], x: number, y: number): void;
 } {
   const ctx = createContext();
-  const commands: Commands = {
-    ...workspaceCommands(ctx),
-    ...pluginCommands(ctx),
-    ...vaultCommands(ctx),
-    ...groupCommands(ctx),
-    ...entryCommands(ctx),
-    ...historyCommands(ctx),
-    ...totpCommands(ctx),
-    ...fileCommands(ctx),
-    ...clipboardCommands(ctx),
-    ...generatorCommands(ctx),
-    ...settingsCommands(ctx),
-    ...updateCommands(ctx),
-    ...browserCommands(ctx),
-    ...agentCommands(ctx),
-    ...approverCommands(ctx),
-    ...dropboxCommands(ctx),
-  };
+  // Every area's commands, together: each command belongs to one area alone, which
+  // mock.test.ts checks, since spreading them would quietly keep the later of two.
+  const commands: Commands = Object.assign({}, ...Object.values(COMMAND_AREAS).map((area) => area(ctx))) as AreaCommands;
   const simulate = createSimulate(ctx);
 
   const backend = {

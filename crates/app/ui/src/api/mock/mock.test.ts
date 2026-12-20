@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { commands as realCommands } from "@/bindings";
 
 import { ApiError, unwrap } from "../index";
-import { createMockBackend } from "./index";
+import { createContext } from "./context";
+import { COMMAND_AREAS, createMockBackend } from "./index";
 import { giveShortcuts, type PluginManifest } from "./plugins";
 import card from "../../../../../../plugins/card/plugin.json";
 
@@ -11,6 +12,18 @@ describe("mock backend", () => {
   it("answers every command the Tauri app has", () => {
     const mock = createMockBackend();
     expect(Object.keys(mock.commands).sort()).toEqual(Object.keys(realCommands).sort());
+  });
+
+  it("has each command in one area alone", () => {
+    // `createMockBackend` puts the areas together by spreading them, which keeps the later of
+    // two commands with one name without a type error.
+    const ctx = createContext();
+    const areasOf = new Map<string, string[]>();
+    for (const [area, commands] of Object.entries(COMMAND_AREAS)) {
+      for (const name of Object.keys(commands(ctx))) areasOf.set(name, [...(areasOf.get(name) ?? []), area]);
+    }
+    const inMoreThanOne = [...areasOf].filter(([, areas]) => areas.length > 1).map(([name, areas]) => `${name}: ${areas.join(", ")}`);
+    expect(inMoreThanOne).toEqual([]);
   });
 
   it("keeps Recycle Bin Entries out of every Vault's list and one Vault's, but not the Recycle Bin's", async () => {
