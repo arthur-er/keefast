@@ -136,16 +136,18 @@ describe("a row's copy buttons", SLOW, () => {
     const copyField = vi.spyOn(api, "copyField");
     const button = within(row("Netflix")).getByRole("button", { name: "Copy password of Netflix" });
 
-    expect(button.getAttribute("draggable")).toBe("false");
-    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
-    button.dispatchEvent(drag);
-    expect(drag.defaultPrevented).toBe(true);
-
+    const moveEntries = vi.spyOn(api, "moveEntries");
+    // A press that moves on a copy button doesn't drag the row, even over a Group.
+    document.elementFromPoint = () => screen.getByRole("button", { name: /^Finance/ });
+    fireEvent.pointerDown(button, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
     fireEvent.mouseDown(button, { button: 0 });
+    fireEvent.pointerMove(button, { pointerId: 1, button: 0, clientX: 60, clientY: 90 });
+    fireEvent.pointerUp(button, { pointerId: 1, button: 0, clientX: 60, clientY: 90 });
     fireEvent.click(button);
     await waitFor(() => expect(copyField).toHaveBeenCalledWith(0, "e8", { kind: "password" }), WAIT);
     expect(screen.getByRole("heading", { name: "GitHub" })).toBeTruthy();
     expect(row("Netflix").getAttribute("aria-current")).toBeNull();
+    expect(moveEntries).not.toHaveBeenCalled();
   });
 });
 

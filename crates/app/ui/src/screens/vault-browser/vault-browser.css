@@ -34,7 +34,6 @@
   .C-row.is-ctx, .C-row[data-state="open"] { box-shadow: inset 0 0 0 1px var(--border-strong); }
   .C-row.is-marked { background: var(--accent-bg); }
   .C-row.is-marked.is-selected { box-shadow: inset 2px 0 0 var(--accent); }
-  .C-row[draggable="true"]:active { cursor: grabbing; }
 
   /* Several Entries marked: what to do with them all; in the Recycle Bin, emptying it */
   .vb-bulk, .vb-bin-head { flex: none; display: flex; align-items: center; gap: 2px; height: 36px; margin: 0 8px 6px; padding: 0 4px 0 10px; border-radius: var(--r-sm); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--text-sm); }
