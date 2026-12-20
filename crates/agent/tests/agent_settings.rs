@@ -389,13 +389,16 @@ fn a_pairing_made_again_after_a_revoke_gets_the_subgroup_its_entries_were_left_i
     assert_ne!(again.token, first.token);
 }
 
+/// A Group directly in the Agent group: its id, its name and the titles of its Entries.
+type Subgroup = (GroupId, String, Vec<String>);
+
 /// What a refused pairing must leave as it was: the Vault's custom data, where pairings are
 /// kept, and each Group directly in the Agent group with the titles of its Entries.
 fn agent_group_and_pairings(
     workspace: &Workspace,
     vault: VaultId,
     agents: GroupId,
-) -> (Vec<(String, String)>, Vec<(GroupId, String, Vec<String>)>) {
+) -> (Vec<(String, String)>, Vec<Subgroup>) {
     let open = workspace.readable_vault(vault).unwrap().vault();
     let subgroups = open
         .group(agents)
