@@ -1583,15 +1583,35 @@ fn a_merge_that_folds_a_recycle_bin_out_of_a_ring_of_moves_leaves_nothing_for_th
     one.move_group(g2, g8, second(1441)).unwrap();
     zero.move_group(g8, zero_bin, second(1442)).unwrap();
 
-    zero.merge(&one);
-    let again = zero.clone().merge(&one);
+    let (mut zero_merged, mut one_merged) = (zero.clone(), one.clone());
+    zero_merged.merge(&one);
+    let again = zero_merged.clone().merge(&one);
 
     assert!(!again.changed(), "the same Merge again changed {again:?}");
     // With zero's Recycle Bin folded into one's, nothing is left of the ring, and g2 goes
     // where one moved it last.
-    assert_eq!(zero.recycle_bin(), Some(kept));
-    assert_eq!(parent_of(&zero, g8), kept);
-    assert_eq!(parent_of(&zero, g2), g8);
+    assert_eq!(zero_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&zero_merged, g8), kept);
+    assert_eq!(parent_of(&zero_merged, g2), g8);
+
+    // The other way round, g2's move into g8 is the target's own. The first settling undoes
+    // it, the earliest move of the ring, and gives g2 zero's time; after the fold nothing
+    // holds that move any more, so g2 stays where zero has it.
+    let again = {
+        one_merged.merge(&zero);
+        one_merged.clone().merge(&zero)
+    };
+    assert!(!again.changed(), "the same Merge again changed {again:?}");
+    assert_eq!(one_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&one_merged, g8), kept);
+    assert_eq!(parent_of(&one_merged, g2), g1);
+
+    // At the next Merge each way, both settle on the first tree.
+    let (zero_before, one_before) = (zero_merged.clone(), one_merged.clone());
+    zero_merged.merge(&one_before);
+    one_merged.merge(&zero_before);
+    assert_eq!(parent_of(&one_merged, g2), g8);
+    assert_settled(&[&zero_merged, &one_merged]);
 }
 
 /// Copies of a Vault holding the named Groups, each `name:parent` with `ROOT` for the root
@@ -1704,4 +1724,75 @@ fn a_group_moved_into_one_the_target_holds_inside_it_goes_there_in_one_merge_whe
     assert_eq!(parent_of(&merged, p), x);
     assert_eq!(parent_of(&merged, g), p);
     assert!(!merged.clone().merge(&theirs).changed());
+}
+
+#[test]
+fn a_group_deleted_into_a_recycle_bin_the_merge_folds_goes_into_the_one_kept_once_no_ring_is_left()
+{
+    let (copies, ids) = copies_with_groups(1, &["A:ROOT", "B:ROOT"]);
+    let (a, b) = (ids["A"], ids["B"]);
+    let mut zero = copies[0].clone();
+    let root = zero.root().id();
+    let mut entry = |title: &str| {
+        let fields = EntryFields {
+            title: title.into(),
+            ..Default::default()
+        };
+        zero.create_entry(root, &fields, second(0)).unwrap()
+    };
+    let (e1, e2) = (entry("e1"), entry("e2"));
+    let mut one = zero.clone();
+    // Zero deletes A into its Recycle Bin and moves that into B; one moves B into A. One sets
+    // its Recycle Bin last, so it is the one kept.
+    zero.delete_entry(e1, second(600)).unwrap();
+    let folded = zero.recycle_bin().unwrap();
+    zero.delete_group(a, second(660)).unwrap();
+    zero.move_group(folded, b, second(780)).unwrap();
+    one.delete_entry(e2, second(720)).unwrap();
+    let kept = one.recycle_bin().unwrap();
+    one.move_group(b, a, second(900)).unwrap();
+
+    // One Merging zero: the ring A, zero's Recycle Bin, B undoes A's move, the earliest, on
+    // the first settling. Folding zero's Recycle Bin into one's ends the ring, and A goes into
+    // the one kept, as zero holds it in the one folded.
+    let mut one_merged = one.clone();
+    one_merged.merge(&zero);
+    assert_eq!(one_merged.recycle_bin(), Some(kept));
+    assert!(!has_group(&one_merged, folded));
+    assert_eq!(parent_of(&one_merged, a), kept);
+    assert_eq!(parent_of(&one_merged, b), a);
+    assert!(!one_merged.clone().merge(&zero).changed());
+
+    // Zero Merging one: A's move was the target's own, and the first settling gave A one's
+    // time; after the fold nothing holds that move any more, so A stays at the top. The next
+    // Merge each way settles both on the tree one Merging zero made.
+    let mut zero_merged = zero.clone();
+    zero_merged.merge(&one);
+    assert_eq!(zero_merged.recycle_bin(), Some(kept));
+    assert_eq!(parent_of(&zero_merged, a), root);
+    assert_eq!(parent_of(&zero_merged, b), a);
+    let (before_one, before_zero) = (one_merged.clone(), zero_merged.clone());
+    one_merged.merge(&before_zero);
+    zero_merged.merge(&before_one);
+    for vault in [&one_merged, &zero_merged] {
+        assert_eq!(parent_of(vault, a), kept);
+        assert_eq!(parent_of(vault, b), a);
+    }
+    assert_settled(&[&one_merged, &zero_merged]);
+}
+
+#[test]
+fn a_merge_that_deletes_again_what_the_other_copy_still_holds_keeps_the_deletion_records_in_order()
+{
+    let (mut ours, theirs) = two_copies_without_a_recycle_bin();
+    ours.set_recycle_bin_enabled(false, at(1));
+    // Deleted for good, the Group first: the records list it before the Entry.
+    ours.delete_group(group_id(&ours, "Old"), at(2)).unwrap();
+    ours.delete_entry(entry_id(&ours, "Email"), at(3)).unwrap();
+
+    // The other copy still holds both: the Merge brings them back and deletes them again,
+    // which leaves the Vault as it was.
+    let summary = ours.merge(&theirs);
+
+    assert!(!summary.changed(), "{summary:?}");
 }

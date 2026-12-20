@@ -114,7 +114,9 @@ impl Vault {
     /// the module docs). Merging the same version again changes nothing, unless a Group or
     /// Entry is in different Groups with the same `LocationChanged` in the two: the Recycle Bin
     /// that tie goes by is read on the target's tree, which the first Merge may have
-    /// rearranged.
+    /// rearranged. Either way round gives the same tree, unless a Recycle Bin is folded out of
+    /// a ring of moves; the two copies then settle on one at their next Merge (ADR 0002,
+    /// update of 2026-12-19).
     pub fn merge(&mut self, other: &Vault) -> MergeSummary {
         let before = (self.file.document.clone(), self.file.binaries.len());
         // A Vault that was opened has a root Group with a valid UUID; with none there is
@@ -447,8 +449,9 @@ impl Merge<'_> {
 
     /// Takes the source Group's name, icon and other properties if it was modified later,
     /// keeping what the target Group holds, and returns whether the target has the Group. A
-    /// Group keeps the target's `LocationChanged`, which [`Self::places`] reads and
-    /// [`Self::arrange`] then sets; the root Group, which never moves, takes the later.
+    /// Group keeps the target's `LocationChanged` as it was, none if it had none, since
+    /// [`Self::places`] reads it as the target's move and [`Self::arrange`] then sets it; the
+    /// root Group, which never moves, takes the later.
     fn group_properties(&mut self, source: &Element, id: Uuid) -> bool {
         let Some(path) = self.group_path(id) else {
             return false;
@@ -483,7 +486,14 @@ impl Merge<'_> {
                 self.summary.groups_updated += 1;
             }
         }
-        set_location(self.target.at_mut(&path), location);
+        let target = self.target.at_mut(&path);
+        if location.is_none()
+            && let Some(times) = target.child_mut("Times")
+        {
+            // The source's properties came with its move time, which isn't the target's.
+            times.take_child("LocationChanged");
+        }
+        set_location(target, location);
         true
     }
 
@@ -732,13 +742,16 @@ impl Merge<'_> {
 
     /// Moves the Recycle Bin `kept`, which a user moved into the other Recycle Bin at `other`
     /// or into a Group in it, to where the other is, so that it can take in what the other
-    /// holds. The move is timed a second after the later of when either was last moved, so
-    /// that a version where it is still inside follows; both ways round time it alike.
+    /// holds. The move is timed a second after the latest move of either Recycle Bin in either
+    /// version, so that a version where it is still inside follows. The target's times are
+    /// read after [`Self::arrange`], which gives a Group it put back where the source has it
+    /// the source's time: when that Group is `kept`, the target's own later move of it is no
+    /// longer read, and the two ways round can time the lift apart. Copies then take the later
+    /// time at their next Merge.
     fn lift(&mut self, kept: Uuid, other: &[usize]) {
         let Some(path) = self.group_path(kept) else {
             return;
         };
-        // Either version's: the walk leaves each Group with the target's own time.
         let moved_in = |vault: &Vault, id: Option<Uuid>| {
             let path = vault.path_to(Kind::Group, id?).ok()?;
             time(vault.at(&path), "LocationChanged")

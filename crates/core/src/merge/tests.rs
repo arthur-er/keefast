@@ -528,9 +528,13 @@ fn random_history(empty: &Vault, seed: u64, clock: Clock) -> Vec<Vault> {
 
 /// Random histories with Group moves, as the crossed Group moves were found by, after which
 /// the copies Merge each other until a round changes nothing. Every Merge is checked as
-/// [`merge_checked`] does, and the copies end alike, unless some Group or Entry is in two
-/// places at one time, or an Entry was edited two ways in one second, which only equal times
-/// make. The second holds on `main` too.
+/// [`merge_checked`] does: nothing lost, duplicated or made up, and every Group where one
+/// version has it. Every history settles: a round comes where no copy Merging any other changes
+/// anything, so a further Merge of the same version changes nothing. And the copies then end
+/// alike. With equal times the last is excused where some Group or Entry is in two places at
+/// one time, or an Entry was edited two ways in one second, which hold the copies apart on
+/// `main` too; with distinct times neither can happen, and nothing is excused, so crossed moves
+/// that a Merge left with equal times fail here.
 fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock) {
     let empty = Vault::create(
         "Personal",
@@ -542,9 +546,13 @@ fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock
     for seed in seeds {
         let result = std::panic::catch_unwind(|| {
             let mut copies = random_history(&empty, seed, clock);
-            let settled = settle_checked(&mut copies);
-            if !held_apart_at_one_time(&copies) && !edited_apart_at_one_time(&copies) {
-                assert!(settled, "Merging round and round never stops changing");
+            assert!(
+                settle_checked(&mut copies),
+                "Merging round and round never stops changing"
+            );
+            let excused = matches!(clock, Clock::Seconds)
+                && (held_apart_at_one_time(&copies) || edited_apart_at_one_time(&copies));
+            if !excused {
                 for (index, copy) in copies.iter().enumerate().skip(1) {
                     assert_eq!(
                         settled_state(&copies[0]),
@@ -562,7 +570,7 @@ fn random_histories_settle_on_one_tree(seeds: std::ops::Range<u64>, clock: Clock
 }
 
 /// Before Groups were placed by their latest move, 14 of these histories ended with copies
-/// apart.
+/// apart, the first at seed 30.
 #[test]
 fn random_histories_with_group_moves_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..200, Clock::Minutes);
@@ -580,4 +588,98 @@ fn random_histories_with_moves_in_the_same_second_settle_unless_something_is_in_
 fn thousands_of_random_histories_settle_on_one_tree() {
     random_histories_settle_on_one_tree(0..3_000, Clock::Minutes);
     random_histories_settle_on_one_tree(0..3_000, Clock::Seconds);
+}
+
+/// Takes `LocationChanged` out of the Group's `Times`, as some other tools write it.
+fn without_location_changed(vault: &mut Vault, group: GroupId) {
+    let path = vault.path_to(Kind::Group, group.0).unwrap();
+    let times = vault.at_mut(&path).child_mut("Times").unwrap();
+    times.take_child("LocationChanged");
+    vault.refresh();
+}
+
+/// A Group with no `LocationChanged` that one copy moved and then renamed: the source's later
+/// properties came with its move time, and the target then looked as if it had moved the
+/// Group at that time too, so it kept the Group where it was, for good.
+#[test]
+fn a_group_without_location_changed_moved_and_renamed_on_one_copy_moves_on_the_other() {
+    let mut start = base();
+    let root = start.root().id();
+    let a = start.create_group(root, "A", at(0)).unwrap();
+    let b = start.create_group(root, "B", at(0)).unwrap();
+    without_location_changed(&mut start, a);
+    for rename in [false, true] {
+        let mut one = start.clone();
+        let mut two = start.clone();
+        two.move_group(a, b, at(100)).unwrap();
+        if rename {
+            two.rename_group(a, "A renamed", at(101)).unwrap();
+        }
+        let summary = one.merge(&two);
+        assert_eq!(summary.groups_moved, 1, "rename {rename}");
+        let place = places_in(&one).into_iter().find(|&(id, ..)| id == a.0);
+        assert_eq!(
+            place.map(|(_, parent, _)| parent),
+            Some(Some(b.0)),
+            "rename {rename}"
+        );
+        assert!(!one.clone().merge(&two).changed(), "rename {rename}");
+        let mut copies = [one, two];
+        settle(&mut copies);
+        assert_eq!(state(&copies[0]), state(&copies[1]), "rename {rename}");
+    }
+}
+
+fn second(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_seconds(1_900_000_000 + seconds)
+}
+
+/// Names `group` the Vault's Recycle Bin, set at `when`, as KeePass 2 lets a user choose any
+/// Group.
+fn choose_recycle_bin(vault: &mut Vault, group: GroupId, when: Timestamp) {
+    let meta = child_or_insert(&mut vault.file.document, "Meta", &[]);
+    child_or_insert(meta, "RecycleBinUUID", &["RecycleBinEnabled"]).set_text(encode_uuid(group.0));
+    child_or_insert(meta, "RecycleBinChanged", &["RecycleBinUUID"]).set_text(when.encode());
+    vault.refresh();
+}
+
+/// Where the Group is and when it was moved there.
+fn place_of(vault: &Vault, group: GroupId) -> (Option<Uuid>, Option<Timestamp>) {
+    places_in(vault)
+        .into_iter()
+        .find(|&(id, ..)| id == group.0)
+        .map(|(_, parent, moved)| (parent, moved))
+        .expect("the Group is in the Vault")
+}
+
+/// `t` deletes K into its Recycle Bin F and then moves X into K; `s` names K its Recycle Bin,
+/// later than F, and moves K into X. Merging `s` into `t` keeps X's move, the later, so K
+/// stays in F where `t` has it, and K, the Recycle Bin kept, is lifted out of F, timed a
+/// second after `s` moved it, the latest move of either Recycle Bin in either version.
+#[test]
+fn a_recycle_bin_lifted_out_of_the_other_is_timed_after_either_versions_latest_move_of_it() {
+    let mut start = base();
+    let root = start.root().id();
+    let k = start.create_group(root, "K", second(0)).unwrap();
+    let x = start.create_group(root, "X", second(0)).unwrap();
+    let (mut t, mut s) = (start.clone(), start);
+    delete(&mut t, "E0", 0);
+    let f = t.recycle_bin().unwrap();
+    // E0 went at minute 0; F was set then, before `s` names K.
+    t.delete_group(k, second(5)).unwrap();
+    t.move_group(x, k, second(20)).unwrap();
+    choose_recycle_bin(&mut s, k, second(8));
+    s.move_group(k, x, second(10)).unwrap();
+
+    let mut merged = t.clone();
+    merged.merge(&s);
+
+    assert_eq!(merged.recycle_bin(), Some(k));
+    assert!(merged.group(f).is_none());
+    assert_eq!(place_of(&merged, k), (Some(root.0), Some(second(11))));
+    assert_eq!(place_of(&merged, x).0, Some(k.0));
+    let mut copies = [merged, s];
+    settle(&mut copies);
+    assert_eq!(state(&copies[0]), state(&copies[1]));
+    assert_eq!(place_of(&copies[0], k), (Some(root.0), Some(second(11))));
 }
