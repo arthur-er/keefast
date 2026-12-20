@@ -16,7 +16,7 @@ let live: LiveStatus;
 /** A new service worker's: as the browser starts it, or after it stopped it. */
 function start() {
   let pairings: Pairing[] = [];
-  client = new KeefastClient(keefast.connect, {
+  client = new KeefastClient(() => keefast.connect(), {
     load: async () => pairings,
     save: async (saved) => {
       pairings = saved;
@@ -167,5 +167,47 @@ describe("checking again on a tab switch", () => {
     await Promise.resolve();
 
     expect(keefast.received.length).toBe(asked);
+  });
+});
+
+describe("after keefast quits", () => {
+  /** Lets a native host started meanwhile hear keefast isn't running, and end. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("starts native hosts only on tab switches, once in a while, until keefast is back", async () => {
+    await paired();
+    const connected = keefast.connections;
+    // Native hosts started in a loop would never let the test go on: past a few, none starts.
+    const connect = keefast.connect;
+    keefast.connect = () => {
+      if (keefast.connections > connected + 10) throw new Error("native hosts started in a loop");
+      return connect();
+    };
+
+    // keefast quits: its native host ends, and a new one would find keefast isn't running.
+    keefast.running = false;
+    keefast.disconnectAll();
+    await settle();
+    expect(shown.at(-1)).toBe("not-running");
+    expect(keefast.connections).toBe(connected);
+
+    // The user switches tabs ten times every RECHECK_MS, for four of them.
+    for (let switches = 1; switches <= 40; switches += 1) {
+      now += RECHECK_MS / 10;
+      live.checkIfUnheard();
+      await settle();
+    }
+    expect(keefast.connections).toBe(connected + 4);
+    expect(shown.at(-1)).toBe("not-running");
+
+    keefast.running = true;
+    now += RECHECK_MS;
+    live.checkIfUnheard();
+    await vi.waitFor(() => expect(shown.at(-1)).toBe("paired"));
+    expect(keefast.connections).toBe(connected + 5);
+
+    // The new connection hears keefast's news.
+    keefast.lock();
+    await vi.waitFor(() => expect(shown.at(-1)).toBe("locked"));
   });
 });
