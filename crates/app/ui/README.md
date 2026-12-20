@@ -166,6 +166,8 @@ src/
     command-palette/   command palette A: the registered commands, Entry search, an Entry's actions
     settings/          General Settings C, Vault settings C and Settings → Plugins: one page, "On this
                        page" index, `/` search
+      general/         General Settings' sections, one file each, listed in order by
+                       `GeneralSettings.tsx`: a new setting is a file here and one list entry
     dialogs/           browser requests & confirms A: Pairing, Access, captured login, lock with
                        unsaved changes (one at a time, over everything), and deleting for good
     plugins/           Plugins' facets on an Entry (`FacetSection`, drawn from the manifest and the
