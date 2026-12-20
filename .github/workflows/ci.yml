@@ -51,10 +51,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Includes the check that crates/app/ui/src/bindings.ts matches the commands, DTOs and
-      # events (`bindings_are_up_to_date`).
-      # The step takes about 3 min on Linux and 4 to 6 on Windows: a test that hangs fails it
-      # after 20, rather than holding the runner for the job's hour (#267).
+      # Builds the tests without running them, so the limit on running them below doesn't count
+      # compiling, which takes up to 12 min on Windows when the cache is cold. It has only the
+      # job's 60 min.
+      - name: Build the tests
+        run: cargo test --workspace --locked --no-run
+
+      # Runs what the step above built (and compiles the doctests, which `--no-run` doesn't). A
+      # test that hangs fails the step after 20 min, rather than holding the runner for the
+      # job's hour (#267). Includes the check that crates/app/ui/src/bindings.ts matches the
+      # commands, DTOs and events (`bindings_are_up_to_date`).
       - name: Test
         timeout-minutes: 20
         run: cargo test --workspace --locked
