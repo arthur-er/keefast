@@ -61,7 +61,7 @@ export function vaultCommands(ctx: MockContext) {
       if (key.password === "wrong") throw new MockError("wrongKey", "Wrong master password or Key file.");
       if (!key.password && !key.keyFile) throw new MockError("wrongKey", "Wrong master password or Key file.");
       if (key.keyFile?.includes("missing")) {
-        throw new MockError("notFound", "The Key file could not be found.", key.keyFile);
+        throw new MockError("notFound", "The Key file could not be found.");
       }
       // The Key file that unlocked it is offered next time; none forgets one remembered.
       if (ctx.state.settings.rememberKeyFiles) {

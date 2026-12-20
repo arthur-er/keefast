@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::core::AppCore;
-use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::error::{ApiError, ApiResult, ErrorKind, log_unshown};
 use crate::in_app_agents::{LOCAL_HOST, LOCAL_HOST_NAME};
 
 /// The hosts, their connections, and the prompts waiting for the user.
@@ -747,11 +747,13 @@ pub fn answer(core: &AppCore, host: &str, id: &str, allow: bool, remember: bool)
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
         ),
-        AnswerPromptError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached, so it will deny the request.",
-        )
-        .with_detail(why),
+        AnswerPromptError::Unreachable(why) => {
+            log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached, so it will deny the request.",
+            )
+        }
         AnswerPromptError::Refused(why) => ApiError::invalid(why),
         AnswerPromptError::Failed(why) => ApiError::new(
             ErrorKind::Unavailable,
@@ -836,11 +838,13 @@ pub fn answer_agent_consent(
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
         ),
-        AnswerPromptError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached. Try again.",
-        )
-        .with_detail(why),
+        AnswerPromptError::Unreachable(why) => {
+            log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached. Try again.",
+            )
+        }
         AnswerPromptError::Failed(why) => ApiError::new(
             ErrorKind::Unavailable,
             format!(
@@ -928,11 +932,13 @@ fn pairing_answer_error(error: AnswerPromptError) -> ApiError {
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
         ),
-        AnswerPromptError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached. Try again.",
-        )
-        .with_detail(why),
+        AnswerPromptError::Unreachable(why) => {
+            log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached. Try again.",
+            )
+        }
         AnswerPromptError::Failed(why) => ApiError::new(
             ErrorKind::Unavailable,
             format!(
@@ -971,12 +977,20 @@ pub fn activity(core: &AppCore, id: &str, lines: usize) -> ApiResult<Vec<AuditRe
             ErrorKind::Unavailable,
             "The Agent host no longer knows this desktop as an Approver: pair it again.",
         ),
-        ActivityError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached, so its Activity can't be shown.",
-        )
-        .with_detail(why),
+        ActivityError::Unreachable(why) => {
+            log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached, so its Activity can't be shown.",
+            )
+        }
     })
+}
+
+/// Logs why the Agent host couldn't be reached: the HTTP client's account, which the UI isn't
+/// shown (ADR 0004 update 2026-12-20).
+pub(crate) fn log_unreachable(why: &str) {
+    log_unshown(format_args!("the Agent host can't be reached: {why}"));
 }
 
 /// The host's reason, which reads as a command line's does, as a sentence for the dialog.

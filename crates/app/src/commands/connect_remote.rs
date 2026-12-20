@@ -33,7 +33,7 @@ use super::Core;
 use super::connect::{AiTool, connect_error, home, revoke_replaced, shell_outcome};
 use crate::agent_hosts::{self, Requested};
 use crate::core::AppCore;
-use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::error::{ApiError, ApiResult, ErrorKind, log_unshown};
 
 /// This module's commands, as `specta_builder()` registers them for the web UI through
 /// `collect_all_commands!`: a new command is listed here.
@@ -112,11 +112,13 @@ fn request_error(error: RequestError) -> ApiError {
             ErrorKind::NotFound,
             "The host lost track of the pairing request. Nothing was written: connect again.",
         ),
-        RequestError::Unreachable(why) => ApiError::new(
-            ErrorKind::Unavailable,
-            "The Agent host couldn't be reached. Nothing was written.",
-        )
-        .with_detail(why),
+        RequestError::Unreachable(why) => {
+            agent_hosts::log_unreachable(&why);
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "The Agent host couldn't be reached. Nothing was written.",
+            )
+        }
     }
 }
 
@@ -222,8 +224,23 @@ pub fn finish(core: &Arc<AppCore>, home: &Home, id: &str) -> ApiResult<Connected
                 format!("{host_name}: {error}"),
             ));
         }
-        Err(error @ RemoteConnectError::Unknown { .. }) => {
-            return Err(ApiError::new(ErrorKind::Unavailable, error.to_string()));
+        Err(RemoteConnectError::Unknown {
+            why,
+            host,
+            pairing,
+            config,
+        }) => {
+            // Why may be the HTTP client's account, which goes to stderr, not to the UI.
+            log_unshown(format_args!(
+                "{host} never gave keefast's answer to the confirmation: {why}"
+            ));
+            let shown = RemoteConnectError::Unknown {
+                why: "keefast wrote why to its error output".to_owned(),
+                host,
+                pairing,
+                config,
+            };
+            return Err(ApiError::new(ErrorKind::Unavailable, shown.to_string()));
         }
         Err(RemoteConnectError::Config(error)) => return Err(connect_error(error)),
         Err(RemoteConnectError::Request(error)) => return Err(request_error(error)),
@@ -728,6 +745,13 @@ mod tests {
         );
         assert!(
             !error.message.contains("made no pairing"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .contains("keefast wrote why to its error output"),
             "{}",
             error.message
         );

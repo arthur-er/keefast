@@ -1018,7 +1018,7 @@ export type AiToolView = {
 
 /**
  *  A failed command. `message` is a whole sentence for the user; `detail` is the technical
- *  reason, when there is one worth showing under it.
+ *  reason, when there is one worth showing under it. Neither holds what a server sent.
  */
 export type ApiError = {
 	kind: ErrorKind,
