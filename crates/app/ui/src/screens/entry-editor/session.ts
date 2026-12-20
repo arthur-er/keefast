@@ -59,6 +59,17 @@ export function setEntryWithChanges(key: EntryKey | null) {
   changeSubscribers.forEach((notify) => notify());
 }
 
+let reportedDraft: string | null = null;
+
+/** Tells the backend whether the editor holds changes not yet in a Vault: the title of the Entry
+ * it edits (empty for a new Entry), or `null`. Every way of quitting, the Tray's and the window's
+ * close button too, asks about them in its one question about unsaved changes. */
+export function reportDraft(draft: string | null) {
+  if (draft === reportedDraft) return;
+  reportedDraft = draft;
+  api.setEditorDraft(draft).catch((error) => toast(errorMessage(error), { icon: "error" }));
+}
+
 /** Opens the editor on a new Entry in the Group new items go to for what the list shows. */
 export async function startNewEntry(view: View | undefined, shell: ShellActions) {
   if (!view) return;

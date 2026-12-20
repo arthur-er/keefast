@@ -13,7 +13,9 @@
 // dropping unsaved changes, and otherwise just shows the newly selected Entry. Every other way out
 // asks the same question first: Cancel and Esc, and the shell's own (the Sidebar, settings pages,
 // Open a Vault, the palette's and the shortcuts' commands), through the guard the editor sets on
-// the shell (`ShellActions.guardLeaving`).
+// the shell (`ShellActions.guardLeaving`). Quitting is the exception: Rust decides every way out
+// (Ctrl Q, the Tray, the window's close button), so the editor tells it about unsaved changes
+// (`reportDraft`) and its one question about quitting asks about them beside unsaved Vaults.
 //
 // A Merge can change the Entry while it is being edited. Saving is then refused, so the change
 // made elsewhere is never overwritten unseen: the user reloads the Entry, or keeps their edits,
@@ -57,7 +59,7 @@ import {
 import { IconPicker } from "./IconPicker";
 import { CustomFieldValue } from "./CustomFieldValue";
 import { ColorChip, ExpiryChip, TagInput } from "./Props";
-import { type NewEntryTarget, setEntryWithChanges, takeNewEntryRequest, useNewEntryRequest } from "./session";
+import { type NewEntryTarget, reportDraft, setEntryWithChanges, takeNewEntryRequest, useNewEntryRequest } from "./session";
 import "./entry-editor.css";
 
 type Session = { id: number; kind: "existing"; key: EntryKey } | { id: number; kind: "new"; target: NewEntryTarget };
@@ -214,6 +216,11 @@ function EditorForm({
     setEntryWithChanges(changed && entry ? { vault: entry.vault, entry: entry.id } : null);
   }, [changed, entry?.vault, entry?.id]);
   useEffect(() => () => setEntryWithChanges(null), []);
+  // Quitting asks about them too, however keefast is asked to quit.
+  useEffect(() => {
+    reportDraft(changed ? (entry?.title ?? "") : null);
+  }, [changed, entry?.title]);
+  useEffect(() => () => reportDraft(null), []);
   const hidden = hiddenFields(entry, draft).map((field) => field.name);
   const found = tried ? problems(draft, hidden) : null;
   const update = (change: Partial<Draft>) => {
