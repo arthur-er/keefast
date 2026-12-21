@@ -38,6 +38,7 @@ export type AppCommandId =
   | "largeType"
   | "mergeVaultFile"
   | "openGenerator"
+  | "openHealth"
   | "newerVersion"
   | "olderVersion"
   | "openUrl"

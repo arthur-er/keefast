@@ -3,7 +3,7 @@
 
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileInput, GitMerge, KeyRound, Settings2, X } from "lucide-react";
+import { FileInput, GitMerge, KeyRound, Settings2, ShieldCheck, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AppSettings, PaneWidthsView } from "@/bindings";
@@ -73,7 +73,7 @@ function DragLabel() {
 
 /** "Open Vault settings", "Change master key and encryption…", "Merge another Vault file…" and
  * "Import credentials…" for the Vault shown: Vault settings C, whole or at the change-key, Merge or
- * import card; and "Close this Vault", unlocked or locked. */
+ * import card; "Check password health"; and "Close this Vault", unlocked or locked. */
 function useVaultSettingsCommands() {
   const { actions } = useShell();
   const view = useView();
@@ -100,6 +100,17 @@ function useVaultSettingsCommands() {
       icon: KeyRound,
       enabled: vault !== undefined,
       run: () => shown !== null && actions.openVaultSettings(shown, "key"),
+    },
+    active,
+  );
+  useAppCommand(
+    {
+      id: "openHealth",
+      title: "Check password health",
+      section: "Vaults",
+      icon: ShieldCheck,
+      enabled: vault !== undefined,
+      run: () => shown !== null && actions.openHealth(shown),
     },
     active,
   );

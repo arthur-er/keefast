@@ -43,6 +43,7 @@ import { vaultCommands } from "./commands/vaults";
 import { copyCommands } from "./commands/copies";
 import { groupCommands } from "./commands/groups";
 import { entryCommands } from "./commands/entries";
+import { healthCommands } from "./commands/health";
 import { historyCommands } from "./commands/history";
 import { totpCommands } from "./commands/totp";
 import { fileCommands } from "./commands/files";
@@ -63,6 +64,7 @@ export const COMMAND_AREAS = {
   copies: copyCommands,
   groups: groupCommands,
   entries: entryCommands,
+  health: healthCommands,
   history: historyCommands,
   totp: totpCommands,
   files: fileCommands,

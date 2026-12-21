@@ -1,0 +1,15 @@
+/* Password Health: its Entries as rows of the settings pages' cards (settings.css), each a button
+ * that opens the Entry. */
+
+@layer components {
+  .set-row.hl-entry { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; cursor: default; }
+  /* `all: unset` takes away the cards' line between rows: put it back. */
+  .set-card > * + .set-row.hl-entry { border-top: 1px solid var(--border); }
+  .set-row.hl-entry:hover { background: var(--bg-2); }
+  .set-row.hl-entry:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
+  .set-card > .set-row.hl-entry:first-child { border-radius: var(--r-md) var(--r-md) 0 0; }
+  .set-card > .set-row.hl-entry:last-child { border-radius: 0 0 var(--r-md) var(--r-md); }
+  .set-card > .set-row.hl-entry:first-child:last-child { border-radius: var(--r-md); }
+  .set-row.hl-entry .lbl { font-size: var(--text-md); font-weight: 500; color: var(--fg-0); }
+  .set-note.hl-clear svg.lucide { color: var(--ok, var(--fg-2)); }
+}

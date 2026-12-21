@@ -127,9 +127,9 @@ pub(crate) fn facet_template(plugin: &Manifest, facet: &Facet) -> FacetTemplate 
 }
 
 /// The month `now` is in, in UTC, as `validate` gets it.
-pub(crate) fn month_of(now: SystemTime) -> MonthYear {
+pub(crate) fn month_of(now: Timestamp) -> MonthYear {
     // `2026-10-07`
-    let date = Timestamp::from_system_time(now).to_date();
+    let date = now.to_date();
     MonthYear {
         year: date[..4].parse().unwrap_or(2000),
         month: date[5..7].parse().unwrap_or(1),
@@ -192,7 +192,13 @@ pub async fn validate_owned_field(
 ) -> ApiResult<Option<ProblemView>> {
     let problem = core
         .plugins()
-        .validate(&plugin, &facet, &key, &value, month_of(SystemTime::now()))
+        .validate(
+            &plugin,
+            &facet,
+            &key,
+            &value,
+            month_of(Timestamp::from_system_time(SystemTime::now())),
+        )
         .map_err(plugin_error)?;
     Ok(problem.map(|problem| ProblemView {
         severity: match problem.severity {
@@ -205,8 +211,6 @@ pub async fn validate_owned_field(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
     use keefast_plugins::PluginHost;
 
     use super::*;
@@ -214,9 +218,9 @@ mod tests {
     #[test]
     fn the_month_is_the_utc_one() {
         // 2026-10-10 12:00 UTC, and the last second of 2025.
-        let month = month_of(UNIX_EPOCH + Duration::from_secs(1_791_633_600));
+        let month = month_of(Timestamp::from_unix_seconds(1_791_633_600));
         assert_eq!((month.year, month.month), (2026, 10));
-        let month = month_of(UNIX_EPOCH + Duration::from_secs(1_767_225_599));
+        let month = month_of(Timestamp::from_unix_seconds(1_767_225_599));
         assert_eq!((month.year, month.month), (2025, 12));
     }
 

@@ -32,3 +32,7 @@ A Plugin is a signed package: a manifest (id, version, publisher key, API versio
 ## Update 2026-12-16: Dropping a Plugin package
 
 A `.kfplugin` dropped on keefast's window goes through the same install confirmation as Install from a file: its publisher, signature and Plugin capabilities are shown, and nothing is installed until the user confirms. Dropping never installs. The command that reads a dropped package accepts only a `.kfplugin` path. With no Vault unlocked, keefast says to unlock one first, as installing from Settings needs.
+
+## Update 2026-12-20: `validate` judges dates outside the editor
+
+Password health (ADR 0004's update of the same day) lists Cards that have expired or expire soon without a date rule of keefast's own: it asks the Plugin that owns a `monthYear` field. `validate` is called with `today` the month it is now and again with January 2000, and a warning only in this month means the date is due. So `validate` now runs outside the Entry editor, with a month that isn't now, on every change to the Workspace, and must be pure and judge a date only against `today`. A call that fails counts as no date due, and the Plugin isn't asked about dates again until it loads again, so a broken Plugin costs one instance, not one per Entry on every change. A dedicated hook, or a manifest flag naming the fields that expire, would say this more plainly; it is left for a later API version.
