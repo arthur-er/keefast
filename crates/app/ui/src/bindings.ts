@@ -125,8 +125,11 @@ export const commands = {
 	password: string,
 	keyFile: string | null,
 } | null) => typedError<VaultFileMerged, ApiError>(__TAURI_INVOKE("merge_vault_file", { vault, path, key })),
-	/**  Asks the user for a file another password manager or a browser exported. */
-	chooseFileToImport: () => typedError<string | null, ApiError>(__TAURI_INVOKE("choose_file_to_import")),
+	/**
+	 *  Asks the user for a file another password manager or a browser exported, showing the files
+	 *  of `format` first.
+	 */
+	chooseFileToImport: (format: ImportFormat) => typedError<string | null, ApiError>(__TAURI_INVOKE("choose_file_to_import", { format })),
 	/**
 	 *  Reads the exported file at `path`, on this machine, as `format`, and says what importing it
 	 *  would add, writing nothing. The file is read here, off the main thread; the UI gets counts

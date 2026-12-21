@@ -126,7 +126,7 @@ export function ImportCredentialsCard({ vault, name, onClose }: { vault: VaultId
 
   const choose = async () => {
     try {
-      const chosen = await api.chooseFileToImport();
+      const chosen = await api.chooseFileToImport(format);
       if (chosen) setPath(chosen);
     } catch (failure) {
       setError(errorMessage(failure));

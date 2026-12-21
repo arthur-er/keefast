@@ -27,6 +27,16 @@ const IMPORTED = [
   { title: "Netflix", username: "jane@example.com", url: "https://www.netflix.com", folder: ["Streaming"] },
 ] as const;
 
+/** The file the mock's dialog picks for each format. */
+const EXPORT_FILES: Record<ImportFormat, string> = {
+  browserCsv: "~/Downloads/Chrome Passwords.csv",
+  bitwardenJson: "~/Downloads/bitwarden_export.json",
+  bitwardenCsv: "~/Downloads/bitwarden_export.csv",
+  onePasswordCsv: "~/Downloads/1Password.csv",
+  onePux: "~/Downloads/1PasswordExport.1pux",
+  keepassXml: "~/Downloads/Passwords.xml",
+};
+
 /** What the mock's file at `path`, read as `format`, holds. The file's name decides: "notes" isn't
  * an export, "broken" has rows that can't be read, "empty" holds nothing. */
 function mockExport(path: string, format: ImportFormat) {
@@ -242,7 +252,11 @@ export function vaultCommands(ctx: MockContext) {
       edited(v);
       return { changes: ["2 Entries added", "1 Entry updated"] };
     }),
-    chooseFileToImport: command(() => "~/Downloads/Chrome Passwords.csv"),
+    // A file of the format asked for, with rows that can't be read after `import-broken`.
+    chooseFileToImport: command((format) => {
+      const file = EXPORT_FILES[format];
+      return ctx.state.importBroken ? file.replace(/(\.[^.]+)$/, " (broken)$1") : file;
+    }),
     previewImport: command(async (path, format): Promise<ImportPreview> => {
       const { entries, skipped } = mockExport(path, format);
       // Reading a large export takes a moment.

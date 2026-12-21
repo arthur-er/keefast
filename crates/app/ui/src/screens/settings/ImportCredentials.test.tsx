@@ -50,10 +50,12 @@ const pick = (path: string) => vi.spyOn(api, "chooseFileToImport").mockResolvedV
 // Not the Group picker's "Import into: …".
 const importButton = () => screen.getByRole("button", { name: /^Import(?! into)/ });
 
+/** Picks `path` in the dialog, and returns the dialog, to see what it was asked for. */
 async function choose(path: string) {
-  pick(path);
+  const dialog = pick(path);
   fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
   await screen.findByText(path);
+  return dialog;
 }
 
 describe("Importing credentials", () => {
@@ -79,8 +81,9 @@ describe("Importing credentials", () => {
     const vault = await personal();
     const previewed = vi.spyOn(api, "previewImport");
     renderCard(vault);
-    await choose("~/Downloads/bitwarden_export.json");
+    const dialog = await choose("~/Downloads/bitwarden_export.json");
     await screen.findByText("5 Entries will be added", undefined, SLOW);
+    expect(dialog).toHaveBeenCalledWith("browserCsv");
     expect(previewed).toHaveBeenLastCalledWith("~/Downloads/bitwarden_export.json", "browserCsv");
 
     fireEvent.click(screen.getByRole("combobox", { name: "Exported from" }));

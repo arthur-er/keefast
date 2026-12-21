@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 
-use super::{Core, blocking, home, pick_file, pick_new_file};
+use super::{Core, blocking, file_dialog, home, local_path, pick_file, pick_new_file};
 use crate::background;
 use crate::core::{AppCore, Failures, migrate_always_allow};
 use crate::dto::{EntryId, GroupId, Location, Provider, VaultId, absolute};
@@ -645,12 +645,37 @@ fn preview(import: &keefast_core::Import) -> ImportPreview {
     }
 }
 
-/// Asks the user for a file another password manager or a browser exported.
+impl ImportFormat {
+    /// What the file dialog shows the files of this format as, and their extensions.
+    fn files(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::BrowserCsv | Self::BitwardenCsv | Self::OnePasswordCsv => {
+                ("CSV export", &["csv"])
+            }
+            Self::BitwardenJson => ("Bitwarden JSON export", &["json"]),
+            Self::OnePux => ("1Password export", &["1pux"]),
+            Self::KeepassXml => ("KeePass XML export", &["xml"]),
+        }
+    }
+}
+
+/// Asks the user for a file another password manager or a browser exported, showing the files
+/// of `format` first.
 #[tauri::command]
 #[specta::specta]
-pub async fn choose_file_to_import(app: AppHandle) -> ApiResult<Option<String>> {
-    let path = pick_file(&app, "Import credentials").await?;
-    Ok(path.map(|path| path.to_string_lossy().into_owned()))
+pub async fn choose_file_to_import(
+    app: AppHandle,
+    format: ImportFormat,
+) -> ApiResult<Option<String>> {
+    let (name, extensions) = format.files();
+    let picked = blocking(move || {
+        file_dialog(&app, "Import credentials")
+            .add_filter(name, extensions)
+            .add_filter("All files", &["*"])
+            .blocking_pick_file()
+    })
+    .await?;
+    Ok(local_path(picked)?.map(|path| path.to_string_lossy().into_owned()))
 }
 
 /// Reads the exported file at `path`, on this machine, as `format`, and says what importing it
