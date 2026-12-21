@@ -245,7 +245,7 @@ const FORMATS = [
 ] as const satisfies readonly { value: UnencryptedFormat; label: string }[];
 
 const FORMAT_NOTES: Record<UnencryptedFormat, string> = {
-  csv: "In Bitwarden's CSV layout, with each Entry's Group as its folder. Bitwarden, keefast and most password managers import it.",
+  csv: "In Bitwarden's CSV layout, with each Entry's Group as its folder. Bitwarden, keefast and most password managers import it. A custom field whose value runs over several lines goes in the notes.",
   emergencySheet: "A page to print and keep somewhere safe: each Entry's title, username, password, website, TOTP secret and notes, by Group.",
 };
 
