@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use keefast_core::{CompositeKey, EntryFields, Group, GroupId, Vault};
 use keefast_workspace::{
-    BackupError, ExportFormat, LocalStorage, UnlockSecrets, VaultId, VaultLocation, Workspace,
+    BackupError, ExportFormat, UnlockSecrets, VaultId, VaultLocation, Workspace,
 };
 use secrecy::SecretString;
 use support::{
@@ -281,6 +281,8 @@ fn every_copy_is_written_as_only_its_owner_may_read_it() {
 fn on_disk_a_copy_has_mode_0600_even_over_a_file_others_could_read() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    use keefast_workspace::LocalStorage;
 
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("personal.kdbx");
