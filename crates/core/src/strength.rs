@@ -166,7 +166,7 @@ fn passphrase_bits(password: &str) -> Option<f64> {
         chars
             .next()
             .is_some_and(|first| first.is_ascii_digit())
-            .then(|| chars.as_str())
+            .then_some(chars.as_str())
     }
     let separated_by = |separator: &str, digit: Option<usize>| {
         separator.chars().count() <= crate::PassphraseRecipe::MAX_SEPARATOR
