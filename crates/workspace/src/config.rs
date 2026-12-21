@@ -64,6 +64,55 @@ pub struct AppConfig {
     /// The Key file that last unlocked each recent Vault file: where it is, never what it holds.
     /// Kept in the config file with the recent Vault file, and forgotten with it.
     pub key_files: HashMap<VaultLocation, PathBuf>,
+    /// The keys of keefast's Global shortcuts, which work in any app. Off until the user sets
+    /// them (#212).
+    pub global_shortcuts: GlobalShortcuts,
+}
+
+/// One of keefast's Global shortcuts: keys that work in any app, even with keefast's window
+/// hidden. Neither unlocks a Vault (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GlobalShortcut {
+    /// Shows keefast's window, or hides it when the user is in it.
+    ShowHide,
+    /// Locks every Vault.
+    LockAll,
+}
+
+impl GlobalShortcut {
+    pub const ALL: [GlobalShortcut; 2] = [Self::ShowHide, Self::LockAll];
+}
+
+/// The keys of each Global shortcut ("Ctrl Alt K"), `None` while it is off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlobalShortcuts {
+    pub show_hide: Option<String>,
+    pub lock_all: Option<String>,
+}
+
+impl GlobalShortcuts {
+    pub fn get(&self, shortcut: GlobalShortcut) -> Option<&str> {
+        match shortcut {
+            GlobalShortcut::ShowHide => self.show_hide.as_deref(),
+            GlobalShortcut::LockAll => self.lock_all.as_deref(),
+        }
+    }
+
+    /// Gives `shortcut` these keys, or turns it off with `None`. Blank keys turn it off.
+    pub fn set(&mut self, shortcut: GlobalShortcut, keys: Option<String>) {
+        let keys = keys.filter(|keys| !keys.trim().is_empty());
+        match shortcut {
+            GlobalShortcut::ShowHide => self.show_hide = keys,
+            GlobalShortcut::LockAll => self.lock_all = keys,
+        }
+    }
+
+    /// The Global shortcuts that are on, with their keys.
+    pub fn on(&self) -> impl Iterator<Item = (GlobalShortcut, &str)> {
+        GlobalShortcut::ALL
+            .into_iter()
+            .filter_map(|shortcut| Some((shortcut, self.get(shortcut)?)))
+    }
 }
 
 /// How the Entry list is sorted, and whether it lists a Vault's Entries under Group headings
@@ -163,6 +212,7 @@ impl Default for AppConfig {
             window: None,
             remember_key_files: true,
             key_files: HashMap::new(),
+            global_shortcuts: GlobalShortcuts::default(),
         }
     }
 }
@@ -275,6 +325,26 @@ struct ConfigFile {
     /// table this version doesn't understand opens the window at its default place.
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<toml::Value>,
+    /// `[global_shortcuts]`, `show_hide = "Ctrl Alt K"`: left out while every one is off.
+    #[serde(skip_serializing_if = "GlobalShortcutsFile::is_empty")]
+    global_shortcuts: GlobalShortcutsFile,
+}
+
+/// The Global shortcuts' keys: `[global_shortcuts]` with `show_hide` and `lock_all`, each left
+/// out while off.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct GlobalShortcutsFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_hide: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lock_all: Option<String>,
+}
+
+impl GlobalShortcutsFile {
+    fn is_empty(&self) -> bool {
+        self.show_hide.is_none() && self.lock_all.is_none()
+    }
 }
 
 impl Default for ConfigFile {
@@ -319,8 +389,12 @@ impl From<ConfigFile> for AppConfig {
                 Some((read_location(recent.clone())?, PathBuf::from(path)))
             })
             .collect();
+        let mut global_shortcuts = GlobalShortcuts::default();
+        global_shortcuts.set(GlobalShortcut::ShowHide, file.global_shortcuts.show_hide);
+        global_shortcuts.set(GlobalShortcut::LockAll, file.global_shortcuts.lock_all);
         Self {
             key_files,
+            global_shortcuts,
             remember_key_files: file.remember_key_files,
             window: file
                 .window
@@ -409,6 +483,10 @@ impl From<&AppConfig> for ConfigFile {
             entry_sort_reversed: config.entry_list.order.reversed,
             entry_list_grouped: config.entry_list.grouped,
             remember_key_files: config.remember_key_files,
+            global_shortcuts: GlobalShortcutsFile {
+                show_hide: config.global_shortcuts.show_hide.clone(),
+                lock_all: config.global_shortcuts.lock_all.clone(),
+            },
             window: config.window.and_then(|window| {
                 toml::Value::try_from(WindowFile {
                     x: window.x,

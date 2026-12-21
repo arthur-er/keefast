@@ -63,7 +63,8 @@ pub use cache::{CachedFile, FileVaultCache, VaultCache};
 pub use clipboard::{Clipboard, CopyError, CopyField};
 pub use clock::{Clock, SystemClock};
 pub use config::{
-    AppConfig, ConfigError, ConfigStore, EntryListOrder, FileConfigStore, PaneWidths, ThemeSetting,
+    AppConfig, ConfigError, ConfigStore, EntryListOrder, FileConfigStore, GlobalShortcut,
+    GlobalShortcuts, PaneWidths, ThemeSetting,
 };
 pub use dropbox::{
     Authorization, CodeAuthorization, ConnectCanceller, Dropbox, DropboxAccount, DropboxConfig,
@@ -1061,6 +1062,21 @@ impl Workspace {
             None => self.config.shortcuts.remove(name).is_some(),
         };
         if changed {
+            self.save_config();
+        }
+    }
+
+    /// The keys of keefast's Global shortcuts, each `None` while off.
+    pub fn global_shortcuts(&self) -> &GlobalShortcuts {
+        &self.config.global_shortcuts
+    }
+
+    /// Gives a Global shortcut these keys, or turns it off with `None`, and remembers it in the
+    /// app config. The app checks the keys and registers them with the OS.
+    pub fn set_global_shortcut(&mut self, shortcut: GlobalShortcut, keys: Option<String>) {
+        let before = self.config.global_shortcuts.clone();
+        self.config.global_shortcuts.set(shortcut, keys);
+        if self.config.global_shortcuts != before {
             self.save_config();
         }
     }

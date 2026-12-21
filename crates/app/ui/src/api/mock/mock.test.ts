@@ -254,6 +254,26 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).configError).toContain("Permission denied");
   });
 
+  it("keeps Global shortcuts off until set, refusing keys taken or keefast's own, and none where unsupported", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    const status = async () => (await api.getSettings()).globalShortcuts;
+    expect((await status()).shortcuts.map((shortcut) => shortcut.state)).toEqual(["off", "off"]);
+
+    await api.setGlobalShortcut("showHide", "Ctrl Alt K");
+    expect((await status()).shortcuts[0]).toMatchObject({ keys: "Ctrl Alt K", state: "active" });
+    await expect(api.setGlobalShortcut("lockAll", "Ctrl Alt K")).rejects.toThrow("Ctrl Alt K is taken by Show / hide keefast.");
+    await expect(api.setGlobalShortcut("lockAll", "Ctrl Alt T")).rejects.toThrow("taken by another app");
+    await expect(api.setGlobalShortcut("lockAll", "Ctrl L")).rejects.toThrow("one of keefast's own shortcuts");
+    await expect(api.setShortcut("lockAll", "Ctrl Alt K")).rejects.toThrow("taken by the global shortcut Show / hide keefast");
+    await api.setGlobalShortcut("showHide", null);
+    expect((await status()).shortcuts[0]).toMatchObject({ keys: null, state: "off" });
+
+    mock.simulate("globalShortcuts-unsupported");
+    expect((await status()).note).toContain("Wayland");
+    await expect(api.setGlobalShortcut("showHide", "Ctrl Alt K")).rejects.toBeInstanceOf(ApiError);
+  });
+
   it("names the Group hiding an Entry from browsers, whatever the Entry's own mark", async () => {
     const mock = createMockBackend();
     const api = unwrap(mock.commands);

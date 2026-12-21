@@ -13,6 +13,7 @@ import { appearance } from "./general/Appearance";
 import { browser } from "./general/Browser";
 import { clipboard } from "./general/Clipboard";
 import { dropbox } from "./general/Dropbox";
+import { globalShortcuts } from "./general/GlobalShortcuts";
 import { keyboardShortcuts } from "./general/KeyboardShortcuts";
 import { locking } from "./general/Locking";
 import { network } from "./general/Network";
@@ -28,6 +29,7 @@ import { CrumbSep, SettingsLayout, type SettingsSection } from "./SettingsLayout
 const SECTIONS: readonly GeneralSection[] = [
   appearance,
   windowAndStartup,
+  globalShortcuts,
   updates,
   locking,
   clipboard,

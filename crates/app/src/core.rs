@@ -297,12 +297,18 @@ impl AppCore {
     /// Tells the UI the Agent hosts or their prompts changed, and brings keefast to the front
     /// for a prompt it hasn't put to the user yet.
     pub(crate) fn agent_hosts_changed(&self, new_prompt: bool) {
-        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        self.notifier
-            .emit(AppEvent::WorkspaceChanged(WorkspaceChanged { revision }));
+        self.settings_changed();
         if new_prompt {
             self.notifier.bring_to_front();
         }
+    }
+
+    /// Tells the UI something it shows changed outside the Workspace: the Agent hosts, or what
+    /// the desktop made of a Global shortcut.
+    pub(crate) fn settings_changed(&self) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.notifier
+            .emit(AppEvent::WorkspaceChanged(WorkspaceChanged { revision }));
     }
 
     /// Brings keefast's window to the front, from the Tray if it is hidden there, as the Companion

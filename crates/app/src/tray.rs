@@ -349,11 +349,18 @@ fn toggle_main_window(app: &AppHandle) {
 }
 
 /// Hides the window to the Tray, keeping where it was. Hiding is not locking (ADR 0013).
-fn hide_to_tray(app: &AppHandle) {
+pub(crate) fn hide_to_tray(app: &AppHandle) {
     window_state::save(app);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.hide();
     }
+}
+
+/// Locks every Vault, from the Tray or a Global shortcut. Says whether the window must show: a
+/// Vault with unsaved changes asks there whether to save them first.
+pub(crate) fn lock_all(core: &Arc<AppCore>) -> bool {
+    core.lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
+    core.read(Workspace::pending_lock).is_some()
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -365,12 +372,10 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         LOCK_ALL => {
-            if let Some(core) = app.try_state::<Arc<AppCore>>() {
-                core.lock_with(|workspace, clipboard| workspace.lock_all(clipboard));
-                // A Vault with unsaved changes asks whether to save them first: in the window.
-                if core.read(Workspace::pending_lock).is_some() {
-                    app::show_main_window(app);
-                }
+            if let Some(core) = app.try_state::<Arc<AppCore>>()
+                && lock_all(&core)
+            {
+                app::show_main_window(app);
             }
         }
         QUIT => match app.try_state::<Arc<AppCore>>() {
