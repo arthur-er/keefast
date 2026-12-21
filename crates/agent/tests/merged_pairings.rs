@@ -16,14 +16,14 @@ use std::time::Duration;
 use keefast_agent::gateway::{GatewayError, GatewaySession, NewLogin, Resolve, reference};
 use keefast_agent::{
     AgentCredential, AgentDecision, AgentError, AgentPairingId, AgentRequest, AgentSession,
-    AgentSettingsError, AgentSettingsExt, AgentUse, CreateEntry, EarlierPairing, NewAgentPairing,
-    PairingKind, PairingScope, StandingApproval, StandingApprovalsExt, UseSecrets, reaches_group,
-    unattended_scope,
+    AgentSettingsError, AgentSettingsExt, AgentUse, Approval, CreateEntry, EarlierPairing,
+    NewAgentPairing, PairingKind, PairingScope, StandingApproval, StandingApprovalsExt, UseSecrets,
+    reaches_group, unattended_scope,
 };
 use keefast_core::{EntryFields, EntryId, GroupId};
 use keefast_workspace::{VaultId, Workspace};
 use secrecy::SecretString;
-use support::{FakeClock, KEEPASSXC_KDBX4, MemoryAudit, SharedVault, VaultFile};
+use support::{FakeApprover, FakeClock, KEEPASSXC_KDBX4, MemoryAudit, SharedVault, VaultFile};
 
 /// Which copy of the Vault saves first, so Merges the other into the file second.
 #[derive(Debug, Clone, Copy)]
@@ -771,4 +771,52 @@ fn a_pairing_renamed_into_a_new_subgroup_keeps_no_approval_or_decision_below_the
             "{order:?}: {refused:?}"
         );
     }
+}
+
+#[test]
+fn an_answer_to_remember_given_after_a_merge_moved_the_pairing_out_of_the_entrys_group_is_not_kept()
+{
+    // The user is asked about `token` while the pairing holds `claude`. Meanwhile a Merge brings
+    // in an earlier pairing of `claude`, and the pairing is renamed into a subgroup of its own.
+    // Only then does the user allow it, and ask to remember that.
+    let fixture = Fixture::new();
+    let (mut workspace, vault) = fixture.file.open(&fixture.clock);
+    let pairing = pair_agent("claude", vec![])(&mut workspace, vault);
+    let shared = SharedVault::new(workspace, vault);
+    let approver = FakeApprover::answering([Approval::Allow { remember: true }]);
+    let during = Arc::clone(&shared);
+    let moved = pairing.clone();
+    let free = fixture.free;
+    approver.while_asked(move || {
+        let mut workspace = during.workspace();
+        merged_in(
+            &mut workspace,
+            during.vault,
+            &"0".repeat(32),
+            "older",
+            free,
+            None,
+        );
+        workspace
+            .rename_merged_pairing(during.vault, &moved, "codex")
+            .unwrap();
+    });
+    let session = AgentSession::new(pairing.clone(), Arc::new(MemoryAudit::default()))
+        .with_approver(approver);
+
+    let used = session.handle(
+        &*shared,
+        AgentRequest::UseSecrets(UseSecrets {
+            references: vec![format!("{}#password", fixture.token.to_hex())],
+            command: vec!["gh".to_owned()],
+        }),
+    );
+
+    assert!(used.is_err(), "{used:?}");
+    let workspace = shared.workspace();
+    let settings = workspace.agent_settings(vault).unwrap();
+    assert_eq!(
+        settings.decision(fixture.token, &pairing, &AgentUse::Program("gh".to_owned())),
+        None
+    );
 }

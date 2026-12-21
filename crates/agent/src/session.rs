@@ -313,12 +313,12 @@ pub enum AgentError {
     Mismatch(String),
 }
 
-/// Why the audit log says a use or a write refused as [`AgentError::TooManyWaiting`] was refused.
 /// Why a pairing that needs a new subgroup (#270) writes nothing in its own subgroup, as the
 /// audit log and the host's log say it.
 pub(crate) const NEEDS_NEW_SUBGROUP: &str = "the pairing needs a new subgroup in Vault settings \
      → Agents: an earlier pairing holds the Group it was made with";
 
+/// Why the audit log says a use or a write refused as [`AgentError::TooManyWaiting`] was refused.
 const NOT_ASKED: &str = "not asked: too many of the pairing's prompts were waiting for an answer";
 
 /// What [`AgentError::NotAllowed`] tells the Agent: where the user can allow the use ahead of
@@ -818,7 +818,7 @@ impl AgentSession {
 
     /// Saves answers the user asked to remember as Agent access decisions, so they reach every
     /// host serving the Vault. A Vault locked meanwhile keeps none of them: the use is refused
-    /// as locked anyway.
+    /// as locked anyway. Nor is one kept for an Entry the pairing no longer reaches.
     fn remember(
         &self,
         vault: &impl VaultAccess,
@@ -826,7 +826,22 @@ impl AgentSession {
         answers: &[(EntryId, AgentDecision)],
     ) {
         vault.edit(|workspace, id| {
+            // Only for the Entries the pairing still reaches: while the user was asked, a Merge
+            // may have left it needing a new subgroup, or moved it out of the Group it was made
+            // with, and an answer remembered there would outlast that (#270).
+            let Ok(scope) = PairingScope::open(workspace, id, &self.pairing, PairingKind::Agent)
+            else {
+                return;
+            };
+            let reached: Vec<EntryId> = answers
+                .iter()
+                .map(|(entry, _)| *entry)
+                .filter(|entry| scope.entry(*entry).is_some())
+                .collect();
             for (entry, decision) in answers {
+                if !reached.contains(entry) {
+                    continue;
+                }
                 // Fails only for a revoked pairing or a deleted Entry, which the use then hears.
                 let _ = workspace.remember_agent_decision(
                     id,
