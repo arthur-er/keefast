@@ -208,6 +208,15 @@ impl CharacterRecipe {
 
 impl PassphraseRecipe {
     fn generate(&self) -> Result<Zeroizing<String>, GeneratorError> {
+        self.generate_with(&mut random_below)
+    }
+
+    /// A passphrase whose every pick is `draw(n)`, a number in `0..n`: the OS random number
+    /// generator, or a seeded one in tests that must give the same passphrases every run.
+    pub(crate) fn generate_with(
+        &self,
+        draw: &mut impl FnMut(usize) -> usize,
+    ) -> Result<Zeroizing<String>, GeneratorError> {
         if !(1..=Self::MAX_WORDS).contains(&self.words) {
             return Err(GeneratorError::WordCountOutOfRange {
                 min: 1,
@@ -224,12 +233,13 @@ impl PassphraseRecipe {
         let longest = words.iter().map(|word| word.len()).max().unwrap_or(0);
         let capacity = self.words as usize * (longest + self.separator.len()) + 1;
         let mut passphrase = Zeroizing::new(String::with_capacity(capacity));
-        let digit_after = self.digit.then(|| random_below(self.words as usize));
+        let digit_after = self.digit.then(|| draw(self.words as usize));
+        let digits: Vec<char> = DIGITS.chars().collect();
         for i in 0..self.words as usize {
             if i > 0 {
                 passphrase.push_str(&self.separator);
             }
-            let word = pick(&words);
+            let word = words[draw(words.len())];
             if self.capitalize {
                 let mut chars = word.chars();
                 if let Some(first) = chars.next() {
@@ -240,7 +250,7 @@ impl PassphraseRecipe {
                 passphrase.push_str(word);
             }
             if digit_after == Some(i) {
-                passphrase.push(pick(&DIGITS.chars().collect::<Vec<_>>()));
+                passphrase.push(digits[draw(digits.len())]);
             }
         }
         Ok(passphrase)

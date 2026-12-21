@@ -4,8 +4,8 @@
 //! kinds of character the password uses, with what is easy to guess counting next to nothing: a
 //! character repeating the one before it or one step from it (`aaa`, `abc`, `321`), and the
 //! fragments every guessing list starts with (`password`, `qwerty`, `123`). A passphrase the
-//! generator could have made, of words from its word list joined by one separator with at most
-//! one digit after a word, counts as the generator counts it. A word of four letters or more
+//! generator could have made, of words from its word list joined by one separator or run
+//! together, with at most one digit after a word, counts as the generator counts it. A word of four letters or more
 //! from that list inside any other password (`Football2024`) counts as one word, or less if its
 //! letters are easy to guess: guessing lists try words before letters. It is no zxcvbn: a word
 //! the list hasn't got, or one with letters swapped for digits, still scores higher than it
@@ -133,45 +133,68 @@ fn list_words(chars: &[char]) -> Vec<Range<usize>> {
 
 /// The bits the generator gives `password` when it could have made it: words of its word list,
 /// in any case, joined by one separator of at most [`PassphraseRecipe::MAX_SEPARATOR`]
-/// characters that aren't ASCII letters, with at most one digit, right after a word. That is
-/// its recipe's [`PasswordRecipe::strength`]: the words' bits, and for a digit which digit and
-/// which word it follows. A separator with letters in it isn't told apart from the words, so such
-/// a passphrase is estimated by its characters.
+/// characters that aren't ASCII letters, or run together, with at most one digit, right after a
+/// word. That is its recipe's [`PasswordRecipe::strength`]: the words' bits, and for a digit which
+/// digit and which word it follows. Where it could be read more than one way, the reading with
+/// the most bits is taken, so a passphrase the generator made is never estimated below its
+/// recipe. A separator with letters in it isn't told apart from the words, so such a passphrase
+/// is estimated by its characters.
 ///
 /// [`PassphraseRecipe::MAX_SEPARATOR`]: crate::PassphraseRecipe::MAX_SEPARATOR
 /// [`PasswordRecipe::strength`]: crate::PasswordRecipe::strength
 fn passphrase_bits(password: &str) -> Option<f64> {
-    // Words and what follows each, which for the last word is empty or the digit.
-    let mut words = Vec::new();
+    // Runs of letters, and what follows each, which for the last is empty or the digit.
+    let mut runs = Vec::new();
     let mut rest = password;
     while !rest.is_empty() {
-        let word_end = rest
+        let run_end = rest
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
-        let gap_end = word_end
-            + rest[word_end..]
+        let gap_end = run_end
+            + rest[run_end..]
                 .find(|c: char| c.is_ascii_alphabetic())
-                .unwrap_or(rest.len() - word_end);
-        words.push((&rest[..word_end], &rest[word_end..gap_end]));
+                .unwrap_or(rest.len() - run_end);
+        runs.push((&rest[..run_end], &rest[run_end..gap_end]));
         rest = &rest[gap_end..];
     }
-    if words.is_empty() || !words.iter().all(|(word, _)| is_list_word(word)) {
+    let bits = |words: usize, digit: bool| {
+        let words = words as f64;
+        words * word_bits()
+            + match digit {
+                true => 10f64.log2() + words.log2(),
+                false => 0.0,
+            }
+    };
+    let separated = separated_words(&runs).map(|(words, digit)| bits(words, digit));
+    let run_together = run_together_words(&runs).map(|(words, digit)| bits(words, digit));
+    match (separated, run_together) {
+        (Some(one), Some(other)) => Some(one.max(other)),
+        (one, other) => one.or(other),
+    }
+}
+
+/// What follows a digit starting `text`.
+fn after_digit(text: &str) -> Option<&str> {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_digit())
+        .then_some(chars.as_str())
+}
+
+/// How many words, and whether a digit, `runs` of letters with what follows each have, when
+/// each run is one list word and all but the last are followed by one separator, one of them
+/// or the last word perhaps with a digit before it.
+fn separated_words(runs: &[(&str, &str)]) -> Option<(usize, bool)> {
+    let ((last_word, last), runs) = runs.split_last()?;
+    if !is_list_word(last_word) || !runs.iter().all(|(run, _)| is_list_word(run)) {
         return None;
     }
-    let (_, last) = words.pop().expect("there is a word");
-    let gaps: Vec<&str> = words.into_iter().map(|(_, gap)| gap).collect();
-    /// What follows a digit starting `text`.
-    fn digit_of(text: &str) -> Option<&str> {
-        let mut chars = text.chars();
-        chars
-            .next()
-            .is_some_and(|first| first.is_ascii_digit())
-            .then_some(chars.as_str())
-    }
+    let gaps: Vec<&str> = runs.iter().map(|(_, gap)| *gap).collect();
     let separated_by = |separator: &str, digit: Option<usize>| {
         separator.chars().count() <= crate::PassphraseRecipe::MAX_SEPARATOR
             && gaps.iter().enumerate().all(|(index, gap)| match digit {
-                Some(at) if at == index => digit_of(gap) == Some(separator),
+                Some(at) if at == index => after_digit(gap) == Some(separator),
                 _ => *gap == separator,
             })
     };
@@ -180,27 +203,62 @@ fn passphrase_bits(password: &str) -> Option<f64> {
         // A digit starting one gap, the others the separator. Taken whenever it fits, as a
         // digit starting the separator may be the generator's.
         let digit = (0..gaps.len()).any(|at| {
-            digit_of(gaps[at]).is_some_and(|separator| separated_by(separator, Some(at)))
+            after_digit(gaps[at]).is_some_and(|separator| separated_by(separator, Some(at)))
         });
         if !digit && !unbroken() {
             return None;
         }
         digit
-    } else if digit_of(last) == Some("") && unbroken() {
+    } else if after_digit(last) == Some("") && unbroken() {
         true
     } else {
         return None;
     };
-    let words = (gaps.len() + 1) as f64;
-    Some(
-        words * word_bits()
-            + if digit {
-                10f64.log2() + words.log2()
-            } else {
-                0.0
-            },
-    )
+    Some((gaps.len() + 1, digit))
 }
+
+/// How many words, and whether a digit, `runs` of letters with what follows each have, when
+/// they are list words run together, with at most one digit between two of them or after the
+/// last: the most words each run splits into.
+fn run_together_words(runs: &[(&str, &str)]) -> Option<(usize, bool)> {
+    let digit = |gap: &str| after_digit(gap) == Some("");
+    let has_digit = match runs {
+        [(_, "")] => false,
+        [(_, last)] if digit(last) => true,
+        [(_, between), (_, "")] if digit(between) => true,
+        _ => return None,
+    };
+    let words = runs
+        .iter()
+        .map(|(run, _)| most_words(run))
+        .sum::<Option<usize>>()?;
+    Some((words, has_digit))
+}
+
+/// The most list words `run`, ASCII letters, splits into, if it splits into any.
+fn most_words(run: &str) -> Option<usize> {
+    if run.is_empty() {
+        return None;
+    }
+    let run = run.to_ascii_lowercase();
+    // The most words the first `end` letters split into.
+    let mut most: Vec<Option<usize>> = vec![None; run.len() + 1];
+    most[0] = Some(0);
+    for end in 1..=run.len() {
+        most[end] = (end.saturating_sub(LONGEST_WORD)..end)
+            .filter_map(|start| {
+                let before = most[start]?;
+                list_words_set()
+                    .contains(&run[start..end])
+                    .then_some(before + 1)
+            })
+            .max();
+    }
+    most[run.len()]
+}
+
+/// The longest word on the generator's word list, in letters.
+const LONGEST_WORD: usize = 9;
 
 /// How many characters each one of `chars` could have been, from the kinds it uses.
 fn pool_size(chars: &[char]) -> f64 {
@@ -330,6 +388,95 @@ mod tests {
             "anchor-:-:-:-:-:-:-:-:-willow",
         ] {
             assert!(bits(not_generated) > three, "{not_generated}");
+        }
+    }
+
+    #[test]
+    fn words_run_together_count_as_words() {
+        let two = (2.0 * word_bits()).round() as u32;
+        assert_eq!(bits("tutuswoop"), two);
+        assert_eq!(bits("TutuSwoop"), two);
+        let digit = (2.0 * word_bits() + 10f64.log2() + 1.0).round() as u32;
+        assert_eq!(bits("tutu5swoop"), digit);
+        assert_eq!(bits("tutuswoop5"), digit);
+        assert_eq!(
+            bits("anchorwillowfalconvelvetpebbleharbor"),
+            (6.0 * word_bits()).round() as u32
+        );
+        // Letters left over aren't the generator's.
+        assert!(bits("tutuswoopx") > two);
+    }
+
+    #[test]
+    fn the_word_list_splits_words_run_together_one_way() {
+        // No word starts another, so words run together split one way only: the generator's.
+        let mut words: Vec<&str> = WORD_LIST.lines().collect();
+        words.sort_unstable();
+        for pair in words.windows(2) {
+            assert!(!pair[1].starts_with(pair[0]), "{pair:?}");
+        }
+        assert_eq!(
+            words.iter().map(|word| word.len()).max(),
+            Some(LONGEST_WORD)
+        );
+    }
+
+    /// A number in `0..n` from a xorshift generator seeded with `seed`, so that a test sees the
+    /// same passphrases every run.
+    fn seeded(seed: u64) -> impl FnMut(usize) -> usize {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        move |n| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn a_generated_passphrase_is_never_estimated_below_its_recipe() {
+        use crate::generator::{PassphraseRecipe, PasswordRecipe};
+        let separators = [
+            "-".to_owned(),
+            ".".to_owned(),
+            " ".to_owned(),
+            "_".to_owned(),
+            "--".to_owned(),
+            "1".to_owned(),
+            "4-".to_owned(),
+            String::new(),
+            "é".repeat(PassphraseRecipe::MAX_SEPARATOR),
+        ];
+        for seed in 0..4 {
+            let mut draw = seeded(seed);
+            for words in [1, 2, 3, 4, 6, 8, PassphraseRecipe::MAX_WORDS] {
+                for separator in &separators {
+                    for (capitalize, digit) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let recipe = PassphraseRecipe {
+                            words,
+                            separator: separator.clone(),
+                            capitalize,
+                            digit,
+                        };
+                        let strength = PasswordRecipe::Passphrase(recipe.clone())
+                            .strength()
+                            .unwrap();
+                        for _ in 0..4 {
+                            let passphrase = recipe.generate_with(&mut draw).unwrap();
+                            let estimate = PasswordStrength::estimate(&passphrase);
+                            assert!(estimate.bits >= strength.bits, "{}", *passphrase);
+                            // A separator starting with a digit, between two words, may be
+                            // the digit, and is estimated higher.
+                            let digit_first = separator.starts_with(|c: char| c.is_ascii_digit());
+                            if !(words == 2 && digit_first) {
+                                assert_eq!(estimate, strength, "{}", *passphrase);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
