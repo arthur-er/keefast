@@ -55,6 +55,15 @@ describe("a pairing's Standing approvals", () => {
     expect(approvableGroups(hidden, whole).map((group) => group.path)).toEqual(["", "Agents", "Agents/claude", "Personal"]);
   });
 
+  it("never go on the Group a pairing that needs a new subgroup was made with, nor one below it", () => {
+    const withSub = { ...settings, groups: [...settings.groups.slice(0, 3), { id: "sub", name: "sub", path: "Agents/claude/sub", depth: 3 }, ...settings.groups.slice(3)] };
+    const laptop = { ...claude, name: "laptop", scope: ["agents"], needsNewSubgroup: "claude" };
+    expect(approvableGroups(withSub, laptop).map((group) => group.path)).toEqual(["Agents"]);
+    const whole = { ...laptop, scope: ["root"] };
+    expect(approvableGroups(withSub, whole).map((group) => group.path)).toEqual(["", "Agents", "Dev", "Dev/CI", "Personal"]);
+    expect(approvableGroups(withSub, { ...laptop, needsNewSubgroup: null }).map((group) => group.path)).toEqual(["Agents", "Agents/claude", "Agents/claude/sub"]);
+  });
+
   it("on a Group Hidden from Agents allow nothing, so the row never says the pairing works unattended there", () => {
     const hidden = new Set(["ci"]);
     const now = Date.now() / 1000;

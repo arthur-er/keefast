@@ -472,6 +472,7 @@ describe("a pairing a Merge left needing a new subgroup or a new name", () => {
     expect(screen.getByText(/Needs a new name: “claude” has it/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New subgroup…" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "New name…" }));
+    expect(await screen.findByText(/Its subgroup keeps its own name/)).toBeTruthy();
     fireEvent.change(await screen.findByLabelText("New name"), { target: { value: "claude-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
 

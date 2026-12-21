@@ -60,7 +60,7 @@ const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
 const NEW_SUBGROUP_NOTE =
   "Two copies of this Vault each paired into one Group before they were merged. The pairing made first keeps it, and this one reaches nothing in that Group until it has its own. Give it a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay; its Standing approvals and remembered decisions in the Group it leaves go.";
 const NEW_NAME_NOTE =
-  "Two copies of this Vault each paired under one name before they were merged. The pairing made first keeps the name, and prompts and the audit log tell pairings apart by it. This one keeps its subgroup, token and access: only its name changes.";
+  "Two copies of this Vault each paired under one name before they were merged. The pairing made first keeps the name, and prompts and the audit log tell pairings apart by it. This one keeps its subgroup, token and access: only its name changes. Its subgroup keeps its own name, so the Agent group may show two Groups by that name: rename one there if that's confusing.";
 
 /** A pairing's own subgroup, or `null` while it needs a new one and has none. */
 function ownGroup(pairing: AgentPairingView): GroupId | null {
