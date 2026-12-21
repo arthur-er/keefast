@@ -26,6 +26,7 @@ pub mod settings;
 pub mod standing_approvals;
 pub mod totp;
 pub mod updates;
+pub mod vault_copies;
 pub mod vault_settings;
 pub mod vaults;
 pub mod window;
