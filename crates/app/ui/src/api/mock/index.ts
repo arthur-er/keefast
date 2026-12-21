@@ -40,6 +40,7 @@ import { createSimulate, type MockScene } from "./scenes";
 import { workspaceCommands } from "./commands/workspace";
 import { pluginCommands } from "./commands/plugins";
 import { vaultCommands } from "./commands/vaults";
+import { copyCommands } from "./commands/copies";
 import { groupCommands } from "./commands/groups";
 import { entryCommands } from "./commands/entries";
 import { historyCommands } from "./commands/history";
@@ -59,6 +60,7 @@ export const COMMAND_AREAS = {
   workspace: workspaceCommands,
   plugins: pluginCommands,
   vaults: vaultCommands,
+  copies: copyCommands,
   groups: groupCommands,
   entries: entryCommands,
   history: historyCommands,
