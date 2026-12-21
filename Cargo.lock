@@ -3037,6 +3037,7 @@ dependencies = [
  "base64 0.23.1",
  "dirs 5.0.1",
  "getrandom 0.4.3",
+ "gtk",
  "image",
  "keefast-agent",
  "keefast-core",

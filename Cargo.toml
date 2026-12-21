@@ -120,6 +120,9 @@ winreg = "0.56"
 zbus = "5"
 # Whether the tray library Tauri loads at runtime (libayatana-appindicator) is there.
 libloading = "0.7"
+# Tauri's own GTK, for what Tauri doesn't wrap: bringing the window to the front with a Wayland
+# activation token (crates/app/src/global_shortcuts.rs). Same version as Tauri's.
+gtk = "0.18"
 zeroize = "1"
 # The desktop app: a Tauri webview, with its commands, DTOs and events typed for the web UI by
 # tauri-specta (crates/app/ui/src/bindings.ts). specta and tauri-specta are pinned together.

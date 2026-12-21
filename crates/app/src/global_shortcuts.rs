@@ -27,7 +27,7 @@ use keefast_plugins::shortcut::TEXT_KEYS;
 use keefast_workspace::{GlobalShortcut, GlobalShortcuts, Workspace};
 use tauri::{AppHandle, Manager};
 
-use crate::app::{self, MAIN_WINDOW};
+use crate::app::MAIN_WINDOW;
 use crate::core::AppCore;
 use crate::error::ApiError;
 use crate::window_state::{self, TrayClick};
@@ -352,8 +352,11 @@ pub trait Registrar: Send {
 
     fn unregister(&mut self, shortcut: GlobalShortcut, combo: &Combo);
 
-    /// Called after a round of changes: the portal binds them all at once.
-    fn commit(&mut self) {}
+    /// Called after a round of changes: the portal binds them all at once. `Err` says why
+    /// nothing could be, for the user.
+    fn commit(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A Global shortcut keefast has registered.
@@ -373,6 +376,15 @@ pub struct GlobalShortcutKeys {
 struct Keys {
     registrar: Option<Box<dyn Registrar>>,
     registered: BTreeMap<GlobalShortcut, Registered>,
+}
+
+/// Ends a round of changes: when `registrar` can't commit them, every Global shortcut says why.
+fn commit(registrar: &mut dyn Registrar, registered: &mut BTreeMap<GlobalShortcut, Registered>) {
+    if let Err(why) = registrar.commit() {
+        for registered in registered.values_mut() {
+            registered.registration = Registration::Failed(why.clone());
+        }
+    }
 }
 
 /// How one Global shortcut stands, for the settings.
@@ -438,7 +450,7 @@ impl GlobalShortcutKeys {
                 );
             }
         }
-        registrar.commit();
+        commit(registrar.as_mut(), registered);
     }
 
     /// Gives Global shortcut `shortcut` the keys `keys`, or turns it off with `None`, at once:
@@ -462,7 +474,7 @@ impl GlobalShortcutKeys {
             registrar.unregister(shortcut, &old.combo);
         }
         let Some(combo) = wanted else {
-            registrar.commit();
+            commit(registrar.as_mut(), registered);
             return Ok(());
         };
         match registrar.register(shortcut, &combo) {
@@ -474,7 +486,7 @@ impl GlobalShortcutKeys {
                         registration,
                     },
                 );
-                registrar.commit();
+                commit(registrar.as_mut(), registered);
                 Ok(())
             }
             Err(why) => {
@@ -490,7 +502,7 @@ impl GlobalShortcutKeys {
                         },
                     );
                 }
-                registrar.commit();
+                commit(registrar.as_mut(), registered);
                 Err(ApiError::invalid(why))
             }
         }
@@ -564,7 +576,9 @@ pub fn press(shortcut: GlobalShortcut, window: WindowSeen, tray_icon: bool) -> P
 /// What a press does to keefast's window, so [`run`] is tested without one.
 pub trait ShortcutWindow {
     fn seen(&self) -> WindowSeen;
-    fn show(&self);
+    /// Shows the window and brings it to the front: on Wayland with `activation`, the token
+    /// the desktop gave with the press, as focus stealing prevention keeps it back without one.
+    fn show(&self, activation: Option<&str>);
     fn hide(&self);
     fn minimize(&self);
 }
@@ -581,8 +595,8 @@ impl ShortcutWindow for AppHandle {
         }
     }
 
-    fn show(&self) {
-        app::show_main_window(self);
+    fn show(&self, activation: Option<&str>) {
+        platform::show(self, activation);
     }
 
     fn hide(&self) {
@@ -596,26 +610,32 @@ impl ShortcutWindow for AppHandle {
     }
 }
 
-/// Runs Global shortcut `shortcut`, pressed. Locking with unsaved changes asks in the window
+/// Runs Global shortcut `shortcut`, pressed, with the token to bring the window to the front
+/// the desktop gave with the press, if any. Locking with unsaved changes asks in the window
 /// whether to save them first, so it shows.
-pub fn run(core: &Arc<AppCore>, shortcut: GlobalShortcut, window: &impl ShortcutWindow) {
+pub fn run(
+    core: &Arc<AppCore>,
+    shortcut: GlobalShortcut,
+    window: &impl ShortcutWindow,
+    activation: Option<&str>,
+) {
     let tray_icon = core.read(Workspace::close_to_tray) && tray::tray_available();
     match press(shortcut, window.seen(), tray_icon) {
-        Press::Show => window.show(),
+        Press::Show => window.show(activation),
         Press::Hide => window.hide(),
         Press::Minimize => window.minimize(),
         Press::LockAll => {
             if tray::lock_all(core) {
-                window.show();
+                window.show(activation);
             }
         }
     }
 }
 
 /// A Global shortcut was pressed, in any app.
-fn pressed(app: &AppHandle, shortcut: GlobalShortcut) {
+fn pressed(app: &AppHandle, shortcut: GlobalShortcut, activation: Option<&str>) {
     if let Some(core) = app.try_state::<Arc<AppCore>>() {
-        run(&core, shortcut, app);
+        run(&core, shortcut, app, activation);
     }
 }
 
@@ -663,7 +683,7 @@ impl Registrar for PluginRegistrar {
             .global_shortcut()
             .on_shortcut(keys, move |app, _, event| {
                 if event.state == ShortcutState::Pressed {
-                    pressed(app, shortcut);
+                    pressed(app, shortcut, None);
                 }
             })
             .map(|()| Registration::Active)
@@ -694,10 +714,12 @@ impl Registrar for PluginRegistrar {
 mod platform {
     use std::sync::Arc;
 
+    use gtk::prelude::GtkWindowExt;
     use tauri::{AppHandle, Manager};
 
     use super::portal::{self, PortalEvent};
     use super::{Desktop, GlobalShortcutKeys, Registrar, Support};
+    use crate::app::{self, MAIN_WINDOW};
     use crate::core::AppCore;
 
     pub fn detect() -> Support {
@@ -717,23 +739,42 @@ mod platform {
     pub fn portal(app: &AppHandle, core: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
         let app = app.clone();
         let core = Arc::clone(core);
-        let registrar = portal::PortalRegistrar::start(move |event| match event {
-            PortalEvent::Bound(bound) => {
-                if let Some(keys) = app.try_state::<GlobalShortcutKeys>() {
-                    for (shortcut, registration) in bound {
-                        keys.bound(shortcut, registration);
+        Some(Box::new(portal::PortalRegistrar::new(
+            move |event| match event {
+                PortalEvent::Bound(bound) => {
+                    if let Some(keys) = app.try_state::<GlobalShortcutKeys>() {
+                        for (shortcut, registration) in bound {
+                            keys.bound(shortcut, registration);
+                        }
                     }
+                    core.settings_changed();
                 }
-                core.settings_changed();
+                PortalEvent::Pressed {
+                    shortcut,
+                    activation,
+                } => super::pressed(&app, shortcut, activation.as_deref()),
+            },
+        )))
+    }
+
+    /// Shows keefast's window. With an activation token, on GTK's thread: there the window is
+    /// shown at once, so the token, handed to the compositor through xdg-activation, brings the
+    /// shown window to the front.
+    pub fn show(app: &AppHandle, activation: Option<&str>) {
+        let Some(token) = activation.map(str::to_owned) else {
+            return app::show_main_window(app);
+        };
+        let on_main = app.clone();
+        let shown = app.run_on_main_thread(move || {
+            app::show_main_window(&on_main);
+            if let Some(window) = on_main.get_webview_window(MAIN_WINDOW)
+                && let Ok(window) = window.gtk_window()
+            {
+                window.set_startup_id(&token);
             }
-            PortalEvent::Pressed(shortcut) => super::pressed(&app, shortcut),
         });
-        match registrar {
-            Ok(registrar) => Some(Box::new(registrar)),
-            Err(error) => {
-                eprintln!("keefast: can't reach the desktop portal's global shortcuts: {error}");
-                None
-            }
+        if shown.is_err() {
+            app::show_main_window(app);
         }
     }
 }
@@ -757,6 +798,11 @@ mod platform {
 
     pub fn portal(_: &AppHandle, _: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
         None
+    }
+
+    /// Windows and macOS let the window come to the front as it is.
+    pub fn show(app: &AppHandle, _: Option<&str>) {
+        crate::app::show_main_window(app);
     }
 }
 
@@ -1023,6 +1069,8 @@ mod tests {
         registered: Arc<Mutex<BTreeMap<GlobalShortcut, String>>>,
         taken: BTreeSet<String>,
         commits: Arc<Mutex<u32>>,
+        /// Why committing fails, as when the desktop portal can't be reached.
+        unreachable: Option<String>,
     }
 
     impl FakeRegistrar {
@@ -1067,8 +1115,9 @@ mod tests {
             assert_eq!(removed, Some(combo.to_string()));
         }
 
-        fn commit(&mut self) {
+        fn commit(&mut self) -> Result<(), String> {
             *self.commits.lock().unwrap() += 1;
+            self.unreachable.clone().map_or(Ok(()), Err)
         }
     }
 
@@ -1189,6 +1238,25 @@ mod tests {
         assert_eq!(keys.status(&global)[0].registration, None);
     }
 
+    #[test]
+    fn where_the_desktop_portal_cant_be_reached_the_settings_say_why() {
+        let os = FakeRegistrar {
+            unreachable: Some("keefast couldn't reach your desktop's portal".to_owned()),
+            ..FakeRegistrar::default()
+        };
+        let keys = keys_with(&os);
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+
+        keys.apply(&global);
+
+        assert_eq!(
+            keys.status(&global)[0].registration,
+            Some(Registration::Failed(
+                "keefast couldn't reach your desktop's portal".to_owned()
+            ))
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_portal_says_later_which_keys_the_desktop_gave() {
@@ -1249,6 +1317,8 @@ mod tests {
     struct FakeWindow {
         seen: WindowSeen,
         did: Mutex<Vec<&'static str>>,
+        /// The activation token each show had.
+        activations: Mutex<Vec<Option<String>>>,
     }
 
     impl ShortcutWindow for FakeWindow {
@@ -1256,8 +1326,12 @@ mod tests {
             self.seen
         }
 
-        fn show(&self) {
+        fn show(&self, activation: Option<&str>) {
             self.did.lock().unwrap().push("show");
+            self.activations
+                .lock()
+                .unwrap()
+                .push(activation.map(str::to_owned));
         }
 
         fn hide(&self) {
@@ -1298,7 +1372,7 @@ mod tests {
         let (core, _dir) = unlocked();
         let window = FakeWindow::default();
 
-        run(&core, GlobalShortcut::LockAll, &window);
+        run(&core, GlobalShortcut::LockAll, &window, None);
 
         assert_eq!(core.read(|workspace| workspace.vaults().count()), 0);
         assert_eq!(core.read(|workspace| workspace.locked_vaults().count()), 1);
@@ -1308,11 +1382,11 @@ mod tests {
     #[test]
     fn showing_keefast_never_unlocks_a_vault() {
         let (core, _dir) = unlocked();
-        run(&core, GlobalShortcut::LockAll, &FakeWindow::default());
+        run(&core, GlobalShortcut::LockAll, &FakeWindow::default(), None);
         let window = FakeWindow::default();
 
-        run(&core, GlobalShortcut::ShowHide, &window);
-        run(&core, GlobalShortcut::ShowHide, &window);
+        run(&core, GlobalShortcut::ShowHide, &window, None);
+        run(&core, GlobalShortcut::ShowHide, &window, None);
 
         assert_eq!(*window.did.lock().unwrap(), ["show", "show"]);
         assert_eq!(core.read(|workspace| workspace.vaults().count()), 0);
@@ -1327,9 +1401,28 @@ mod tests {
             ..FakeWindow::default()
         };
 
-        run(&core, GlobalShortcut::ShowHide, &window);
+        run(&core, GlobalShortcut::ShowHide, &window, None);
 
         // Close to tray is off: there is no Tray icon to find a hidden window in again.
         assert_eq!(*window.did.lock().unwrap(), ["minimize"]);
+    }
+
+    #[test]
+    fn the_window_comes_to_the_front_with_the_token_the_desktop_gave_with_the_press() {
+        let (core, _) = crate::core::tests::core();
+        let window = FakeWindow::default();
+
+        run(
+            &core,
+            GlobalShortcut::ShowHide,
+            &window,
+            Some("token-from-the-compositor"),
+        );
+
+        assert_eq!(*window.did.lock().unwrap(), ["show"]);
+        assert_eq!(
+            *window.activations.lock().unwrap(),
+            [Some("token-from-the-compositor".to_owned())]
+        );
     }
 }

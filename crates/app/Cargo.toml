@@ -42,6 +42,7 @@ tauri-specta.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk.workspace = true
 libloading.workspace = true
 zbus.workspace = true
 
