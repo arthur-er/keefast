@@ -15,6 +15,7 @@ mod dropbox;
 mod entry_edit;
 mod favicons;
 mod generator;
+mod health;
 mod locking;
 mod master_key;
 mod os_lock;
@@ -70,6 +71,7 @@ pub use entry_edit::{
 };
 pub use favicons::{DownloadedFavicon, Favicon, FaviconSource, HttpFavicons, PendingFavicon};
 pub use generator::{GeneratedPassword, GeneratorMode, GeneratorSettings};
+pub use health::{EXPIRING_SOON, VaultHealth};
 pub use locking::{LockedVault, UnsavedLock};
 pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
 pub use os_lock::watch_os_lock;
