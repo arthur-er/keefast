@@ -82,6 +82,14 @@ _Avoid_: Backend, remote, cloud
 Reconciling a Vault with a newer version of its Vault file that was changed elsewhere, so that no changes from either side are lost. The user can also Merge another Vault file into a Vault by hand, such as a backup: that file is only read.
 _Avoid_: Sync (sync is the overall process; merge is the reconciliation step)
 
+**Encrypted copy**:
+A Vault file saved from a Vault, or from one Group of it, to a file the user picks, encrypted with the Vault's Master key. The Vault keeps its own Vault file; a Group's copy holds that Group and nothing else of the Vault.
+_Avoid_: Backup file, snapshot, export
+
+**Unencrypted export**:
+A Vault's Entries written in the clear, as a CSV in Bitwarden's layout or as a printable emergency sheet, only after the user accepts a warning that anyone who reads the file reads every password in it.
+_Avoid_: Plain export, dump, backup
+
 **Local cache**:
 The copy of a Dropbox Vault file kept on this machine, still encrypted, with the revision it was last synced at. It lets the Vault open offline, and holds saves made offline until they are uploaded.
 _Avoid_: Offline copy, mirror

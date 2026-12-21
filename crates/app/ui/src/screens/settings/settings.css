@@ -224,3 +224,10 @@
   .merge-changes { margin: 4px 0 0; padding-left: 18px; list-style: disc; color: var(--fg-1); }
   .merge-changes li + li { margin-top: 2px; }
 }
+
+/* The unencrypted export's warning and the box the user ticks to accept it (VaultCopies.tsx). */
+@layer components {
+  .vk .set-note p { margin: 0; }
+  .export-ack { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-weight: 500; color: var(--fg-0); cursor: default; }
+  .export-ack input { margin-top: 3px; accent-color: var(--danger); }
+}

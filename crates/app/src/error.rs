@@ -10,9 +10,9 @@ use keefast_core::{
     EditError, EncryptionError, GeneratorError, KeyFileError, OpenError, TotpError,
 };
 use keefast_workspace::{
-    ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError, EditVaultError,
-    EntryEditError, ImportIconError, MergeFileError, NewKeyError, OpenVaultError, SaveVaultError,
-    StorageError, TotpQrError, VaultLocation,
+    BackupError, ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError,
+    EditVaultError, EntryEditError, ImportIconError, MergeFileError, NewKeyError, OpenVaultError,
+    SaveVaultError, StorageError, TotpQrError, VaultLocation,
 };
 use serde::Serialize;
 use specta::Type;
@@ -328,6 +328,37 @@ impl From<MergeFileError> for ApiError {
             )
             .with_detail(reason),
             MergeFileError::Open(error) => error.into(),
+        }
+    }
+}
+
+impl From<BackupError> for ApiError {
+    /// A copy is written on this machine, so a detail is the OS's text for the file it couldn't
+    /// write, never a server's (ADR 0004 update 2026-12-20). Nothing secret is in it.
+    fn from(error: BackupError) -> Self {
+        match error {
+            BackupError::VaultNotOpen => Self::new(
+                ErrorKind::NotFound,
+                "The Vault locked or closed before the copy was written, so nothing was written.",
+            ),
+            BackupError::OwnVaultFile => Self::invalid(
+                "This is the Vault's own Vault file. Choose another file to save the copy to.",
+            ),
+            BackupError::OpenVaultFile => Self::invalid(
+                "This is the Vault file of an open Vault. Choose another file to save the copy to.",
+            ),
+            BackupError::Group(EditError::InRecycleBin) => {
+                Self::invalid("The Recycle Bin can't be copied on its own. Choose another Group.")
+            }
+            BackupError::Group(_) => Self::not_found(),
+            BackupError::Encrypt(error) => {
+                Self::new(ErrorKind::Io, "The copy could not be encrypted.")
+                    .with_detail(error.to_string())
+            }
+            BackupError::Storage(error) => {
+                Self::new(ErrorKind::Io, "The copy could not be written.")
+                    .with_detail(storage_detail(&error))
+            }
         }
     }
 }

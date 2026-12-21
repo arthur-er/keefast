@@ -568,6 +568,25 @@ export const commands = {
 	 *  working: it still sends the name the Pairing was made with. Names are unique in a Vault.
 	 */
 	renamePairing: (vault: VaultId, name: string, to: string) => typedError<null, ApiError>(__TAURI_INVOKE("rename_pairing", { vault, name, to })),
+	/**
+	 *  Asks the user where to save a copy of an open Vault, or of its Group `group`, starting next
+	 *  to its Vault file with a name made from the Vault's (and the Group's).
+	 */
+	chooseVaultCopyFile: (vault: VaultId, format: CopyFormat, group: string | null) => typedError<string | null, ApiError>(__TAURI_INVOKE("choose_vault_copy_file", { vault, format, group })),
+	/**
+	 *  Writes an encrypted copy of an open Vault, or with `group` of that Group alone, to `path`
+	 *  on this machine: the Vault as it is in memory, unsaved changes included, encrypted with its
+	 *  Master key and encryption settings, deriving the key off the main thread. The open Vault
+	 *  keeps its own Vault file and unsaved changes. An open Vault's file is refused as `path`, and
+	 *  a Vault that locks before the copy is written writes nothing.
+	 */
+	saveVaultCopy: (vault: VaultId, path: string, group: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("save_vault_copy", { vault, path, group })),
+	/**
+	 *  Writes an open Vault's Entries outside the Recycle Bin, unencrypted, to `path` on this
+	 *  machine: as a CSV in Bitwarden's layout, or as a printable emergency sheet. The UI asks the
+	 *  user first. An open Vault's file is refused as `path`.
+	 */
+	exportVault: (vault: VaultId, path: string, format: UnencryptedFormat) => typedError<null, ApiError>(__TAURI_INVOKE("export_vault", { vault, path, format })),
 	getAgentSettings: (vault: VaultId) => typedError<AgentSettingsView, ApiError>(__TAURI_INVOKE("get_agent_settings", { vault })),
 	/**  Makes the Group the Vault's Agent group, which holds each pairing's own subgroup. */
 	setAgentGroup: (vault: VaultId, group: GroupId) => typedError<null, ApiError>(__TAURI_INVOKE("set_agent_group", { vault, group })),
@@ -1197,6 +1216,15 @@ export type Copied = {
 	 */
 	clearsInSeconds: number | null,
 };
+
+/**  What a copy of a Vault is written as. */
+export type CopyFormat = 
+/**  An encrypted Vault file, with the Vault's Master key. */
+"kdbx" | 
+/**  Unencrypted, in Bitwarden's CSV layout. */
+"csv" | 
+/**  Unencrypted, a printable HTML page. */
+"emergencySheet";
 
 /**  The field of an Entry to copy. */
 export type CopyTarget = { kind: "username" } | { kind: "password" } | { kind: "url" } | 
@@ -2531,6 +2559,9 @@ export type TotpState = "none" | "set" |
  *  `get_totp_code`.
  */
 export type TotpView = { status: "ready"; digits: number; period: number; algorithm: TotpAlgorithmChoice; steam: boolean } | { status: "unreadable"; reason: string };
+
+/**  The unencrypted copies. */
+export type UnencryptedFormat = "csv" | "emergencySheet";
 
 /**  A Vault with unsaved changes, as quitting asks about it. */
 export type UnsavedVault = {
