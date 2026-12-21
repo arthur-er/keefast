@@ -142,6 +142,10 @@ _Avoid_: System tray icon, status icon, menu bar
 keefast registered with the OS to start, hidden, when the user logs in: in the Tray when Close to tray is on and there is a Tray, else minimized. It never unlocks a Vault.
 _Avoid_: Autostart, launch at login, run at startup
 
+**Global shortcut**:
+Keys that run something in keefast from any app, even with its window hidden in the Tray: Show / hide keefast, and Lock all Vaults. Off until the user turns one on in General Settings. Registered with the OS on Windows, macOS and X11, and asked of the desktop portal on Wayland, where the desktop decides the keys. Never unlocks a Vault, and never has the keys of keefast's own shortcuts, which work only in its window.
+_Avoid_: Hotkey, system shortcut, global hotkey
+
 **Update**:
 A newer keefast release, offered to the user once keefast finds it in GitHub's latest published release and installed only when they say so. It is signed with keefast's update key; the AppImage and the Windows installer's install update themselves and restart, other installs are pointed at the release's page. keefast checks for one daily only once the user has agreed to it.
 _Avoid_: Upgrade, auto-update, patch
