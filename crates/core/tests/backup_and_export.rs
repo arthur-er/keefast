@@ -4,7 +4,7 @@
 
 use keefast_core::{
     Attachment, CompositeKey, CustomField, EditError, Entry, EntryColor, EntryFields, Group,
-    GroupId, Timestamp, Totp, TotpAlgorithm, Vault,
+    GroupId, ImportFormat, Timestamp, Totp, TotpAlgorithm, Vault, is_totp_field, parse_import,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -361,7 +361,7 @@ fn the_csv_quotes_commas_quotes_and_line_breaks_so_they_read_back_as_written() {
 }
 
 #[test]
-fn a_custom_field_bitwarden_would_misread_goes_to_the_notes_instead() {
+fn a_custom_field_an_import_would_misread_goes_to_the_notes_instead() {
     let mut vault = open(KEEPASSXC_KDBX4);
     let servers = group_named(&vault, "Servers");
     let field = |name: &str, value: &str| CustomField {
@@ -376,6 +376,7 @@ fn a_custom_field_bitwarden_would_misread_goes_to_the_notes_instead() {
             field("PIN", "1234"),
             field("Recovery codes", "one\ntwo"),
             field("Hint", "key: value"),
+            field("Question: first pet", "Rex"),
             field("Empty", ""),
         ],
         ..EntryFields::default()
@@ -392,11 +393,13 @@ fn a_custom_field_bitwarden_would_misread_goes_to_the_notes_instead() {
     assert_eq!(column(&records, row, "fields"), "PIN: 1234\nEmpty: ");
     assert_eq!(
         column(&records, row, "notes"),
-        "Own notes\n\nRecovery codes: one\ntwo\nHint: key: value"
+        "Own notes\n\nRecovery codes: one\ntwo\nHint: key: value\nQuestion: first pet: Rex"
     );
-    // Each line of `fields` splits at its last ": " into what was written, as Bitwarden reads it.
+    // Each line of `fields` splits into what was written at its last ": ", as Bitwarden reads
+    // it, and at its first, as keefast's import does.
     for line in column(&records, row, "fields").split('\n') {
         let (name, value) = line.rsplit_once(": ").unwrap();
+        assert_eq!(line.split_once(": "), Some((name, value)));
         assert!(
             fields
                 .custom_fields
@@ -404,6 +407,139 @@ fn a_custom_field_bitwarden_would_misread_goes_to_the_notes_instead() {
                 .any(|f| f.name == name && f.value.expose_secret() == value)
         );
     }
+}
+
+/// Every Entry outside the Recycle Bin, with the names of the Groups it is in below `group`.
+fn entries_by_path<'a>(vault: &'a Vault, group: &'a Group) -> Vec<(Vec<String>, &'a Entry)> {
+    fn walk<'a>(
+        vault: &Vault,
+        group: &'a Group,
+        path: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, &'a Entry)>,
+    ) {
+        out.extend(group.entries().iter().map(|entry| (path.clone(), entry)));
+        for child in group.groups() {
+            if Some(child.id()) != vault.recycle_bin() {
+                path.push(child.name().to_owned());
+                walk(vault, child, path, out);
+                path.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(vault, group, &mut Vec::new(), &mut out);
+    out
+}
+
+/// An Entry's custom fields but those its other URLs and TOTP settings are kept in, as names
+/// and values.
+fn other_fields(entry: &Entry) -> Vec<(String, String)> {
+    entry
+        .custom_fields()
+        .iter()
+        .filter(|field| !field.name.starts_with("KP2A_URL") && !is_totp_field(&field.name))
+        .map(|field| (field.name.clone(), field.value.expose_secret().to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_csv_reads_back_through_keefasts_bitwarden_import_as_it_was_written() {
+    let mut vault = lived_in_vault();
+    let home = vault
+        .create_group(vault.root().id(), "Home, family", at(1))
+        .unwrap();
+    let bank = vault.create_group(home, "Bank", at(1)).unwrap();
+    let field = |name: &str, value: &str, protected: bool| CustomField {
+        name: name.into(),
+        value: SecretString::from(value),
+        protected,
+    };
+    let notes = "Line one, with a comma\nLine \"two\"\r\nLine three";
+    let fields = EntryFields {
+        title: "Checking, \"main\"".into(),
+        username: "user,name".into(),
+        password: SecretString::from("p\"a,s\ns"),
+        url: "https://bank.example.com/login".into(),
+        notes: notes.into(),
+        custom_fields: vec![
+            field("PIN", "1234", true),
+            field("Recovery email", "me@example.org", false),
+            field("KP2A_URL_1", "https://app.bank.example.com", false),
+            field("Recovery codes", "one\ntwo", true),
+            field("Hint: old", "x", false),
+            field("Answer", "a: b", false),
+        ],
+        ..EntryFields::default()
+    };
+    let checking = vault.create_entry(bank, &fields, at(2)).unwrap();
+    let totp = Totp::new(
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        TotpAlgorithm::Sha1,
+        6,
+        30,
+    )
+    .unwrap();
+    vault.set_totp(checking, Some(&totp), at(3)).unwrap();
+
+    let csv = vault.bitwarden_csv();
+    let import = parse_import(csv.as_bytes(), ImportFormat::BitwardenCsv).unwrap();
+    assert_eq!(import.skipped, 0);
+    let mut into = open(KEEPASSXC_KDBX4);
+    let imported = into
+        .add_import(into.root().id(), Some("Imported"), &import, at(4))
+        .unwrap();
+    let imported = into.group(imported.groups[0]).unwrap();
+
+    let written = entries_by_path(&vault, vault.root());
+    let read = entries_by_path(&into, imported);
+    assert_eq!(read.len(), written.len());
+    for (path, entry) in &written {
+        let (_, back) = read
+            .iter()
+            .find(|(read_path, back)| read_path == path && back.title() == entry.title())
+            .unwrap_or_else(|| panic!("{} isn't in {path:?}", entry.title()));
+        assert_eq!(back.username(), entry.username());
+        assert_eq!(
+            back.password().expose_secret(),
+            entry.password().expose_secret()
+        );
+        assert_eq!(back.url(), entry.url());
+        assert_eq!(back.additional_urls(), entry.additional_urls());
+        let secret = |entry: &Entry| {
+            entry
+                .totp()
+                .map(|totp| totp.unwrap().secret().expose_secret().to_owned())
+        };
+        assert_eq!(secret(back), secret(entry), "{}", entry.title());
+        if entry.id() != checking {
+            assert_eq!(back.notes(), entry.notes());
+            assert_eq!(other_fields(back), other_fields(entry));
+        }
+    }
+
+    // Groups come back by their paths, a nested one and one with a comma in its name among them.
+    let (path, back) = read
+        .iter()
+        .find(|(_, back)| back.title() == "Checking, \"main\"")
+        .unwrap();
+    assert_eq!(path, &["Home, family", "Bank"]);
+    assert!(
+        read.iter()
+            .any(|(path, back)| { path == &["Work", "Servers"] && back.title() == "Prod DB" })
+    );
+    assert_eq!(back.additional_urls(), ["https://app.bank.example.com"]);
+    // Single-line custom fields come back as fields; the others in the notes, after a blank line.
+    assert_eq!(
+        other_fields(back),
+        [
+            ("PIN".to_owned(), "1234".to_owned()),
+            ("Recovery email".to_owned(), "me@example.org".to_owned()),
+        ]
+    );
+    assert_eq!(
+        back.notes(),
+        format!("{notes}\n\nRecovery codes: one\ntwo\nHint: old: x\nAnswer: a: b")
+    );
 }
 
 #[test]

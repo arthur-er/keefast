@@ -25,9 +25,10 @@ impl Vault {
     ///   field, as Bitwarden reads it.
     /// - `login_totp` is the TOTP settings as an `otpauth://` URI.
     /// - `fields` is the other custom fields, one `name: value` line each, protected or not.
-    ///   Bitwarden reads each line up to its last `": "`, so a field whose value holds a line
-    ///   break or `": "` wouldn't read back: it goes at the end of `notes` instead, after a
-    ///   blank line, as Bitwarden's own importers put such values.
+    ///   Bitwarden splits each line at its last `": "` and keefast's import at its first, so a
+    ///   field whose name or value holds a line break or `": "` wouldn't read back: it goes at
+    ///   the end of `notes` instead, after a blank line, as Bitwarden's own importers put such
+    ///   values.
     ///
     /// Records end in CRLF; a value holding a comma, a quote or a line break is quoted.
     pub fn bitwarden_csv(&self) -> Zeroizing<String> {
@@ -219,10 +220,13 @@ fn other_fields(entry: &Entry) -> impl Iterator<Item = (&str, &str)> {
         .map(|field| (field.name.as_str(), field.value.expose_secret()))
 }
 
-/// Whether Bitwarden reads `name: value` back as it was from one line of `fields`: it splits
-/// the column at line breaks, and each line at its last `": "`.
+/// Whether `name: value` reads back as it was from one line of `fields`: Bitwarden and keefast
+/// split the column at line breaks, then each line at a `": "`, Bitwarden's last and keefast's
+/// first.
 fn fits_a_fields_line(name: &str, value: &str) -> bool {
-    !name.contains(['\n', '\r']) && !value.contains(['\n', '\r']) && !value.contains(": ")
+    [name, value]
+        .iter()
+        .all(|text| !text.contains(['\n', '\r']) && !text.contains(": "))
 }
 
 /// Text that holds secrets: wiped when dropped, and as it grows, since the buffer it outgrows is
