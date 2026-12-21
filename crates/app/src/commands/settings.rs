@@ -6,7 +6,10 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use keefast_core::{EntryOrder, EntrySort};
-use keefast_workspace::{Browser, EntryListOrder, PaneWidths, ThemeSetting, Workspace};
+use keefast_plugins::Combo;
+use keefast_workspace::{
+    Browser, EntryListOrder, GlobalShortcut, PaneWidths, ThemeSetting, Workspace,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
@@ -17,6 +20,7 @@ use super::generator::GeneratorOptions;
 use crate::core::AppCore;
 use crate::dto::GroupId;
 use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::global_shortcuts::{self, GlobalShortcutKeys, Registration, Support};
 use crate::{autostart, browser, shortcuts, tray};
 
 /// This module's commands, as `specta_builder()` registers them for the web UI through
@@ -38,6 +42,7 @@ macro_rules! commands {
             set_entry_list_order,
             set_group_collapsed,
             set_shortcut,
+            set_global_shortcut,
             get_start_on_boot,
             set_start_on_boot,
             set_check_for_updates,
@@ -134,6 +139,134 @@ pub struct BrowserStatus {
     pub browsers: Vec<String>,
 }
 
+/// One of keefast's Global shortcuts: keys that work in any app (#212).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GlobalShortcutName {
+    /// Shows keefast's window, or hides it when the user is in it.
+    ShowHide,
+    /// Locks every Vault.
+    LockAll,
+}
+
+impl From<GlobalShortcutName> for GlobalShortcut {
+    fn from(name: GlobalShortcutName) -> Self {
+        match name {
+            GlobalShortcutName::ShowHide => Self::ShowHide,
+            GlobalShortcutName::LockAll => Self::LockAll,
+        }
+    }
+}
+
+impl From<GlobalShortcut> for GlobalShortcutName {
+    fn from(shortcut: GlobalShortcut) -> Self {
+        match shortcut {
+            GlobalShortcut::ShowHide => Self::ShowHide,
+            GlobalShortcut::LockAll => Self::LockAll,
+        }
+    }
+}
+
+/// How this desktop lets keefast have Global shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GlobalShortcutSupport {
+    /// keefast registers the keys with the OS: Windows, macOS, X11.
+    Native,
+    /// The desktop portal registers them, and the desktop decides the keys: Wayland.
+    Portal,
+    /// Nothing to register them with: Wayland without the portal.
+    Unsupported,
+}
+
+/// Where a Global shortcut stands with the OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GlobalShortcutState {
+    /// Off: the user hasn't set it.
+    Off,
+    /// Pressing its keys anywhere runs it.
+    Active,
+    /// The desktop is asked, and may be asking the user.
+    Pending,
+    /// It couldn't be registered: `error` says why.
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutStatus {
+    pub name: GlobalShortcutName,
+    /// The keys the user set ("Ctrl Alt K"), or suggested to the desktop; `None` while off.
+    pub keys: Option<String>,
+    /// The keys it is offered with when turned on.
+    pub suggested: String,
+    pub state: GlobalShortcutState,
+    /// Why it couldn't be registered.
+    pub error: Option<String>,
+    /// The keys the desktop gave it through the portal, as the desktop writes them.
+    pub trigger: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutsStatus {
+    pub support: GlobalShortcutSupport,
+    /// Why there are none here, and what to do instead, where unsupported.
+    pub note: Option<String>,
+    /// Show / hide keefast, then Lock all Vaults.
+    pub shortcuts: Vec<GlobalShortcutStatus>,
+}
+
+fn global_shortcuts_status(
+    keys: &GlobalShortcutKeys,
+    workspace: &Workspace,
+) -> GlobalShortcutsStatus {
+    let support = match keys.support() {
+        Support::Native => GlobalShortcutSupport::Native,
+        Support::Portal => GlobalShortcutSupport::Portal,
+        Support::Unsupported => GlobalShortcutSupport::Unsupported,
+    };
+    let shortcuts = keys
+        .status(workspace.global_shortcuts())
+        .into_iter()
+        .map(|status| {
+            let (state, error, trigger) = match (&status.keys, status.registration) {
+                (None, _) => (GlobalShortcutState::Off, None, None),
+                (Some(_), None) => (
+                    GlobalShortcutState::Failed,
+                    Some(global_shortcuts::UNSUPPORTED_NOTE.to_owned()),
+                    None,
+                ),
+                (Some(_), Some(Registration::Active)) => (GlobalShortcutState::Active, None, None),
+                (Some(_), Some(Registration::Pending)) => {
+                    (GlobalShortcutState::Pending, None, None)
+                }
+                (Some(_), Some(Registration::ByDesktop(trigger))) => {
+                    (GlobalShortcutState::Active, None, Some(trigger))
+                }
+                (Some(_), Some(Registration::Failed(why))) => {
+                    (GlobalShortcutState::Failed, Some(why), None)
+                }
+            };
+            GlobalShortcutStatus {
+                name: status.shortcut.into(),
+                keys: status.keys,
+                suggested: global_shortcuts::suggested_keys(status.shortcut).to_owned(),
+                state,
+                error,
+                trigger,
+            }
+        })
+        .collect();
+    GlobalShortcutsStatus {
+        support,
+        note: (support == GlobalShortcutSupport::Unsupported)
+            .then(|| global_shortcuts::UNSUPPORTED_NOTE.to_owned()),
+        shortcuts,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -163,6 +296,9 @@ pub struct AppSettings {
     pub check_for_updates: Option<bool>,
     /// Whether the Key file that last unlocked each recent Vault file is offered again.
     pub remember_key_files: bool,
+    /// Keys that work in any app, off until the user sets them, and whether this desktop has
+    /// them.
+    pub global_shortcuts: GlobalShortcutsStatus,
     /// Why the app config couldn't be read or saved, if it couldn't.
     pub config_error: Option<String>,
 }
@@ -238,7 +374,10 @@ fn browser_status(core: &AppCore, workspace: &Workspace) -> BrowserStatus {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
+pub async fn get_settings(
+    core: Core<'_>,
+    global: tauri::State<'_, GlobalShortcutKeys>,
+) -> ApiResult<AppSettings> {
     Ok(core.read(|workspace| {
         let widths = workspace.pane_widths();
         AppSettings {
@@ -265,6 +404,7 @@ pub async fn get_settings(core: Core<'_>) -> ApiResult<AppSettings> {
             tray_available: tray::tray_available(),
             check_for_updates: workspace.check_for_updates(),
             remember_key_files: workspace.remember_key_files(),
+            global_shortcuts: global_shortcuts_status(&global, workspace),
             config_error: workspace.config_error().map(ToString::to_string),
         }
     }))
@@ -416,7 +556,22 @@ pub async fn set_shortcut(core: Core<'_>, name: String, keys: Option<String>) ->
         core.update(|workspace| workspace.set_shortcut(&name, None));
         return Ok(());
     };
-    let changed = core.read(|workspace| workspace.shortcuts().clone());
+    let (changed, global) = core.read(|workspace| {
+        (
+            workspace.shortcuts().clone(),
+            workspace.global_shortcuts().clone(),
+        )
+    });
+    // A Global shortcut's keys never reach keefast's window: the OS keeps them.
+    if let Some(combo) = Combo::parse(&keys)
+        && let Some(holder) = global_shortcuts::holder(&combo, &global)
+    {
+        return Err(ApiError::invalid(format!(
+            "{} is taken by the global shortcut {}.",
+            global_shortcuts::shown(&combo),
+            global_shortcuts::title(holder)
+        )));
+    }
     let keys = {
         let plugins = core.plugins();
         shortcuts::check(&name, &keys, &changed, |combo| {
@@ -425,6 +580,44 @@ pub async fn set_shortcut(core: Core<'_>, name: String, keys: Option<String>) ->
     };
     core.change_plugins(|_, host| host.reserve_shortcuts(&[&keys]));
     core.update(|workspace| workspace.set_shortcut(&name, Some(vec![keys])));
+    Ok(())
+}
+
+/// Gives Global shortcut `name` these keys ("Ctrl Alt K"), or turns it off with `None`, at once:
+/// its old keys are unregistered, with no restart. Keys that can't be a Global shortcut, that
+/// keefast has already, or that the OS refuses (another app has them) are refused, and the
+/// shortcut keeps the keys it had. Through the desktop portal, the desktop decides the keys: these
+/// are only suggested.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_global_shortcut(
+    core: Core<'_>,
+    global: tauri::State<'_, GlobalShortcutKeys>,
+    name: GlobalShortcutName,
+    keys: Option<String>,
+) -> ApiResult<()> {
+    let shortcut = GlobalShortcut::from(name);
+    let keys = match keys {
+        None => None,
+        Some(keys) => {
+            let (changed, set) = core.read(|workspace| {
+                (
+                    workspace.shortcuts().clone(),
+                    workspace.global_shortcuts().clone(),
+                )
+            });
+            let plugins = core.plugins();
+            Some(global_shortcuts::check(
+                shortcut,
+                &keys,
+                &set,
+                &changed,
+                |combo| plugins.shortcut_holder(combo).map(str::to_owned),
+            )?)
+        }
+    };
+    global.change(shortcut, keys.as_deref())?;
+    core.update(|workspace| workspace.set_global_shortcut(shortcut, keys));
     Ok(())
 }
 

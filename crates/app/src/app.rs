@@ -24,7 +24,7 @@ use crate::drops::{self, Drops};
 use crate::events::{self, AppEvent, Notifier};
 use crate::in_app_agents;
 use crate::window_state::{self, Raised, WindowTracker};
-use crate::{background, browser, icon_protocol, tray, updates};
+use crate::{background, browser, global_shortcuts, icon_protocol, tray, updates};
 
 /// The label of keefast's one window, as `tauri.conf.json` names it.
 pub const MAIN_WINDOW: &str = "main";
@@ -249,6 +249,12 @@ pub fn run(args: Args) {
     // Linux writes its own Start on boot entry (see `autostart`).
     #[cfg(not(target_os = "linux"))]
     let app = app.plugin(autostart::plugin());
+    // Where keefast registers Global shortcuts with the OS itself; Wayland's portal needs none.
+    let shortcut_support = global_shortcuts::detect();
+    let app = match global_shortcuts::plugin(shortcut_support) {
+        Some(plugin) => app.plugin(plugin),
+        None => app,
+    };
     let app = app
         .manage(Connecting::default())
         .manage(WindowTracker::default())
@@ -275,6 +281,7 @@ pub fn run(args: Args) {
             // tray is turned on.
             tray::check_tray();
             tray::sync(&handle, core.read(Workspace::close_to_tray));
+            global_shortcuts::start(&handle, &core, shortcut_support);
             background::start(&core);
             install_agent_command();
             if let Some(file) = AgentHosts::file_in_os_config_dir() {

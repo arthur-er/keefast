@@ -17,6 +17,7 @@ mod drops;
 mod dto;
 mod error;
 mod events;
+mod global_shortcuts;
 mod icon_protocol;
 mod in_app_agents;
 mod merge_notice;

@@ -32,6 +32,10 @@ export type MockScene =
   | "browserHiddenGroup"
   | "configError"
   | "noTray"
+  | "globalShortcuts"
+  | "globalShortcuts-taken"
+  | "globalShortcuts-portal"
+  | "globalShortcuts-unsupported"
   | "launched"
   | "keyFileRemembered"
   | "closeUnsaved"
@@ -452,6 +456,22 @@ export function createSimulate(ctx: MockContext) {
         break;
       case "noTray":
         ctx.state.trayAvailable = false;
+        break;
+      // Both Global shortcuts on; or Show / hide on keys another app had at startup; or on
+      // Wayland, through the portal or with none.
+      case "globalShortcuts":
+        ctx.state.globalShortcuts = { showHide: "Ctrl Alt K", lockAll: "Ctrl Alt Shift L" };
+        break;
+      case "globalShortcuts-taken":
+        ctx.state.globalShortcuts = { showHide: "Ctrl Alt T" };
+        ctx.state.globalShortcutErrors = { showHide: "Ctrl Alt T is taken by another app or by your desktop." };
+        break;
+      case "globalShortcuts-portal":
+        ctx.state.globalShortcutSupport = "portal";
+        ctx.state.globalShortcuts = { showHide: "Ctrl Alt K" };
+        break;
+      case "globalShortcuts-unsupported":
+        ctx.state.globalShortcutSupport = "unsupported";
         break;
       case "launched":
         // keefast was launched again, naming a Vault file (ADR 0013).

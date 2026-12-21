@@ -464,6 +464,14 @@ export const commands = {
 	 */
 	setShortcut: (name: string, keys: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("set_shortcut", { name, keys })),
 	/**
+	 *  Gives Global shortcut `name` these keys ("Ctrl Alt K"), or turns it off with `None`, at once:
+	 *  its old keys are unregistered, with no restart. Keys that can't be a Global shortcut, that
+	 *  keefast has already, or that the OS refuses (another app has them) are refused, and the
+	 *  shortcut keeps the keys it had. Through the desktop portal, the desktop decides the keys: these
+	 *  are only suggested.
+	 */
+	setGlobalShortcut: (name: GlobalShortcutName, keys: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("set_global_shortcut", { name, keys })),
+	/**
 	 *  Whether keefast starts when the user logs in, as the OS has it registered now: there is no
 	 *  setting for it, so an entry removed by hand reads as off.
 	 */
@@ -1049,6 +1057,11 @@ export type AppSettings = {
 	checkForUpdates: boolean | null,
 	/**  Whether the Key file that last unlocked each recent Vault file is offered again. */
 	rememberKeyFiles: boolean,
+	/**
+	 *  Keys that work in any app, off until the user sets them, and whether this desktop has
+	 *  them.
+	 */
+	globalShortcuts: GlobalShortcutsStatus,
 	/**  Why the app config couldn't be read or saved, if it couldn't. */
 	configError: string | null,
 };
@@ -1676,6 +1689,54 @@ export type GeneratorOptions = {
 	mode: GeneratorModeChoice,
 	characters: CharacterSettings,
 	passphrase: PassphraseSettings,
+};
+
+/**  One of keefast's Global shortcuts: keys that work in any app (#212). */
+export type GlobalShortcutName = 
+/**  Shows keefast's window, or hides it when the user is in it. */
+"showHide" | 
+/**  Locks every Vault. */
+"lockAll";
+
+/**  Where a Global shortcut stands with the OS. */
+export type GlobalShortcutState = 
+/**  Off: the user hasn't set it. */
+"off" | 
+/**  Pressing its keys anywhere runs it. */
+"active" | 
+/**  The desktop is asked, and may be asking the user. */
+"pending" | 
+/**  It couldn't be registered: `error` says why. */
+"failed";
+
+export type GlobalShortcutStatus = {
+	name: GlobalShortcutName,
+	/**  The keys the user set ("Ctrl Alt K"), or suggested to the desktop; `None` while off. */
+	keys: string | null,
+	/**  The keys it is offered with when turned on. */
+	suggested: string,
+	state: GlobalShortcutState,
+	/**  Why it couldn't be registered. */
+	error: string | null,
+	/**  The keys the desktop gave it through the portal, as the desktop writes them. */
+	trigger: string | null,
+};
+
+/**  How this desktop lets keefast have Global shortcuts. */
+export type GlobalShortcutSupport = 
+/**  keefast registers the keys with the OS: Windows, macOS, X11. */
+"native" | 
+/**  The desktop portal registers them, and the desktop decides the keys: Wayland. */
+"portal" | 
+/**  Nothing to register them with: Wayland without the portal. */
+"unsupported";
+
+export type GlobalShortcutsStatus = {
+	support: GlobalShortcutSupport,
+	/**  Why there are none here, and what to do instead, where unsupported. */
+	note: string | null,
+	/**  Show / hide keefast, then Lock all Vaults. */
+	shortcuts: GlobalShortcutStatus[],
 };
 
 /**  A Group, by its UUID in hex. Unique within its Vault. */

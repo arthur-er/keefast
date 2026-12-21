@@ -130,6 +130,9 @@ tauri-build = "2.7"
 tauri-plugin-autostart = "2.7"
 auto-launch = "0.6"
 tauri-plugin-dialog = "2.8"
+# Global shortcuts on Windows, macOS and X11 (crates/app/src/global_shortcuts.rs); Wayland goes
+# through the desktop portal over zbus instead.
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2.7"
 tauri-plugin-single-instance = "2"
 # In-app updates (crates/app/src/updates.rs, ADR 0014): checks, verifies and installs signed releases.

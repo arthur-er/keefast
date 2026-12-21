@@ -1,0 +1,1238 @@
+//! Global shortcuts (#212): keys that work in any app, even with keefast's window hidden in the
+//! Tray. "Show / hide keefast" brings the window to the front, or hides it when the user is in
+//! it; "Lock all Vaults" locks every Vault. Both are off until the user sets them in General
+//! Settings, and neither ever unlocks a Vault: showing the window shows whatever it shows, a
+//! locked Vault's card among them (ADR 0013).
+//!
+//! They are not keefast's own shortcuts (`shortcuts.rs`, `useShortcut` in the UI), which work
+//! only in its window: a key can't be both, so each kind refuses the other's keys.
+//!
+//! How keys are registered depends on the desktop, as the Tray does (`tray.rs`):
+//! - Windows, macOS and X11 register them with the OS through `tauri-plugin-global-shortcut`.
+//! - Wayland gives no app other apps' keys. Where the compositor serves the desktop portal's
+//!   GlobalShortcuts (KDE, GNOME 48, Hyprland…), keefast asks it over D-Bus, and the desktop
+//!   decides the keys, keefast's only suggested: the settings show the keys it gave.
+//! - Elsewhere (Wayland without the portal), the settings say why there are none, and how to get
+//!   the window from anywhere all the same: a key that runs keefast, which brings the running
+//!   one to the front.
+//!
+//! Registering goes through [`Registrar`], so what keefast registers, and what a press does, is
+//! tested without the OS.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use keefast_plugins::Combo;
+use keefast_plugins::shortcut::TEXT_KEYS;
+use keefast_workspace::{GlobalShortcut, GlobalShortcuts, Workspace};
+use tauri::{AppHandle, Manager};
+
+use crate::app::{self, MAIN_WINDOW};
+use crate::core::AppCore;
+use crate::error::ApiError;
+use crate::window_state::{self, TrayClick};
+use crate::{shortcuts, tray};
+
+/// The keys a Global shortcut is offered with when the user turns it on. Neither is a common
+/// desktop shortcut: Ctrl Alt L locks the screen on some desktops, Ctrl Alt T opens a terminal.
+pub fn suggested_keys(shortcut: GlobalShortcut) -> &'static str {
+    match shortcut {
+        GlobalShortcut::ShowHide => "Ctrl Alt K",
+        GlobalShortcut::LockAll => "Ctrl Alt Shift L",
+    }
+}
+
+/// The Global shortcut's name to the UI and to the desktop portal.
+pub fn id(shortcut: GlobalShortcut) -> &'static str {
+    match shortcut {
+        GlobalShortcut::ShowHide => "showHide",
+        GlobalShortcut::LockAll => "lockAll",
+    }
+}
+
+/// What the Global shortcut does, as the desktop shows it.
+pub fn title(shortcut: GlobalShortcut) -> &'static str {
+    match shortcut {
+        GlobalShortcut::ShowHide => "Show / hide keefast",
+        GlobalShortcut::LockAll => "Lock all Vaults",
+    }
+}
+
+fn by_id(id: &str) -> Option<GlobalShortcut> {
+    GlobalShortcut::ALL
+        .into_iter()
+        .find(|&shortcut| self::id(shortcut) == id)
+}
+
+/// The keys a Global shortcut may have, as a combo's key (`Combo::key`), the OS hotkey's
+/// (`tauri-plugin-global-shortcut`'s accelerators) and the desktop portal's (an XKB keysym).
+/// Letters, digits and function keys come on top.
+const NAMED_KEYS: &[(&str, &str, &str)] = &[
+    ("space", "Space", "space"),
+    ("home", "Home", "Home"),
+    ("end", "End", "End"),
+    ("insert", "Insert", "Insert"),
+    ("delete", "Delete", "Delete"),
+    ("pageup", "PageUp", "Page_Up"),
+    ("pagedown", "PageDown", "Page_Down"),
+    ("arrowup", "ArrowUp", "Up"),
+    ("arrowdown", "ArrowDown", "Down"),
+    ("arrowleft", "ArrowLeft", "Left"),
+    ("arrowright", "ArrowRight", "Right"),
+];
+
+/// The combo's key as the OS hotkey's and the portal's, if a Global shortcut may have it.
+fn key_names(key: &str) -> Option<(String, String)> {
+    let mut chars = key.chars();
+    if let (Some(char), None) = (chars.next(), chars.next())
+        && (char.is_ascii_lowercase() || char.is_ascii_digit())
+    {
+        return Some((char.to_ascii_uppercase().to_string(), char.to_string()));
+    }
+    if let Some(number) = key.strip_prefix('f')
+        && let Ok(number) = number.parse::<u8>()
+        && (1..=24).contains(&number)
+    {
+        return Some((format!("F{number}"), format!("F{number}")));
+    }
+    NAMED_KEYS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+        .map(|(_, os, keysym)| ((*os).to_owned(), (*keysym).to_owned()))
+}
+
+/// The combo as `tauri-plugin-global-shortcut` reads it: "Ctrl+Alt+K".
+pub fn accelerator(combo: &Combo) -> Option<String> {
+    let (key, _) = key_names(&combo.key)?;
+    let mut parts = Vec::new();
+    for (on, name) in [
+        (combo.ctrl, "Ctrl"),
+        (combo.alt, "Alt"),
+        (combo.shift, "Shift"),
+        (combo.meta, "Super"),
+    ] {
+        if on {
+            parts.push(name.to_owned());
+        }
+    }
+    parts.push(key);
+    Some(parts.join("+"))
+}
+
+/// The combo as the settings write it: "Ctrl Alt K", "Ctrl Alt F5", "Super PageUp".
+pub fn shown(combo: &Combo) -> String {
+    accelerator(combo).map_or_else(|| combo.to_string(), |keys| keys.replace('+', " "))
+}
+
+/// The combo as the desktop portal's preferred trigger (the XDG shortcuts specification):
+/// "CTRL+ALT+k".
+pub fn portal_trigger(combo: &Combo) -> Option<String> {
+    let (_, key) = key_names(&combo.key)?;
+    let mut parts = Vec::new();
+    for (on, name) in [
+        (combo.ctrl, "CTRL"),
+        (combo.alt, "ALT"),
+        (combo.shift, "SHIFT"),
+        (combo.meta, "LOGO"),
+    ] {
+        if on {
+            parts.push(name.to_owned());
+        }
+    }
+    parts.push(key);
+    Some(parts.join("+"))
+}
+
+/// Why a Global shortcut can't have the keys the user pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlobalRefusal {
+    /// Not keys at all, or a key the OS can't take for a Global shortcut.
+    Invalid(String),
+    /// Without Ctrl, Alt or Super, the keys would be taken from typing in every app.
+    NeedsModifier(String),
+    /// Every app's text fields have it: copy, paste, undo…
+    TextKey(String),
+    /// One of keefast's own shortcuts has it.
+    Keefast(String),
+    /// A running Plugin's command has it.
+    Plugin { shortcut: String, plugin: String },
+    /// keefast's other Global shortcut has it.
+    OtherGlobal { keys: String, other: GlobalShortcut },
+}
+
+impl From<GlobalRefusal> for ApiError {
+    fn from(refusal: GlobalRefusal) -> Self {
+        Self::invalid(match refusal {
+            GlobalRefusal::Invalid(keys) => format!("{keys} can't be a global shortcut."),
+            GlobalRefusal::NeedsModifier(keys) => format!(
+                "{keys} would stop that key working in every other app: add Ctrl, Alt or Super."
+            ),
+            GlobalRefusal::TextKey(keys) => {
+                format!("{keys} is taken by text fields in every app (copy, paste, undo…).")
+            }
+            GlobalRefusal::Keefast(keys) => {
+                format!("{keys} is one of keefast's own shortcuts, in its window.")
+            }
+            GlobalRefusal::Plugin { shortcut, plugin } => {
+                format!("{shortcut} is taken by the {plugin} Plugin.")
+            }
+            GlobalRefusal::OtherGlobal { keys, other } => {
+                format!("{keys} is taken by {}.", title(other))
+            }
+        })
+    }
+}
+
+/// Checks that Global shortcut `shortcut` can have `keys` ("Ctrl Alt K"): keys the OS can take
+/// for one, with a modifier, which neither text fields, keefast's own shortcuts (`changed`, the
+/// keys the user gave them), a running Plugin's command (`plugin_holder`) nor the other Global
+/// shortcut have. The keys as they are to be kept.
+pub fn check(
+    shortcut: GlobalShortcut,
+    keys: &str,
+    global: &GlobalShortcuts,
+    changed: &BTreeMap<String, Vec<String>>,
+    plugin_holder: impl Fn(&Combo) -> Option<String>,
+) -> Result<String, GlobalRefusal> {
+    let keys = keys.trim();
+    let combo = Combo::parse(keys)
+        .filter(|combo| accelerator(combo).is_some())
+        .ok_or_else(|| GlobalRefusal::Invalid(keys.to_owned()))?;
+    let shown = shown(&combo);
+    if !(combo.ctrl || combo.alt || combo.meta) {
+        return Err(GlobalRefusal::NeedsModifier(shown));
+    }
+    let same = |text: &str| Combo::parse(text).as_ref() == Some(&combo);
+    if TEXT_KEYS.iter().any(|text| same(text)) {
+        return Err(GlobalRefusal::TextKey(shown));
+    }
+    let own = shortcuts::effective(changed);
+    if own.values().flatten().any(|keys| same(keys)) {
+        return Err(GlobalRefusal::Keefast(shown));
+    }
+    if let Some(plugin) = plugin_holder(&combo) {
+        return Err(GlobalRefusal::Plugin {
+            shortcut: shown,
+            plugin,
+        });
+    }
+    if let Some((other, _)) = global
+        .on()
+        .find(|&(other, keys)| other != shortcut && same(keys))
+    {
+        return Err(GlobalRefusal::OtherGlobal { keys: shown, other });
+    }
+    Ok(keys.to_owned())
+}
+
+/// The Global shortcut that has `combo`, if one does: keefast's own shortcuts can't have its
+/// keys.
+pub fn holder(combo: &Combo, global: &GlobalShortcuts) -> Option<GlobalShortcut> {
+    global
+        .on()
+        .find(|(_, keys)| Combo::parse(keys).as_ref() == Some(combo))
+        .map(|(shortcut, _)| shortcut)
+}
+
+/// How this desktop lets keefast have Global shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// keefast registers the keys with the OS: Windows, macOS, X11.
+    Native,
+    /// The desktop portal registers them, and the desktop decides the keys: Wayland.
+    Portal,
+    /// There is nothing to register them with: Wayland without the portal.
+    Unsupported,
+}
+
+/// What keefast knows of the Linux desktop it runs on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Desktop {
+    /// A Wayland session: X11's grabs then only see keys pressed in X11 windows.
+    pub wayland: bool,
+    /// An X11 display to grab keys on.
+    pub x11: bool,
+    /// Whether the desktop portal serves GlobalShortcuts. Asked only on Wayland.
+    pub portal: bool,
+}
+
+/// How a Linux desktop lets keefast have Global shortcuts.
+pub fn support(desktop: Desktop) -> Support {
+    if desktop.wayland {
+        if desktop.portal {
+            Support::Portal
+        } else {
+            Support::Unsupported
+        }
+    } else if desktop.x11 {
+        Support::Native
+    } else {
+        Support::Unsupported
+    }
+}
+
+/// Why there are no Global shortcuts here, and how to get keefast's window from anywhere anyway.
+pub const UNSUPPORTED_NOTE: &str = "Your desktop doesn't let apps have global shortcuts (Wayland \
+     without the desktop portal's GlobalShortcuts). To show keefast from anywhere, bind keys to \
+     run keefast in your desktop's keyboard settings: the running keefast comes to the front.";
+
+/// Where a Global shortcut stands with the OS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    /// Pressing the keys anywhere runs it.
+    Active,
+    /// The desktop portal is asked; the user may be choosing keys in the desktop's dialog.
+    Pending,
+    /// The desktop gave it these keys, as it describes them ("Ctrl+Alt+K"), through the portal.
+    ByDesktop(String),
+    /// It couldn't be registered: why, for the user.
+    Failed(String),
+}
+
+/// Registers Global shortcuts with the OS, or with a fake in tests.
+pub trait Registrar: Send {
+    /// Registers `combo` so pressing it anywhere runs `shortcut`; `Err` says why the OS refused,
+    /// for the user.
+    fn register(&mut self, shortcut: GlobalShortcut, combo: &Combo)
+    -> Result<Registration, String>;
+
+    fn unregister(&mut self, shortcut: GlobalShortcut, combo: &Combo);
+
+    /// Called after a round of changes: the portal binds them all at once.
+    fn commit(&mut self) {}
+}
+
+/// A Global shortcut keefast has registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Registered {
+    combo: Combo,
+    registration: Registration,
+}
+
+/// The Global shortcuts keefast registered, kept in step with the app config: managed by the
+/// Tauri app.
+pub struct GlobalShortcutKeys {
+    support: Support,
+    state: Mutex<Keys>,
+}
+
+struct Keys {
+    registrar: Option<Box<dyn Registrar>>,
+    registered: BTreeMap<GlobalShortcut, Registered>,
+}
+
+/// How one Global shortcut stands, for the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub shortcut: GlobalShortcut,
+    /// Its keys, `None` while off.
+    pub keys: Option<String>,
+    /// `None` while off, or where Global shortcuts can't be had.
+    pub registration: Option<Registration>,
+}
+
+impl GlobalShortcutKeys {
+    /// Global shortcuts registered with `registrar`; `None` where the desktop has nothing to
+    /// register them with.
+    pub fn new(support: Support, registrar: Option<Box<dyn Registrar>>) -> Self {
+        Self {
+            support,
+            state: Mutex::new(Keys {
+                registrar,
+                registered: BTreeMap::new(),
+            }),
+        }
+    }
+
+    pub fn support(&self) -> Support {
+        self.support
+    }
+
+    fn state(&self) -> MutexGuard<'_, Keys> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Registers the Global shortcuts the app config has on, as at startup. One the OS refuses
+    /// says why in the settings.
+    pub fn apply(&self, global: &GlobalShortcuts) {
+        let mut state = self.state();
+        let Keys {
+            registrar,
+            registered,
+        } = &mut *state;
+        let Some(registrar) = registrar else {
+            return;
+        };
+        for shortcut in GlobalShortcut::ALL {
+            let wanted = global.get(shortcut).and_then(Combo::parse);
+            if registered.get(&shortcut).map(|r| &r.combo) == wanted.as_ref() {
+                continue;
+            }
+            if let Some(old) = registered.remove(&shortcut) {
+                registrar.unregister(shortcut, &old.combo);
+            }
+            if let Some(combo) = wanted {
+                let registration = registrar
+                    .register(shortcut, &combo)
+                    .unwrap_or_else(Registration::Failed);
+                registered.insert(
+                    shortcut,
+                    Registered {
+                        combo,
+                        registration,
+                    },
+                );
+            }
+        }
+        registrar.commit();
+    }
+
+    /// Gives Global shortcut `shortcut` the keys `keys`, or turns it off with `None`, at once:
+    /// the keys it had are unregistered first. When the OS refuses the new keys, the old ones
+    /// are registered again and the error says why.
+    pub fn change(&self, shortcut: GlobalShortcut, keys: Option<&str>) -> Result<(), ApiError> {
+        let mut state = self.state();
+        let Keys {
+            registrar,
+            registered,
+        } = &mut *state;
+        let wanted = keys.and_then(Combo::parse);
+        let Some(registrar) = registrar else {
+            return match wanted {
+                Some(_) => Err(ApiError::invalid(UNSUPPORTED_NOTE)),
+                None => Ok(()),
+            };
+        };
+        let old = registered.remove(&shortcut);
+        if let Some(old) = &old {
+            registrar.unregister(shortcut, &old.combo);
+        }
+        let Some(combo) = wanted else {
+            registrar.commit();
+            return Ok(());
+        };
+        match registrar.register(shortcut, &combo) {
+            Ok(registration) => {
+                registered.insert(
+                    shortcut,
+                    Registered {
+                        combo,
+                        registration,
+                    },
+                );
+                registrar.commit();
+                Ok(())
+            }
+            Err(why) => {
+                if let Some(old) = old {
+                    let registration = registrar
+                        .register(shortcut, &old.combo)
+                        .unwrap_or_else(Registration::Failed);
+                    registered.insert(
+                        shortcut,
+                        Registered {
+                            registration,
+                            ..old
+                        },
+                    );
+                }
+                registrar.commit();
+                Err(ApiError::invalid(why))
+            }
+        }
+    }
+
+    /// The desktop portal answered for `shortcut`: what it gave it, or why not.
+    pub fn bound(&self, shortcut: GlobalShortcut, registration: Registration) {
+        if let Some(registered) = self.state().registered.get_mut(&shortcut) {
+            registered.registration = registration;
+        }
+    }
+
+    /// How each Global shortcut stands, with its keys as the app config has them.
+    pub fn status(&self, global: &GlobalShortcuts) -> Vec<Status> {
+        let state = self.state();
+        GlobalShortcut::ALL
+            .into_iter()
+            .map(|shortcut| {
+                let keys = global.get(shortcut).map(str::to_owned);
+                let registration = keys.as_ref().and_then(|_| {
+                    let registered = state.registered.get(&shortcut)?;
+                    Some(registered.registration.clone())
+                });
+                Status {
+                    shortcut,
+                    keys,
+                    registration,
+                }
+            })
+            .collect()
+    }
+}
+
+/// What the window looks like when a Global shortcut is pressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowSeen {
+    pub visible: bool,
+    pub minimized: bool,
+    pub focused: bool,
+}
+
+/// What pressing a Global shortcut does. There is nothing that unlocks: ADR 0013.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// Shows the window and focuses it, as it is: a locked Vault stays locked.
+    Show,
+    /// Hides the window to the Tray.
+    Hide,
+    /// Minimizes the window, where there is no Tray icon to find it in again.
+    Minimize,
+    /// Locks every Vault, as the Tray's Lock all Vaults does.
+    LockAll,
+}
+
+/// What pressing `shortcut` does, with the window as it is and with or without a Tray icon.
+pub fn press(shortcut: GlobalShortcut, window: WindowSeen, tray_icon: bool) -> Press {
+    match shortcut {
+        GlobalShortcut::LockAll => Press::LockAll,
+        // As a click on the Tray icon, though pressing keys takes no focus from the window.
+        GlobalShortcut::ShowHide => {
+            match window_state::tray_click(window.visible, window.minimized, window.focused, None) {
+                TrayClick::Show => Press::Show,
+                TrayClick::Hide if tray_icon => Press::Hide,
+                TrayClick::Hide => Press::Minimize,
+            }
+        }
+    }
+}
+
+/// What a press does to keefast's window, so [`run`] is tested without one.
+pub trait ShortcutWindow {
+    fn seen(&self) -> WindowSeen;
+    fn show(&self);
+    fn hide(&self);
+    fn minimize(&self);
+}
+
+impl ShortcutWindow for AppHandle {
+    fn seen(&self) -> WindowSeen {
+        let Some(window) = self.get_webview_window(MAIN_WINDOW) else {
+            return WindowSeen::default();
+        };
+        WindowSeen {
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
+            focused: window.is_focused().unwrap_or(false),
+        }
+    }
+
+    fn show(&self) {
+        app::show_main_window(self);
+    }
+
+    fn hide(&self) {
+        tray::hide_to_tray(self);
+    }
+
+    fn minimize(&self) {
+        if let Some(window) = self.get_webview_window(MAIN_WINDOW) {
+            let _ = window.minimize();
+        }
+    }
+}
+
+/// Runs Global shortcut `shortcut`, pressed. Locking with unsaved changes asks in the window
+/// whether to save them first, so it shows.
+pub fn run(core: &Arc<AppCore>, shortcut: GlobalShortcut, window: &impl ShortcutWindow) {
+    let tray_icon = core.read(Workspace::close_to_tray) && tray::tray_available();
+    match press(shortcut, window.seen(), tray_icon) {
+        Press::Show => window.show(),
+        Press::Hide => window.hide(),
+        Press::Minimize => window.minimize(),
+        Press::LockAll => {
+            if tray::lock_all(core) {
+                window.show();
+            }
+        }
+    }
+}
+
+/// A Global shortcut was pressed, in any app.
+fn pressed(app: &AppHandle, shortcut: GlobalShortcut) {
+    if let Some(core) = app.try_state::<Arc<AppCore>>() {
+        run(&core, shortcut, app);
+    }
+}
+
+/// How this desktop lets keefast have Global shortcuts, asked once at startup.
+pub fn detect() -> Support {
+    platform::detect()
+}
+
+/// Adds what registers Global shortcuts with the OS to the app, where keefast does that itself.
+pub fn plugin(support: Support) -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
+    (support == Support::Native).then(|| tauri_plugin_global_shortcut::Builder::new().build())
+}
+
+/// Registers the Global shortcuts the app config has on, with whatever the desktop has to
+/// register them with, and manages them for the settings.
+pub fn start(app: &AppHandle, core: &Arc<AppCore>, support: Support) {
+    let registrar: Option<Box<dyn Registrar>> = match support {
+        Support::Native => Some(Box::new(PluginRegistrar { app: app.clone() })),
+        Support::Portal => platform::portal(app, core),
+        Support::Unsupported => None,
+    };
+    let keys = GlobalShortcutKeys::new(support, registrar);
+    keys.apply(&core.read(|workspace| workspace.global_shortcuts().clone()));
+    app.manage(keys);
+}
+
+/// Registers Global shortcuts with the OS: Windows, macOS, X11.
+struct PluginRegistrar {
+    app: AppHandle,
+}
+
+impl Registrar for PluginRegistrar {
+    fn register(
+        &mut self,
+        shortcut: GlobalShortcut,
+        combo: &Combo,
+    ) -> Result<Registration, String> {
+        use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+        let shown = shown(combo);
+        let refused = || format!("{shown} can't be a global shortcut.");
+        let keys = accelerator(combo).ok_or_else(refused)?;
+        let keys: tauri_plugin_global_shortcut::Shortcut = keys.parse().map_err(|_| refused())?;
+        self.app
+            .global_shortcut()
+            .on_shortcut(keys, move |app, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    pressed(app, shortcut);
+                }
+            })
+            .map(|()| Registration::Active)
+            .map_err(|error| {
+                // Another app has the keys, or the desktop: X11's BadAccess, Windows'
+                // ERROR_HOTKEY_ALREADY_REGISTERED.
+                let error = error.to_string();
+                if error.contains("already registered") {
+                    format!("{shown} is taken by another app or by your desktop.")
+                } else {
+                    format!("{shown} couldn't be set as a global shortcut: {error}")
+                }
+            })
+    }
+
+    fn unregister(&mut self, _: GlobalShortcut, combo: &Combo) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+        if let Some(keys) = accelerator(combo)
+            && let Ok(keys) = keys.parse::<tauri_plugin_global_shortcut::Shortcut>()
+        {
+            let _ = self.app.global_shortcut().unregister(keys);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::sync::Arc;
+
+    use tauri::{AppHandle, Manager};
+
+    use super::portal::{self, PortalEvent};
+    use super::{Desktop, GlobalShortcutKeys, Registrar, Support};
+    use crate::core::AppCore;
+
+    pub fn detect() -> Support {
+        let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let wayland =
+            set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland");
+        let desktop = Desktop {
+            wayland,
+            x11: set("DISPLAY"),
+            portal: wayland && portal::available(),
+        };
+        super::support(desktop)
+    }
+
+    /// Global shortcuts through the desktop portal, which tells what it bound and what was
+    /// pressed from a thread of its own.
+    pub fn portal(app: &AppHandle, core: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
+        let app = app.clone();
+        let core = Arc::clone(core);
+        let registrar = portal::PortalRegistrar::start(move |event| match event {
+            PortalEvent::Bound(bound) => {
+                if let Some(keys) = app.try_state::<GlobalShortcutKeys>() {
+                    for (shortcut, registration) in bound {
+                        keys.bound(shortcut, registration);
+                    }
+                }
+                core.settings_changed();
+            }
+            PortalEvent::Pressed(shortcut) => super::pressed(&app, shortcut),
+        });
+        match registrar {
+            Ok(registrar) => Some(Box::new(registrar)),
+            Err(error) => {
+                eprintln!("keefast: can't reach the desktop portal's global shortcuts: {error}");
+                None
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod platform {
+    use std::sync::Arc;
+
+    use tauri::AppHandle;
+
+    use super::{Registrar, Support};
+    use crate::core::AppCore;
+
+    /// Windows and macOS always let apps register Global shortcuts.
+    pub fn detect() -> Support {
+        Support::Native
+    }
+
+    pub fn portal(_: &AppHandle, _: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod portal;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use keefast_workspace::{UnlockSecrets, VaultLocation};
+
+    use super::*;
+
+    fn none(_: &Combo) -> Option<String> {
+        None
+    }
+
+    fn combo(keys: &str) -> Combo {
+        Combo::parse(keys).unwrap()
+    }
+
+    fn off() -> GlobalShortcuts {
+        GlobalShortcuts::default()
+    }
+
+    fn with(shortcut: GlobalShortcut, keys: &str) -> GlobalShortcuts {
+        let mut global = GlobalShortcuts::default();
+        global.set(shortcut, Some(keys.to_owned()));
+        global
+    }
+
+    #[test]
+    fn keys_are_written_as_the_os_and_the_portal_read_them() {
+        assert_eq!(
+            accelerator(&combo("Ctrl Alt K")).as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+        assert_eq!(
+            accelerator(&combo("Super Shift F7")).as_deref(),
+            Some("Shift+Super+F7")
+        );
+        assert_eq!(
+            accelerator(&combo("Ctrl Alt ArrowUp")).as_deref(),
+            Some("Ctrl+Alt+ArrowUp")
+        );
+        assert_eq!(
+            portal_trigger(&combo("Ctrl Alt K")).as_deref(),
+            Some("CTRL+ALT+k")
+        );
+        assert_eq!(
+            portal_trigger(&combo("Meta PageDown")).as_deref(),
+            Some("LOGO+Page_Down")
+        );
+        assert_eq!(
+            portal_trigger(&combo("Ctrl Alt 1")).as_deref(),
+            Some("CTRL+ALT+1")
+        );
+        // Not keys a Global shortcut can have.
+        assert_eq!(accelerator(&combo("Ctrl Alt Escape")), None);
+        assert_eq!(accelerator(&combo("Ctrl Alt ,")), None);
+        assert_eq!(accelerator(&combo("Ctrl F25")), None);
+    }
+
+    #[test]
+    fn every_accelerator_parses_as_the_plugin_reads_it() {
+        for keys in [
+            "Ctrl Alt K",
+            "Ctrl Alt Shift L",
+            "Super 5",
+            "Ctrl Alt F12",
+            "Alt Space",
+            "Ctrl Alt PageUp",
+            "Ctrl Alt ArrowLeft",
+            "Ctrl Alt Delete",
+        ] {
+            let accelerator = accelerator(&combo(keys)).unwrap();
+            assert!(
+                accelerator
+                    .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                    .is_ok(),
+                "{accelerator}"
+            );
+        }
+    }
+
+    #[test]
+    fn free_keys_with_a_modifier_are_given() {
+        assert_eq!(
+            check(
+                GlobalShortcut::ShowHide,
+                " Ctrl Alt K ",
+                &off(),
+                &BTreeMap::new(),
+                none
+            ),
+            Ok("Ctrl Alt K".to_owned())
+        );
+        assert_eq!(
+            check(
+                GlobalShortcut::LockAll,
+                suggested_keys(GlobalShortcut::LockAll),
+                &off(),
+                &BTreeMap::new(),
+                none
+            ),
+            Ok("Ctrl Alt Shift L".to_owned())
+        );
+        // Its own keys again.
+        let mine = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+        assert!(
+            check(
+                GlobalShortcut::ShowHide,
+                "Ctrl Alt K",
+                &mine,
+                &BTreeMap::new(),
+                none
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn keys_that_would_take_typing_from_every_app_are_refused() {
+        let refused = |keys: &str| {
+            check(
+                GlobalShortcut::ShowHide,
+                keys,
+                &off(),
+                &BTreeMap::new(),
+                none,
+            )
+        };
+        assert_eq!(
+            refused("K"),
+            Err(GlobalRefusal::NeedsModifier("K".to_owned()))
+        );
+        assert_eq!(
+            refused("Shift F5"),
+            Err(GlobalRefusal::NeedsModifier("Shift F5".to_owned()))
+        );
+        assert_eq!(
+            refused("Ctrl V"),
+            Err(GlobalRefusal::TextKey("Ctrl V".to_owned()))
+        );
+        assert_eq!(
+            refused("Ctrl Alt"),
+            Err(GlobalRefusal::Invalid("Ctrl Alt".to_owned()))
+        );
+        assert_eq!(
+            refused("Ctrl Alt Escape"),
+            Err(GlobalRefusal::Invalid("Ctrl Alt Escape".to_owned()))
+        );
+        assert_eq!(refused(""), Err(GlobalRefusal::Invalid(String::new())));
+    }
+
+    #[test]
+    fn keys_keefast_has_already_are_refused() {
+        let refused = |keys: &str, global: &GlobalShortcuts, changed: &BTreeMap<_, _>| {
+            check(GlobalShortcut::ShowHide, keys, global, changed, |combo| {
+                (combo.to_string() == "Ctrl Shift C").then(|| "Card".to_owned())
+            })
+        };
+        // One of keefast's own shortcuts, by default or as the user moved it.
+        assert_eq!(
+            refused("Ctrl L", &off(), &BTreeMap::new()),
+            Err(GlobalRefusal::Keefast("Ctrl L".to_owned()))
+        );
+        let moved = BTreeMap::from([("search".to_owned(), vec!["Ctrl Alt J".to_owned()])]);
+        assert_eq!(
+            refused("Ctrl Alt J", &off(), &moved),
+            Err(GlobalRefusal::Keefast("Ctrl Alt J".to_owned()))
+        );
+        assert_eq!(
+            refused("Ctrl Shift C", &off(), &BTreeMap::new()),
+            Err(GlobalRefusal::Plugin {
+                shortcut: "Ctrl Shift C".to_owned(),
+                plugin: "Card".to_owned()
+            })
+        );
+        // The other Global shortcut's.
+        let other = with(GlobalShortcut::LockAll, "Ctrl Alt K");
+        assert_eq!(
+            refused("ctrl+alt+k", &other, &BTreeMap::new()),
+            Err(GlobalRefusal::OtherGlobal {
+                keys: "Ctrl Alt K".to_owned(),
+                other: GlobalShortcut::LockAll
+            })
+        );
+        assert_eq!(
+            ApiError::from(refused("Ctrl Alt K", &other, &BTreeMap::new()).unwrap_err()).message,
+            "Ctrl Alt K is taken by Lock all Vaults."
+        );
+    }
+
+    #[test]
+    fn keefasts_own_shortcuts_cant_have_a_global_shortcuts_keys() {
+        let global = with(GlobalShortcut::LockAll, "Ctrl Alt Shift L");
+        assert_eq!(
+            holder(&combo("ctrl+shift+alt+l"), &global),
+            Some(GlobalShortcut::LockAll)
+        );
+        assert_eq!(holder(&combo("Ctrl Shift L"), &global), None);
+        assert_eq!(holder(&combo("Ctrl Alt Shift L"), &off()), None);
+    }
+
+    #[test]
+    fn global_shortcuts_need_wayland_s_portal_or_x11_on_linux() {
+        let desktop = |wayland, x11, portal| Desktop {
+            wayland,
+            x11,
+            portal,
+        };
+        assert_eq!(support(desktop(false, true, false)), Support::Native);
+        assert_eq!(support(desktop(true, true, true)), Support::Portal);
+        assert_eq!(support(desktop(true, false, true)), Support::Portal);
+        // XWayland's grabs see only keys pressed in X11 windows: no use on Wayland.
+        assert_eq!(support(desktop(true, true, false)), Support::Unsupported);
+        assert_eq!(support(desktop(true, false, false)), Support::Unsupported);
+        assert_eq!(support(desktop(false, false, false)), Support::Unsupported);
+    }
+
+    /// The OS, as far as Global shortcuts go: what is registered, and keys other apps have.
+    #[derive(Clone, Default)]
+    struct FakeRegistrar {
+        registered: Arc<Mutex<BTreeMap<GlobalShortcut, String>>>,
+        taken: BTreeSet<String>,
+        commits: Arc<Mutex<u32>>,
+    }
+
+    impl FakeRegistrar {
+        fn taking(keys: &str) -> Self {
+            Self {
+                taken: BTreeSet::from([keys.to_owned()]),
+                ..Self::default()
+            }
+        }
+
+        fn registered(&self) -> BTreeMap<GlobalShortcut, String> {
+            self.registered.lock().unwrap().clone()
+        }
+    }
+
+    impl Registrar for FakeRegistrar {
+        fn register(
+            &mut self,
+            shortcut: GlobalShortcut,
+            combo: &Combo,
+        ) -> Result<Registration, String> {
+            let keys = combo.to_string();
+            if self.taken.contains(&keys) {
+                return Err(format!(
+                    "{keys} is taken by another app or by your desktop."
+                ));
+            }
+            let mut registered = self.registered.lock().unwrap();
+            assert!(
+                registered.values().all(|other| *other != keys),
+                "{keys} registered twice"
+            );
+            assert!(
+                registered.insert(shortcut, keys).is_none(),
+                "registered over another"
+            );
+            Ok(Registration::Active)
+        }
+
+        fn unregister(&mut self, shortcut: GlobalShortcut, combo: &Combo) {
+            let removed = self.registered.lock().unwrap().remove(&shortcut);
+            assert_eq!(removed, Some(combo.to_string()));
+        }
+
+        fn commit(&mut self) {
+            *self.commits.lock().unwrap() += 1;
+        }
+    }
+
+    fn keys_with(registrar: &FakeRegistrar) -> GlobalShortcutKeys {
+        GlobalShortcutKeys::new(Support::Native, Some(Box::new(registrar.clone())))
+    }
+
+    #[test]
+    fn nothing_is_registered_until_the_user_sets_a_global_shortcut() {
+        let os = FakeRegistrar::default();
+        let keys = keys_with(&os);
+
+        keys.apply(&off());
+
+        assert!(os.registered().is_empty());
+        assert!(
+            keys.status(&off())
+                .iter()
+                .all(|status| status.keys.is_none() && status.registration.is_none())
+        );
+    }
+
+    #[test]
+    fn the_global_shortcuts_set_are_registered_at_startup() {
+        let os = FakeRegistrar::default();
+        let keys = keys_with(&os);
+        let mut global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+        global.set(GlobalShortcut::LockAll, Some("Ctrl Alt Shift L".to_owned()));
+
+        keys.apply(&global);
+
+        assert_eq!(
+            os.registered(),
+            BTreeMap::from([
+                (GlobalShortcut::ShowHide, "Ctrl Alt K".to_owned()),
+                (GlobalShortcut::LockAll, "Ctrl Alt Shift L".to_owned()),
+            ])
+        );
+        assert_eq!(*os.commits.lock().unwrap(), 1);
+        let status = keys.status(&global);
+        assert_eq!(status[0].registration, Some(Registration::Active));
+        assert_eq!(status[1].keys.as_deref(), Some("Ctrl Alt Shift L"));
+    }
+
+    #[test]
+    fn keys_another_app_has_at_startup_say_so_in_the_settings() {
+        let os = FakeRegistrar::taking("Ctrl Alt K");
+        let keys = keys_with(&os);
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+
+        keys.apply(&global);
+
+        assert!(os.registered().is_empty());
+        assert_eq!(
+            keys.status(&global)[0].registration,
+            Some(Registration::Failed(
+                "Ctrl Alt K is taken by another app or by your desktop.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn changing_a_global_shortcut_unregisters_its_old_keys_at_once() {
+        let os = FakeRegistrar::default();
+        let keys = keys_with(&os);
+        keys.apply(&with(GlobalShortcut::ShowHide, "Ctrl Alt K"));
+
+        keys.change(GlobalShortcut::ShowHide, Some("Ctrl Alt J"))
+            .unwrap();
+        assert_eq!(
+            os.registered(),
+            BTreeMap::from([(GlobalShortcut::ShowHide, "Ctrl Alt J".to_owned())])
+        );
+
+        keys.change(GlobalShortcut::ShowHide, None).unwrap();
+        assert!(os.registered().is_empty());
+        assert!(keys.status(&off())[0].registration.is_none());
+    }
+
+    #[test]
+    fn keys_another_app_has_are_refused_and_the_old_ones_kept() {
+        let os = FakeRegistrar::taking("Ctrl Alt T");
+        let keys = keys_with(&os);
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+        keys.apply(&global);
+
+        let refused = keys
+            .change(GlobalShortcut::ShowHide, Some("Ctrl Alt T"))
+            .unwrap_err();
+
+        assert_eq!(
+            refused.message,
+            "Ctrl Alt T is taken by another app or by your desktop."
+        );
+        assert_eq!(
+            os.registered(),
+            BTreeMap::from([(GlobalShortcut::ShowHide, "Ctrl Alt K".to_owned())])
+        );
+        assert_eq!(
+            keys.status(&global)[0].registration,
+            Some(Registration::Active)
+        );
+    }
+
+    #[test]
+    fn where_the_desktop_has_no_global_shortcuts_setting_one_says_why() {
+        let keys = GlobalShortcutKeys::new(Support::Unsupported, None);
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+
+        keys.apply(&global);
+
+        let refused = keys
+            .change(GlobalShortcut::LockAll, Some("Ctrl Alt L"))
+            .unwrap_err();
+        assert_eq!(refused.message, UNSUPPORTED_NOTE);
+        // Turning one off works anywhere.
+        assert!(keys.change(GlobalShortcut::ShowHide, None).is_ok());
+        assert_eq!(keys.status(&global)[0].registration, None);
+    }
+
+    #[test]
+    fn the_portal_says_later_which_keys_the_desktop_gave() {
+        let os = FakeRegistrar::default();
+        let keys = keys_with(&os);
+        let global = with(GlobalShortcut::LockAll, "Ctrl Alt Shift L");
+        keys.apply(&global);
+
+        keys.bound(
+            GlobalShortcut::LockAll,
+            Registration::ByDesktop("Ctrl+Alt+Shift+L".to_owned()),
+        );
+
+        assert_eq!(
+            keys.status(&global)[1].registration,
+            Some(Registration::ByDesktop("Ctrl+Alt+Shift+L".to_owned()))
+        );
+    }
+
+    fn seen(visible: bool, minimized: bool, focused: bool) -> WindowSeen {
+        WindowSeen {
+            visible,
+            minimized,
+            focused,
+        }
+    }
+
+    #[test]
+    fn show_hide_shows_the_window_unless_the_user_is_in_it() {
+        let show_hide = GlobalShortcut::ShowHide;
+        // Hidden in the Tray, minimized, or behind other windows.
+        assert_eq!(
+            press(show_hide, seen(false, false, false), true),
+            Press::Show
+        );
+        assert_eq!(press(show_hide, seen(true, true, false), true), Press::Show);
+        assert_eq!(
+            press(show_hide, seen(true, false, false), true),
+            Press::Show
+        );
+        // In front: to the Tray, or minimized where there is no Tray icon to come back from.
+        assert_eq!(press(show_hide, seen(true, false, true), true), Press::Hide);
+        assert_eq!(
+            press(show_hide, seen(true, false, true), false),
+            Press::Minimize
+        );
+    }
+
+    #[test]
+    fn lock_all_locks_however_the_window_is() {
+        for window in [seen(false, false, false), seen(true, false, true)] {
+            assert_eq!(press(GlobalShortcut::LockAll, window, true), Press::LockAll);
+        }
+    }
+
+    /// keefast's window, as far as a Global shortcut sees it.
+    #[derive(Default)]
+    struct FakeWindow {
+        seen: WindowSeen,
+        did: Mutex<Vec<&'static str>>,
+    }
+
+    impl ShortcutWindow for FakeWindow {
+        fn seen(&self) -> WindowSeen {
+            self.seen
+        }
+
+        fn show(&self) {
+            self.did.lock().unwrap().push("show");
+        }
+
+        fn hide(&self) {
+            self.did.lock().unwrap().push("hide");
+        }
+
+        fn minimize(&self) {
+            self.did.lock().unwrap().push("minimize");
+        }
+    }
+
+    /// The fixture Vault, unlocked in a new core.
+    fn unlocked() -> (Arc<AppCore>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let (core, _) = crate::core::tests::core();
+        core.update(|workspace| {
+            workspace
+                .open_vault(
+                    &VaultLocation::Local(path),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap()
+        });
+        (core, dir)
+    }
+
+    #[test]
+    fn lock_all_vaults_locks_every_vault_without_showing_the_window() {
+        let (core, _dir) = unlocked();
+        let window = FakeWindow::default();
+
+        run(&core, GlobalShortcut::LockAll, &window);
+
+        assert_eq!(core.read(|workspace| workspace.vaults().count()), 0);
+        assert_eq!(core.read(|workspace| workspace.locked_vaults().count()), 1);
+        assert!(window.did.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn showing_keefast_never_unlocks_a_vault() {
+        let (core, _dir) = unlocked();
+        run(&core, GlobalShortcut::LockAll, &FakeWindow::default());
+        let window = FakeWindow::default();
+
+        run(&core, GlobalShortcut::ShowHide, &window);
+        run(&core, GlobalShortcut::ShowHide, &window);
+
+        assert_eq!(*window.did.lock().unwrap(), ["show", "show"]);
+        assert_eq!(core.read(|workspace| workspace.vaults().count()), 0);
+        assert_eq!(core.read(|workspace| workspace.locked_vaults().count()), 1);
+    }
+
+    #[test]
+    fn show_hide_hides_the_window_the_user_is_in() {
+        let (core, _) = crate::core::tests::core();
+        let window = FakeWindow {
+            seen: seen(true, false, true),
+            ..FakeWindow::default()
+        };
+
+        run(&core, GlobalShortcut::ShowHide, &window);
+
+        // Close to tray is off: there is no Tray icon to find a hidden window in again.
+        assert_eq!(*window.did.lock().unwrap(), ["minimize"]);
+    }
+}

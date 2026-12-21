@@ -7,6 +7,8 @@ import type {
   AppSettings,
   EncryptionSettings,
   GeneratorOptions,
+  GlobalShortcutName,
+  GlobalShortcutSupport,
   LaunchInfo,
   Location,
   PendingAgentConsent,
@@ -28,7 +30,7 @@ export interface MockState {
   recents: Location[];
   view: View;
   revision: number;
-  settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
+  settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable" | "globalShortcuts"> & { browserIntegration: boolean };
   pendingLock: { vault: number; canCancel: boolean; closing: boolean } | null;
   /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
   keyFiles: Map<string, string>;
@@ -64,6 +66,13 @@ export interface MockState {
   configError: string | null;
   /** Whether the desktop "has a Tray": without one, closing to the Tray minimizes. */
   trayAvailable: boolean;
+  /** How the desktop "lets keefast have" Global shortcuts: registered by keefast, by the Wayland
+   * portal (which decides the keys), or not at all. */
+  globalShortcutSupport: GlobalShortcutSupport;
+  /** The keys of each Global shortcut that is on. */
+  globalShortcuts: Partial<Record<GlobalShortcutName, string>>;
+  /** Why the OS "refused" a Global shortcut's keys at startup. */
+  globalShortcutErrors: Partial<Record<GlobalShortcutName, string>>;
   /** What the "command line" asked to open: keefast's own launch, then later ones (ADR 0013). */
   launch: LaunchInfo;
   /** Whether keefast is "registered with the OS" to start on boot. */
@@ -126,6 +135,9 @@ export function initialState(): MockState {
     browserHosts: "ok",
     configError: null,
     trayAvailable: true,
+    globalShortcutSupport: "native",
+    globalShortcuts: {},
+    globalShortcutErrors: {},
     launch: { vaultFile: null, keyFile: null, number: 0 },
     agentHosts: [],
     agentPrompts: [],
