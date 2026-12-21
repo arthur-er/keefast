@@ -143,3 +143,54 @@ fn icons_used(element: &Element, used: &mut Vec<Uuid>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CompositeKey, Group};
+
+    const KEEPASSXC_KDBX4: &[u8] = include_bytes!("../../../fixtures/keepassxc-kdbx4.kdbx");
+
+    fn group_named(group: &Group, name: &str) -> GroupId {
+        fn search(group: &Group, name: &str) -> Option<GroupId> {
+            if group.name() == name {
+                return Some(group.id());
+            }
+            group.groups().iter().find_map(|child| search(child, name))
+        }
+        search(group, name).unwrap()
+    }
+
+    fn set_meta(vault: &mut Vault, setting: &str, group: GroupId) {
+        let meta = vault.file.document.child_mut("Meta").unwrap();
+        let mut element = Element::new(setting);
+        element.set_text(encode_uuid(group.0));
+        meta.children
+            .retain(|node| !matches!(node, Node::Element(e) if e.name == setting));
+        meta.children.push(Node::Element(element));
+    }
+
+    fn meta(vault: &Vault, setting: &str) -> Option<Uuid> {
+        decode_uuid(&vault.meta()?.child(setting)?.text())
+    }
+
+    #[test]
+    fn a_group_copy_forgets_the_groups_its_settings_name_outside_it_and_keeps_those_inside() {
+        let mut vault =
+            Vault::open(KEEPASSXC_KDBX4, &CompositeKey::password("fixture-password")).unwrap();
+        let personal = group_named(vault.root(), "Personal");
+        let servers = group_named(vault.root(), "Servers");
+        let work = group_named(vault.root(), "Work");
+        set_meta(&mut vault, "EntryTemplatesGroup", personal);
+        set_meta(&mut vault, "LastSelectedGroup", personal);
+        set_meta(&mut vault, "LastTopVisibleGroup", servers);
+
+        let copy = vault.group_copy(work).unwrap();
+
+        assert_eq!(meta(&copy, "EntryTemplatesGroup"), Some(NO_UUID));
+        assert_eq!(meta(&copy, "LastSelectedGroup"), Some(NO_UUID));
+        assert_eq!(meta(&copy, "LastTopVisibleGroup"), Some(servers.0));
+        // The open Vault keeps them.
+        assert_eq!(meta(&vault, "EntryTemplatesGroup"), Some(personal.0));
+    }
+}

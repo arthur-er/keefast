@@ -3,8 +3,8 @@
 //! outside the Recycle Bin, quoted and escaped so that a strict reader reads back what was there.
 
 use keefast_core::{
-    Attachment, BITWARDEN_CSV_HEADER, CompositeKey, CustomField, EditError, Entry, EntryColor,
-    EntryFields, Group, GroupId, Timestamp, Totp, TotpAlgorithm, Vault,
+    Attachment, CompositeKey, CustomField, EditError, Entry, EntryColor, EntryFields, Group,
+    GroupId, Timestamp, Totp, TotpAlgorithm, Vault,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -182,6 +182,19 @@ fn the_recycle_bin_has_no_group_copy() {
     );
 }
 
+#[test]
+fn a_group_in_the_recycle_bin_has_no_group_copy() {
+    let mut vault = lived_in_vault();
+    let servers = group_named(&vault, "Servers");
+    vault.delete_group(servers, at(3)).unwrap();
+    assert_eq!(vault.is_group_in_recycle_bin(servers), Ok(true));
+
+    assert_eq!(
+        vault.group_copy(servers).unwrap_err(),
+        EditError::InRecycleBin
+    );
+}
+
 /// Reads RFC 4180 CSV strictly: records end in CRLF, a quote may only open a field or be
 /// doubled inside a quoted one, and every record has as many fields as the header.
 fn parse_csv_strictly(text: &str) -> Vec<Vec<String>> {
@@ -251,7 +264,15 @@ fn the_csv_has_bitwardens_columns_and_every_entry_outside_the_recycle_bin() {
     let csv = vault.bitwarden_csv();
     let records = parse_csv_strictly(&csv);
 
-    assert_eq!(records[0].join(","), BITWARDEN_CSV_HEADER);
+    assert!(csv.starts_with(
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,\
+         login_password,login_totp\r\n"
+    ));
+    assert!(
+        records[1..]
+            .iter()
+            .all(|row| column(&records, row, "reprompt") == "0")
+    );
     let rows: Vec<(&str, &str, &str, &str, &str)> = records[1..]
         .iter()
         .map(|row| {
@@ -337,6 +358,52 @@ fn the_csv_quotes_commas_quotes_and_line_breaks_so_they_read_back_as_written() {
     );
     let otp = Totp::from_uri(column(&records, row, "login_totp")).unwrap();
     assert_eq!(otp.secret().expose_secret(), totp.secret().expose_secret());
+}
+
+#[test]
+fn a_custom_field_bitwarden_would_misread_goes_to_the_notes_instead() {
+    let mut vault = open(KEEPASSXC_KDBX4);
+    let servers = group_named(&vault, "Servers");
+    let field = |name: &str, value: &str| CustomField {
+        name: name.into(),
+        value: SecretString::from(value),
+        protected: false,
+    };
+    let fields = EntryFields {
+        title: "Fields".into(),
+        notes: "Own notes".into(),
+        custom_fields: vec![
+            field("PIN", "1234"),
+            field("Recovery codes", "one\ntwo"),
+            field("Hint", "key: value"),
+            field("Empty", ""),
+        ],
+        ..EntryFields::default()
+    };
+    vault.create_entry(servers, &fields, at(1)).unwrap();
+
+    let csv = vault.bitwarden_csv();
+    let records = parse_csv_strictly(&csv);
+
+    let row = records
+        .iter()
+        .find(|row| column(&records, row, "name") == "Fields")
+        .unwrap();
+    assert_eq!(column(&records, row, "fields"), "PIN: 1234\nEmpty: ");
+    assert_eq!(
+        column(&records, row, "notes"),
+        "Own notes\n\nRecovery codes: one\ntwo\nHint: key: value"
+    );
+    // Each line of `fields` splits at its last ": " into what was written, as Bitwarden reads it.
+    for line in column(&records, row, "fields").split('\n') {
+        let (name, value) = line.rsplit_once(": ").unwrap();
+        assert!(
+            fields
+                .custom_fields
+                .iter()
+                .any(|f| f.name == name && f.value.expose_secret() == value)
+        );
+    }
 }
 
 #[test]

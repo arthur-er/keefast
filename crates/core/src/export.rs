@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::{Entry, Group, GroupId, Timestamp, Vault, is_totp_field, names_a_website};
 
 /// The CSV's header, Bitwarden's columns for a Vault of its own (not an organization's).
-pub const BITWARDEN_CSV_HEADER: &str = "folder,favorite,type,name,notes,fields,reminder,login_uri,login_username,login_password,login_totp";
+pub const BITWARDEN_CSV_HEADER: &str = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
 
 impl Vault {
     /// The Vault's Entries as a CSV in Bitwarden's layout ([`BITWARDEN_CSV_HEADER`]), one login
@@ -20,48 +20,80 @@ impl Vault {
     ///
     /// - `folder` is the path of the Entry's Group below the root Group, as `Work/Servers`, and
     ///   empty for an Entry in the root Group.
+    /// - `reprompt` is `0`: Bitwarden asks for no master password again to show it.
     /// - `login_uri` is the Entry's URL and its other URLs, written as one CSV row inside the
     ///   field, as Bitwarden reads it.
     /// - `login_totp` is the TOTP settings as an `otpauth://` URI.
     /// - `fields` is the other custom fields, one `name: value` line each, protected or not.
+    ///   Bitwarden reads each line up to its last `": "`, so a field whose value holds a line
+    ///   break or `": "` wouldn't read back: it goes at the end of `notes` instead, after a
+    ///   blank line, as Bitwarden's own importers put such values.
     ///
     /// Records end in CRLF; a value holding a comma, a quote or a line break is quoted.
     pub fn bitwarden_csv(&self) -> Zeroizing<String> {
-        let mut csv = Zeroizing::new(String::from(BITWARDEN_CSV_HEADER));
+        let mut csv = SecretText::new();
+        csv.push_str(BITWARDEN_CSV_HEADER);
         csv.push_str("\r\n");
         for (folder, entry) in self.listed_entries() {
-            let urls: Vec<&str> = std::iter::once(entry.url())
+            let mut login_uri = SecretText::new();
+            let urls = std::iter::once(entry.url())
                 .chain(entry.additional_urls().iter().map(String::as_str))
-                .filter(|url| !url.is_empty())
-                .collect();
-            let login_uri = Zeroizing::new(csv_row(&urls));
+                .filter(|url| !url.is_empty());
+            for (index, url) in urls.enumerate() {
+                if index > 0 {
+                    login_uri.push(',');
+                }
+                push_csv_field(&mut login_uri, url);
+            }
             let totp = match entry.totp() {
                 Some(Ok(totp)) => Some(totp.to_uri(entry.title(), entry.username())),
                 _ => None,
             };
-            let fields = Zeroizing::new(
-                other_fields(entry)
-                    .map(|(name, value)| format!("{name}: {value}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-            let row = Zeroizing::new(csv_row(&[
+            let mut fields = SecretText::new();
+            let mut notes = SecretText::new();
+            notes.push_str(entry.notes());
+            let mut flattened = 0;
+            for (name, value) in other_fields(entry) {
+                let line = if fits_a_fields_line(name, value) {
+                    if !fields.as_str().is_empty() {
+                        fields.push('\n');
+                    }
+                    &mut fields
+                } else {
+                    match (flattened, entry.notes().is_empty()) {
+                        (0, true) => {}
+                        (0, false) => notes.push_str("\n\n"),
+                        _ => notes.push('\n'),
+                    }
+                    flattened += 1;
+                    &mut notes
+                };
+                line.push_str(name);
+                line.push_str(": ");
+                line.push_str(value);
+            }
+            let columns: [&str; 11] = [
                 &folder,
                 "",
                 "login",
                 entry.title(),
-                entry.notes(),
-                &fields,
-                "",
-                &login_uri,
+                notes.as_str(),
+                fields.as_str(),
+                "0",
+                login_uri.as_str(),
                 entry.username(),
                 entry.password().expose_secret(),
                 totp.as_ref().map_or("", |uri| uri.expose_secret()),
-            ]));
-            csv.push_str(&row);
+            ];
+            for (index, column) in columns.into_iter().enumerate() {
+                if index > 0 {
+                    csv.push(',');
+                }
+                push_csv_field(&mut csv, column);
+            }
             csv.push_str("\r\n");
         }
-        csv
+        csv.into_inner()
     }
 
     /// The Vault's Entries as a page to print and keep somewhere safe: a self-contained HTML
@@ -74,50 +106,67 @@ impl Vault {
             "" => "Emergency sheet".to_owned(),
             name => format!("Emergency sheet: {name}"),
         };
-        let mut html = Zeroizing::new(String::new());
-        html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
-        html.push_str(&format!("<title>{}</title>\n", escape_html(&title)));
+        let mut html = SecretText::new();
+        html.push_str(
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>",
+        );
+        push_html(&mut html, &title);
+        html.push_str("</title>\n");
         html.push_str(SHEET_STYLE);
-        html.push_str("</head>\n<body>\n");
-        html.push_str(&format!("<h1>{}</h1>\n", escape_html(&title)));
-        html.push_str(&format!(
+        html.push_str("</head>\n<body>\n<h1>");
+        push_html(&mut html, &title);
+        html.push_str("</h1>\n");
+        html.push_str(
             "<p class=\"warn\">This sheet holds every password in the Vault unencrypted. Print \
-             it, keep the paper somewhere safe, and delete this file. Written by keefast on {}.</p>\n",
-            made.to_utc_string()
-        ));
+             it, keep the paper somewhere safe, and delete this file. Written by keefast on ",
+        );
+        html.push_str(&made.to_utc_string());
+        html.push_str(".</p>\n");
         let mut current: Option<String> = None;
         for (folder, entry) in self.listed_entries() {
             if current.as_deref() != Some(folder.as_str()) {
                 if current.is_some() {
                     html.push_str("</tbody>\n</table>\n</section>\n");
                 }
-                let heading = if folder.is_empty() {
-                    "(top Group)"
-                } else {
-                    &folder
-                };
-                html.push_str(&format!(
-                    "<section>\n<h2>{}</h2>\n<table>\n<thead><tr><th>Title</th><th>Username</th>\
-                     <th>Password</th><th>Website</th><th>TOTP secret</th><th>Notes</th></tr></thead>\n<tbody>\n",
-                    escape_html(heading)
-                ));
+                html.push_str("<section>\n<h2>");
+                push_html(
+                    &mut html,
+                    if folder.is_empty() {
+                        "(top Group)"
+                    } else {
+                        &folder
+                    },
+                );
+                html.push_str(
+                    "</h2>\n<table>\n<thead><tr><th>Title</th><th>Username</th><th>Password</th>\
+                     <th>Website</th><th>TOTP secret</th><th>Notes</th></tr></thead>\n<tbody>\n",
+                );
                 current = Some(folder.clone());
             }
             let totp = match entry.totp() {
                 Some(Ok(totp)) => Some(totp.secret()),
                 _ => None,
             };
-            let row = Zeroizing::new(format!(
-                "<tr><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td>\
-                 <td class=\"mono\">{}</td><td class=\"notes\">{}</td></tr>\n",
-                escape_html(entry.title()),
-                escape_html(entry.username()),
-                escape_html(entry.password().expose_secret()),
-                escape_html(entry.url()),
-                escape_html(totp.as_ref().map_or("", |secret| secret.expose_secret())),
-                escape_html(entry.notes()),
-            ));
-            html.push_str(&row);
+            let cells = [
+                ("", entry.title()),
+                (" class=\"mono\"", entry.username()),
+                (" class=\"mono\"", entry.password().expose_secret()),
+                ("", entry.url()),
+                (
+                    " class=\"mono\"",
+                    totp.as_ref().map_or("", |secret| secret.expose_secret()),
+                ),
+                (" class=\"notes\"", entry.notes()),
+            ];
+            html.push_str("<tr>");
+            for (class, text) in cells {
+                html.push_str("<td");
+                html.push_str(class);
+                html.push('>');
+                push_html(&mut html, text);
+                html.push_str("</td>");
+            }
+            html.push_str("</tr>\n");
         }
         if current.is_some() {
             html.push_str("</tbody>\n</table>\n</section>\n");
@@ -125,7 +174,7 @@ impl Vault {
             html.push_str("<p>The Vault has no Entries.</p>\n");
         }
         html.push_str("</body>\n</html>\n");
-        html
+        html.into_inner()
     }
 
     /// Every Entry outside the Recycle Bin, depth first in Vault file order, with the path of
@@ -170,38 +219,79 @@ fn other_fields(entry: &Entry) -> impl Iterator<Item = (&str, &str)> {
         .map(|field| (field.name.as_str(), field.value.expose_secret()))
 }
 
-/// The values as one CSV record, without its line ending: a value holding a comma, a quote or a
-/// line break is quoted, its quotes doubled.
-fn csv_row(values: &[&str]) -> String {
-    let mut row = String::new();
-    for (index, value) in values.iter().enumerate() {
-        if index > 0 {
-            row.push(',');
-        }
-        if value.contains([',', '"', '\n', '\r']) {
-            row.push('"');
-            row.push_str(&value.replace('"', "\"\""));
-            row.push('"');
-        } else {
-            row.push_str(value);
-        }
-    }
-    row
+/// Whether Bitwarden reads `name: value` back as it was from one line of `fields`: it splits
+/// the column at line breaks, and each line at its last `": "`.
+fn fits_a_fields_line(name: &str, value: &str) -> bool {
+    !name.contains(['\n', '\r']) && !value.contains(['\n', '\r']) && !value.contains(": ")
 }
 
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            ch => out.push(ch),
-        }
+/// Text that holds secrets: wiped when dropped, and as it grows, since the buffer it outgrows is
+/// wiped before it is freed, which a `Zeroizing<String>` that reallocates doesn't do.
+struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    fn new() -> Self {
+        Self(Zeroizing::new(String::new()))
     }
-    out
+
+    fn push_str(&mut self, text: &str) {
+        let needed = self.0.len() + text.len();
+        if needed > self.0.capacity() {
+            let mut grown = Zeroizing::new(String::with_capacity(
+                needed.max(256).max(self.0.capacity() * 2),
+            ));
+            grown.push_str(&self.0);
+            // The old buffer is wiped as it is dropped here.
+            self.0 = grown;
+        }
+        self.0.push_str(text);
+    }
+
+    fn push(&mut self, ch: char) {
+        self.push_str(ch.encode_utf8(&mut [0; 4]));
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn into_inner(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+/// Adds `value` as one CSV field: quoted, its quotes doubled, when it holds a comma, a quote or
+/// a line break.
+fn push_csv_field(out: &mut SecretText, value: &str) {
+    if !value.contains([',', '"', '\n', '\r']) {
+        out.push_str(value);
+        return;
+    }
+    out.push('"');
+    for (index, part) in value.split('"').enumerate() {
+        if index > 0 {
+            out.push_str("\"\"");
+        }
+        out.push_str(part);
+    }
+    out.push('"');
+}
+
+/// Adds `text`, escaped for HTML.
+fn push_html(out: &mut SecretText, text: &str) {
+    let mut rest = text;
+    while let Some(at) = rest.find(['&', '<', '>', '"', '\'']) {
+        out.push_str(&rest[..at]);
+        out.push_str(match rest.as_bytes()[at] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => "&#39;",
+        });
+        rest = &rest[at + 1..];
+    }
+    out.push_str(rest);
 }
 
 /// Plain print styles: black on white, a row never split across pages.
@@ -223,6 +313,17 @@ tr { break-inside: avoid; }
 mod tests {
     use super::*;
 
+    fn csv_row(values: &[&str]) -> String {
+        let mut row = SecretText::new();
+        for (index, value) in values.iter().enumerate() {
+            if index > 0 {
+                row.push(',');
+            }
+            push_csv_field(&mut row, value);
+        }
+        row.as_str().to_owned()
+    }
+
     #[test]
     fn a_value_is_quoted_only_when_it_holds_a_comma_a_quote_or_a_line_break() {
         assert_eq!(csv_row(&["plain", "", "a b"]), "plain,,a b");
@@ -233,9 +334,20 @@ mod tests {
 
     #[test]
     fn html_is_escaped() {
-        assert_eq!(
-            escape_html("<b>&\"x'</b>"),
-            "&lt;b&gt;&amp;&quot;x&#39;&lt;/b&gt;"
-        );
+        let mut html = SecretText::new();
+        push_html(&mut html, "<b>&\"x'</b> é");
+        assert_eq!(html.as_str(), "&lt;b&gt;&amp;&quot;x&#39;&lt;/b&gt; é");
+    }
+
+    #[test]
+    fn secret_text_keeps_everything_pushed_as_it_grows() {
+        let mut text = SecretText::new();
+        let mut expected = String::new();
+        for n in 0..500 {
+            let part = format!("{n}é,");
+            text.push_str(&part);
+            expected.push_str(&part);
+        }
+        assert_eq!(text.as_str(), expected);
     }
 }
