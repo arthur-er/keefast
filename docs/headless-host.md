@@ -106,35 +106,6 @@ no Agent group set, no Group made, no pairing. Revoking leaves the subgroup and 
 where they are. `pairing create`, `--reads` and `--can-create`, the names these had before,
 still work.
 
-### Two copies that paired into one Group
-
-The check that no live pairing holds a Group runs on the copy of the Vault that makes the
-pairing. Two copies, such as this host and a desktop, can each pair into the same free Group,
-or under the same name, before they Merge. Of the pairings made with one Group, the one made
-first keeps it; of those with one name, the one made first keeps that. A pairing made before
-keefast kept when pairings were made counts as made first. `pairing list` shows every pairing's id and marks the others:
-
-```text
-laptop, an Agent pairing, and may create Entries
-  id 7d3c…
-  needs a new subgroup: claude (id 1a9e…), paired earlier, holds its own, so it reaches nothing there; …
-```
-
-A pairing that **needs a new subgroup** reaches nothing in that Group, through its scope or a
-Standing approval either, until it has one; the rest of its scope works as before. One that
-only **needs a new name** keeps all its access. Rename it, by its name or its id:
-
-```sh
-keefast-agent pairing rename 7d3c… laptop-2   # its new name, and its subgroup Agents/laptop-2 if it needs one
-```
-
-A pairing that needs a new subgroup gets the subgroup of the new name, a free Group there by
-that name or a new one, as `add` does, and loses its Standing approvals and remembered
-decisions in the Group it leaves. Its token and scope stay. While two pairings share a name,
-`pairing revoke` and `pairing rename` refuse it and ask for the id, so that revoking can't take
-the Group from the pairing that keeps it. Vault settings → Agents in the desktop app shows the
-same and does the same.
-
 Give the token to the Agent. For Claude Code:
 
 ```sh
@@ -145,6 +116,38 @@ claude mcp add --transport http keefast https://agents.example.com/mcp \
 The Agent then sees, through `list_secrets`, the Entries in its scope: titles, usernames, URLs,
 tags, field names and Secret references. Never values or any part of one, never notes, and
 nothing outside its scope.
+
+### Two copies that paired into one Group
+
+The check that no live pairing holds a Group runs on the copy of the Vault that makes the
+pairing. Two copies, such as this host and a desktop, can each pair into the same free Group,
+or under the same name, before they Merge. Of the pairings made with one Group, the one made
+first keeps it; of those with one name, the one made first keeps that. A pairing made before
+keefast kept when pairings were made counts as made first. `pairing list` shows every pairing's
+id and marks the others:
+
+```text
+laptop, an Agent pairing, and may create Entries
+  id 7d3c…
+  needs a new subgroup: claude (id 1a9e…), paired earlier, holds its own, so it reaches nothing there; …
+```
+
+A pairing that **needs a new subgroup** reaches nothing in that Group, through its scope or a
+Standing approval either, until it has one; the rest of its scope works as before. One that
+only **needs a new name** keeps all its access, and its subgroup keeps its name, so the Agent
+group may hold two Groups by one name until you rename one. Rename the pairing, by its name or
+its id:
+
+```sh
+keefast-agent pairing rename 7d3c… laptop-2   # and the subgroup Agents/laptop-2, if it needs one
+```
+
+A pairing that needs a new subgroup gets the subgroup of the new name, a free Group there by
+that name or a new one, as `add` does, and loses its Standing approvals and remembered
+decisions in the Group it leaves. Its token and scope stay. While two pairings share a name,
+`pairing revoke` and `pairing rename` refuse it and ask for the id, so that revoking can't take
+the Group from the pairing that keeps it. Vault settings → Agents in the desktop app shows the
+same and does the same.
 
 ### Connecting a tool from another machine
 
