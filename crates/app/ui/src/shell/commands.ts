@@ -33,6 +33,7 @@ export type AppCommandId =
   | "editEntry"
   | "entryEditorCancel"
   | "entryEditorDone"
+  | "importCredentials"
   | "installPlugin"
   | "largeType"
   | "mergeVaultFile"

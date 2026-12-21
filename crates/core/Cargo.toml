@@ -30,6 +30,7 @@ twofish.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 # An independent KDBX implementation, used to check what keefast writes.

@@ -263,6 +263,14 @@ fn time(element: &Element, name: &str) -> Option<Timestamp> {
 }
 
 /// When an Entry or Group expires, if its `Times` say it does.
+/// An Entry's colour. KeePassXC draws the background colour behind the row, the foreground one
+/// as the text; KeeWeb marks an Entry by either.
+pub(crate) fn color(entry: &Element) -> Option<EntryColor> {
+    ["BackgroundColor", "ForegroundColor"]
+        .into_iter()
+        .find_map(|name| EntryColor::nearest(&entry.child(name)?.text()))
+}
+
 fn expires(element: &Element) -> Option<Timestamp> {
     let times = element.child("Times")?;
     let expires = times.child("Expires")?.text();
@@ -369,9 +377,7 @@ impl Entry {
             created: time(entry, "CreationTime"),
             // KeePassXC draws the background colour behind the row, the foreground one as the
             // text; KeeWeb marks an Entry by either.
-            color: ["BackgroundColor", "ForegroundColor"]
-                .into_iter()
-                .find_map(|name| EntryColor::nearest(&entry.child(name)?.text())),
+            color: color(entry),
             icon: EntryIcon::read(entry),
             expires: expires(entry),
             last_modified: last_modified(entry),

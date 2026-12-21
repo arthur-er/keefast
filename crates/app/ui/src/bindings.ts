@@ -125,6 +125,23 @@ export const commands = {
 	password: string,
 	keyFile: string | null,
 } | null) => typedError<VaultFileMerged, ApiError>(__TAURI_INVOKE("merge_vault_file", { vault, path, key })),
+	/**
+	 *  Asks the user for a file another password manager or a browser exported, showing the files
+	 *  of `format` first.
+	 */
+	chooseFileToImport: (format: ImportFormat) => typedError<string | null, ApiError>(__TAURI_INVOKE("choose_file_to_import", { format })),
+	/**
+	 *  Reads the exported file at `path`, on this machine, as `format`, and says what importing it
+	 *  would add, writing nothing. The file is read here, off the main thread; the UI gets counts
+	 *  and names only.
+	 */
+	previewImport: (path: string, format: ImportFormat) => typedError<ImportPreview, ApiError>(__TAURI_INVOKE("preview_import", { path, format })),
+	/**
+	 *  Imports the exported file at `path`, on this machine, read as `format`, into a Group of an
+	 *  open Vault, or a new Group made in one: one unsaved change to the Vault, saved as any edit
+	 *  is. Nothing is added if the Vault locks, or begins to, while the file is read.
+	 */
+	importCredentials: (vault: VaultId, path: string, format: ImportFormat, into: ImportTarget) => typedError<CredentialsImported, ApiError>(__TAURI_INVOKE("import_credentials", { vault, path, format, into })),
 	/**  The Vault's Groups, from its top Group down. */
 	listGroups: (vault: VaultId) => typedError<GroupNode, ApiError>(__TAURI_INVOKE("list_groups", { vault })),
 	/**  Makes a new Group in `parent`, and returns it. */
@@ -1259,6 +1276,19 @@ export type CreatedAgentPairing = {
 };
 
 /**
+ *  What an import added. Deleting its Entries, then the Groups it made that hold no Entry, undoes
+ *  it.
+ */
+export type CredentialsImported = {
+	/**  The Entries added, in the file's order. */
+	entries: EntryId[],
+	/**  The Groups it made in Groups the Vault had, or the one new Group imported into. */
+	groups: GroupId[],
+	/**  Rows or items of the file that couldn't be read. */
+	skipped: number,
+};
+
+/**
  *  A custom field to give an Entry. A `value` of `None` keeps the value the field had at
  *  `original` (its index in the Entry's custom fields), so an unrevealed protected value never
  *  needs to cross to the UI and back.
@@ -1778,6 +1808,42 @@ export type IconId = string;
  *  with the URL to draw it from.
  */
 export type IconView = { kind: "standard"; number: number } | { kind: "custom"; id: IconId; url: string };
+
+/**
+ *  What made a file to import (`keefast_core::ImportFormat`): the user says, keefast doesn't
+ *  guess.
+ */
+export type ImportFormat = 
+/**  Chrome's, Edge's, Firefox's or Safari's passwords CSV. */
+"browserCsv" | "bitwardenJson" | "bitwardenCsv" | "onePasswordCsv" | 
+/**  1Password's `.1pux`. */
+"onePux" | 
+/**  KeePass 2's or KeePassXC's XML export. */
+"keepassXml";
+
+/**
+ *  What importing a file would add, before anything is written: counts and names, never a
+ *  password, a TOTP secret or a note (ADR 0004).
+ */
+export type ImportPreview = {
+	/**  How many Entries it would add. */
+	entries: number,
+	/**  Rows or items of the file that can't be read, so won't be imported. */
+	skipped: number,
+	/**  The first Entries' titles, at most [`PREVIEW_TITLES`]. */
+	titles: string[],
+	/**
+	 *  The Groups the Entries go in below the Group chosen, as paths such as "Work / Email",
+	 *  at most [`PREVIEW_GROUPS`]. Groups the Vault has already, by name, are used rather than
+	 *  made again.
+	 */
+	groups: string[],
+	/**  How many Groups there are beyond those listed. */
+	moreGroups: number,
+};
+
+/**  Where imported Entries go: a Group of the Vault, or a new Group made in one. */
+export type ImportTarget = { kind: "group"; group: GroupId } | { kind: "newGroup"; parent: GroupId; name: string };
 
 /**
  *  How the master key is turned into the key that encrypts the Vault file. Argon2's memory is
