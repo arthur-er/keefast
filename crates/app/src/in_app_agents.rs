@@ -717,6 +717,47 @@ mod tests {
     }
 
     #[test]
+    fn merging_another_vault_file_that_has_always_allow_lets_the_agents_work_unasked() {
+        let app = app();
+        let VaultLocation::Local(path) = app.core.read(|workspace| {
+            let open = workspace.vault(app.vault).unwrap();
+            open.location().clone()
+        }) else {
+            unreachable!()
+        };
+        app.core
+            .update(|workspace| workspace.save_vault(app.vault))
+            .unwrap();
+        // A copy kept elsewhere, where an older keefast stored always allow.
+        let backup = path.with_file_name("backup.kdbx");
+        std::fs::copy(&path, &backup).unwrap();
+        app.clock.advance(Duration::from_secs(60));
+        let clock: Arc<dyn Clock> = app.clock.clone();
+        let mut older = Workspace::with_clock(Arc::new(LocalStorage), clock);
+        let elsewhere = older
+            .open_vault(
+                &VaultLocation::Local(backup.clone()),
+                &UnlockSecrets::password("fixture-password"),
+            )
+            .unwrap();
+        set_always_allow(&mut older, elsewhere);
+        older.save_vault(elsewhere).unwrap();
+        app.clock.advance(Duration::from_secs(60));
+
+        let pending = app
+            .core
+            .read(|workspace| workspace.begin_merge_vault_file(app.vault, backup, None))
+            .unwrap();
+        let merged =
+            crate::commands::vaults::finish_merge(&app.core, pending.open().unwrap()).unwrap();
+
+        assert!(!merged.changes.is_empty());
+        assert_eq!(use_github(&app).unwrap(), "ghp_s3cr3t-value-0123456789");
+        assert!(app.core.agent_hosts().front().is_none());
+        assert!(last_use_by_standing_approval(&app));
+    }
+
+    #[test]
     fn the_vaults_own_log_is_its_agent_activity() {
         let app = app();
 
