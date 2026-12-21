@@ -14,11 +14,12 @@ mod bitwarden_csv;
 mod bitwarden_json;
 mod browser_csv;
 mod csv;
+mod json;
 mod keepass_xml;
 mod onepassword_csv;
 mod onepux;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use secrecy::SecretString;
@@ -28,8 +29,8 @@ use crate::edit::{FOLDER_ICON, Kind, insert_entry, is_standard_field, new_group,
 use crate::vault::ADDITIONAL_URL_PREFIX;
 use crate::xml::Element;
 use crate::{
-    CustomField, EditError, EntryFields, EntryId, GroupId, Timestamp, Totp, TotpAlgorithm, Vault,
-    parse_tags,
+    CustomField, EditError, EntryColor, EntryFields, EntryIcon, EntryId, GroupId, Timestamp, Totp,
+    TotpAlgorithm, Vault, parse_tags,
 };
 
 /// The largest file an import reads, and the most a 1PUX archive's data may inflate to.
@@ -38,6 +39,10 @@ pub const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_IMPORT_ENTRIES: usize = 100_000;
 /// The longest row of a CSV file, or value of a field, an import reads. Longer ones are skipped.
 const MAX_ROW_BYTES: usize = 1024 * 1024;
+/// The most custom fields one import adds, across its Entries.
+const MAX_IMPORT_FIELDS: usize = 1_000_000;
+/// How deep an import nests Groups below the Group imported into.
+const MAX_GROUP_DEPTH: usize = 64;
 
 /// What made the file being imported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,11 +91,12 @@ impl Import {
     /// The Groups the Entries go in, below the Group imported into, each once, in the order
     /// the file first names them. The Group imported into itself isn't one.
     pub fn groups(&self) -> Vec<&[String]> {
-        let mut groups: Vec<&[String]> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut groups = Vec::new();
         for entry in &self.entries {
             for depth in 1..=entry.group.len() {
                 let path = &entry.group[..depth];
-                if !groups.contains(&path) {
+                if seen.insert(path) {
                     groups.push(path);
                 }
             }
@@ -154,7 +160,8 @@ fn text(bytes: &[u8]) -> Result<&str, ImportError> {
 }
 
 /// Collects one credential, whatever the format calls its parts, then makes an
-/// [`ImportedEntry`] of it.
+/// [`ImportedEntry`] of it. Its secrets are wiped when it is dropped, but not the copies the
+/// reader parsed them from (CSV cells, JSON and XML trees), which are dropped unwiped.
 #[derive(Default)]
 pub(crate) struct Draft {
     group: Vec<String>,
@@ -166,6 +173,9 @@ pub(crate) struct Draft {
     totp: Option<Zeroizing<String>>,
     fields: Vec<(String, Zeroizing<String>, bool)>,
     tags: Vec<String>,
+    expires: Option<Timestamp>,
+    color: Option<EntryColor>,
+    icon: EntryIcon,
 }
 
 impl Draft {
@@ -244,6 +254,9 @@ impl Draft {
             totp,
             fields,
             tags,
+            expires,
+            color,
+            icon,
         } = self;
         let mut urls = urls.into_iter();
         let url = urls.next().unwrap_or_default();
@@ -293,9 +306,12 @@ impl Draft {
                 password: SecretString::from(password.as_str()),
                 url,
                 notes,
-                custom_fields: custom.0,
+                custom_fields: custom.fields,
                 tags,
-                ..EntryFields::default()
+                color,
+                icon,
+                expires,
+                attachments: Vec::new(),
             },
         })
     }
@@ -303,7 +319,13 @@ impl Draft {
 
 /// An Entry's custom fields, each with a name of its own that isn't a standard field's.
 #[derive(Default)]
-struct Fields(Vec<CustomField>);
+struct Fields {
+    fields: Vec<CustomField>,
+    names: HashSet<String>,
+    /// For a name taken, the last count tried in making another of it unique, so a file that
+    /// repeats one name many times takes no longer to read than one that doesn't.
+    counts: HashMap<String, u32>,
+}
 
 impl Fields {
     fn add(&mut self, name: &str, value: &str, protected: bool) {
@@ -311,14 +333,18 @@ impl Fields {
             "" => "Field",
             name => name,
         };
-        let taken = |name: &str| is_standard_field(name) || self.0.iter().any(|f| f.name == name);
+        let taken =
+            |names: &HashSet<String>, name: &str| is_standard_field(name) || names.contains(name);
         let mut unique = name.to_owned();
-        let mut count = 1;
-        while taken(&unique) {
-            count += 1;
-            unique = format!("{name} ({count})");
+        if taken(&self.names, &unique) {
+            let count = self.counts.entry(name.to_owned()).or_insert(1);
+            while taken(&self.names, &unique) {
+                *count += 1;
+                unique = format!("{name} ({count})");
+            }
         }
-        self.0.push(CustomField {
+        self.names.insert(unique.clone());
+        self.fields.push(CustomField {
             name: unique,
             value: SecretString::from(value),
             protected,
@@ -341,23 +367,31 @@ fn site_name(url: &str) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Collected {
     import: Import,
+    fields: usize,
 }
 
 impl Collected {
     /// A credential read: imported, unless it holds nothing.
     fn add(&mut self, draft: Draft) -> Result<(), ImportError> {
+        if draft.group.len() > MAX_GROUP_DEPTH {
+            return Err(ImportError::TooDeep);
+        }
         if let Some(entry) = draft.finish() {
             if self.import.entries.len() >= MAX_IMPORT_ENTRIES {
                 return Err(ImportError::TooManyEntries);
+            }
+            self.fields += entry.fields.custom_fields.len();
+            if self.fields > MAX_IMPORT_FIELDS {
+                return Err(ImportError::TooLarge);
             }
             self.import.entries.push(entry);
         }
         Ok(())
     }
 
-    /// A row or item that couldn't be read.
-    fn skip(&mut self) {
-        self.import.skipped = self.import.skipped.saturating_add(1);
+    /// Rows or items that couldn't be read.
+    fn skip(&mut self, count: u32) {
+        self.import.skipped = self.import.skipped.saturating_add(count);
     }
 
     fn finish(self) -> Import {
@@ -382,6 +416,8 @@ struct Target {
     name: String,
     entries: Vec<Element>,
     children: Vec<Target>,
+    /// Where each child is in `children`, by name.
+    child_names: HashMap<String, usize>,
 }
 
 impl Target {
@@ -391,7 +427,15 @@ impl Target {
             name: name.to_owned(),
             entries: Vec::new(),
             children: Vec::new(),
+            child_names: HashMap::new(),
         }
+    }
+
+    fn push(&mut self, child: Target) -> &mut Target {
+        self.child_names
+            .insert(child.name.clone(), self.children.len());
+        self.children.push(child);
+        self.children.last_mut().expect("just pushed")
     }
 }
 
@@ -416,7 +460,7 @@ impl Vault {
         root.existing = Some(group);
         let mut made_new = false;
         if let Some(name) = new_group {
-            root.children.push(Target::new(name));
+            root.push(Target::new(name));
             made_new = true;
         }
 
@@ -449,7 +493,7 @@ impl Vault {
     /// The Group called `name` in `parent`, found in the Vault when `parent` is one of its
     /// Groups, or made.
     fn child_target<'a>(&self, parent: &'a mut Target, name: &str) -> &'a mut Target {
-        if let Some(index) = parent.children.iter().position(|child| child.name == name) {
+        if let Some(&index) = parent.child_names.get(name) {
             return &mut parent.children[index];
         }
         let mut child = Target::new(name);
@@ -465,8 +509,7 @@ impl Vault {
                     .find(|g| g.name() == name && Some(g.id()) != bin)
             })
             .map(|group| group.id());
-        parent.children.push(child);
-        parent.children.last_mut().expect("just pushed")
+        parent.push(child)
     }
 
     /// Puts a Group the Vault has its new Entries and Groups. `made` gets the Groups made in

@@ -3,7 +3,8 @@
 What other password managers and browsers export, for `crates/core/tests/import.rs`. Every
 credential in them is made up.
 
-- `chrome.csv`, `firefox.csv`: browser password exports.
+- `chrome.csv`, `firefox.csv`, `safari.csv`: browser password exports; Safari's has an
+  `OTPAuth` column.
 - `bitwarden.json`, `bitwarden.csv`: Bitwarden's unencrypted exports.
 - `1password.csv`: 1Password 8's CSV export.
 - `1password.1pux`: 1Password's 1PUX export, a zip of `export.attributes` and `export.data`;
@@ -16,4 +17,4 @@ credential in them is made up.
   rm export.data export.attributes
   ```
 - `keepass.xml`: KeePass 2's XML export, with a Recycle Bin and an Entry's history, which aren't
-  imported.
+  imported, and an expiry time, colour and icons, which are (a custom icon as its standard one).

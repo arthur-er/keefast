@@ -19,10 +19,13 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
     let totp = table.column(&["otpauth"]);
 
     let mut collected = Collected::default();
-    for row in &table.rows {
-        let Row::Fields(fields) = row else {
-            collected.skip();
-            continue;
+    for row in table.rows {
+        let fields = match row {
+            Row::Fields(fields) => fields,
+            Row::Unreadable(rows) => {
+                collected.skip(rows);
+                continue;
+            }
         };
         let cell = |column: Option<usize>| column.map_or("", |column| fields[column].as_str());
         let mut draft = Draft::default();

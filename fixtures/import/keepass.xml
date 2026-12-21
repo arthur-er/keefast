@@ -12,7 +12,14 @@
 			<Name>Exported</Name>
 			<Entry>
 				<UUID>Qe0bM2u1eU2pJ4sB9nQd8A==</UUID>
+				<IconID>1</IconID>
+				<BackgroundColor>#E06666</BackgroundColor>
 				<Tags>dev;code</Tags>
+				<Times>
+					<LastModificationTime>2024-05-01T10:00:00Z</LastModificationTime>
+					<ExpiryTime>2030-01-02T03:04:05Z</ExpiryTime>
+					<Expires>True</Expires>
+				</Times>
 				<String><Key>Title</Key><Value>GitHub</Value></String>
 				<String><Key>UserName</Key><Value>octocat</Value></String>
 				<String><Key>Password</Key><Value ProtectInMemory="True">gh-&lt;p@ss&gt;</Value></String>
@@ -34,6 +41,12 @@ Line two</Value></String>
 				<Name>Email</Name>
 				<Entry>
 					<UUID>bW9yZWVudHJ5aWRoZXJlAA==</UUID>
+					<IconID>19</IconID>
+					<CustomIconUUID>Y3VzdG9taWNvbnV1aWQAAA==</CustomIconUUID>
+					<Times>
+						<ExpiryTime>2030-01-02T03:04:05Z</ExpiryTime>
+						<Expires>False</Expires>
+					</Times>
 					<String><Key>Title</Key><Value>Mail</Value></String>
 					<String><Key>UserName</Key><Value>jane@example.com</Value></String>
 					<String><Key>Password</Key><Value ProtectInMemory="True">m@il</Value></String>

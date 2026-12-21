@@ -44,10 +44,13 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
     let totp = table.column(&["login_totp"]);
 
     let mut collected = Collected::default();
-    for row in &table.rows {
-        let Row::Fields(cells) = row else {
-            collected.skip();
-            continue;
+    for row in table.rows {
+        let cells = match row {
+            Row::Fields(cells) => cells,
+            Row::Unreadable(rows) => {
+                collected.skip(rows);
+                continue;
+            }
         };
         let cell = |column: Option<usize>| column.map_or("", |column| cells[column].as_str());
         let mut draft = Draft::default();

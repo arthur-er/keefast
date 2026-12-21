@@ -1,24 +1,31 @@
 //! The XML export of KeePass 2 and KeePassXC: the document a Vault file holds inside, with
 //! protected values in plain text, marked `ProtectInMemory="True"`. Every Group below the root
-//! comes along as a Group of its own, and every field of an Entry: custom fields, more URLs
-//! (`KP2A_URL…`) and TOTP settings (`otp`, `TimeOtp-…`) keep their names, so they read as they
-//! did. The Recycle Bin and Entries' history are left behind, as are attachments.
+//! comes along as a Group of its own. An Entry brings its fields, tags, expiry time, colour and
+//! standard icon: custom fields, more URLs (`KP2A_URL…`) and TOTP settings (`otp`,
+//! `TimeOtp-…`) keep their names, so they read as they did. The Recycle Bin, Entries' history,
+//! attachments, custom icons (whose images the file keeps apart) and auto-type settings are
+//! left behind.
 //!
-//! The document is checked for nesting deeper than [`MAX_DEPTH`] before it is parsed, as the
-//! parsed tree is walked and dropped recursively.
+//! Before the document is parsed, it is checked for nesting deeper than [`MAX_DEPTH`], as the
+//! parsed tree is walked and dropped recursively, and for more than [`MAX_NODES`] elements
+//! and texts, as each takes many times the memory of its text.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::{Collected, Draft, Import, ImportError};
-use crate::parse_tags;
 use crate::xml::{self, Element};
+use crate::{EntryIcon, STANDARD_ICON_COUNT, Timestamp, parse_tags, vault};
 
 /// How deep elements may nest: far deeper than any real Group tree, well short of the stack.
 const MAX_DEPTH: usize = 256;
+/// The most elements and texts the document may hold: about as many as fit in
+/// [`MAX_IMPORT_BYTES`](super::MAX_IMPORT_BYTES) of a real export, and some hundreds of
+/// megabytes parsed.
+const MAX_NODES: usize = 2_000_000;
 
 pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
-    check_depth(text)?;
+    check(text)?;
     let document = xml::parse(text)
         .map_err(|error| ImportError::WrongFormat(format!("it isn't XML: {error}")))?;
     if document.name != "KeePassFile" {
@@ -40,11 +47,12 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
     Ok(collected.finish())
 }
 
-/// Fails when elements nest deeper than [`MAX_DEPTH`]; anything else wrong with the document
-/// is for the parser to find.
-fn check_depth(text: &str) -> Result<(), ImportError> {
+/// Fails when elements nest deeper than [`MAX_DEPTH`], or the document holds more than
+/// [`MAX_NODES`] elements and texts; anything else wrong with it is for the parser to find.
+fn check(text: &str) -> Result<(), ImportError> {
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
+    let mut nodes = 0usize;
     loop {
         match reader.read_event() {
             Ok(Event::Start(_)) => {
@@ -53,9 +61,16 @@ fn check_depth(text: &str) -> Result<(), ImportError> {
                     return Err(ImportError::TooDeep);
                 }
             }
-            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
             Ok(Event::Eof) | Err(_) => return Ok(()),
             Ok(_) => {}
+        }
+        nodes += 1;
+        if nodes > MAX_NODES {
+            return Err(ImportError::TooLarge);
         }
     }
 }
@@ -111,5 +126,27 @@ fn draft(entry: &Element, path: &[String]) -> Draft {
     if let Some(tags) = entry.child("Tags") {
         draft.tags = parse_tags(&tags.text());
     }
+    draft.expires = expires(entry);
+    draft.color = vault::color(entry);
+    // Only a standard icon: a custom one's image is in the file's `Meta`, which isn't imported.
+    if let Some(icon) = entry
+        .child("IconID")
+        .and_then(|id| id.text().trim().parse().ok())
+        .filter(|id| *id < STANDARD_ICON_COUNT)
+    {
+        draft.icon = EntryIcon::Standard(icon);
+    }
     draft
+}
+
+/// When the Entry expires, if it does. KeePass 2 writes the time in ISO 8601, KDBX 4 in
+/// Base64; either is read.
+fn expires(entry: &Element) -> Option<Timestamp> {
+    let times = entry.child("Times")?;
+    let expires = times.child("Expires")?.text();
+    if !expires.trim().eq_ignore_ascii_case("true") {
+        return None;
+    }
+    let time = times.child("ExpiryTime")?.text();
+    Timestamp::from_iso_8601(&time).or_else(|| Timestamp::decode(&time))
 }

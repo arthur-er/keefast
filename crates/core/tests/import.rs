@@ -4,8 +4,8 @@
 //! can't be read are counted, and hostile files fail cleanly.
 
 use keefast_core::{
-    CompositeKey, EditError, Entry, Group, GroupId, Import, ImportError, ImportFormat, Timestamp,
-    Vault, parse_import,
+    CompositeKey, EditError, Entry, EntryColor, EntryIcon, Group, GroupId, Import, ImportError,
+    ImportFormat, Timestamp, Vault, parse_import,
 };
 use secrecy::ExposeSecret;
 
@@ -102,6 +102,21 @@ fn chromes_csv_imports_with_quoted_commas_and_quotes() {
     let example = entry(group, "example.com");
     assert_eq!(example.password().expose_secret(), "pa,ss\"word");
     assert_eq!(example.notes(), "");
+}
+
+#[test]
+fn safaris_csv_imports_its_one_time_passwords() {
+    let (vault, imported) = imported("safari.csv", ImportFormat::BrowserCsv);
+    let group = group(&vault, imported, &[]);
+    assert_eq!(titles(group), ["GitHub (octocat)", "example.com (jane)"]);
+
+    let github = entry(group, "GitHub (octocat)");
+    assert_eq!(github.username(), "octocat");
+    assert_eq!(github.password().expose_secret(), "gh-safari");
+    assert_eq!(github.url(), "https://github.com/");
+    assert_eq!(github.notes(), "Synced from iCloud Keychain, then exported");
+    assert_eq!(totp_secret(github), SECRET);
+    assert!(entry(group, "example.com (jane)").totp().is_none());
 }
 
 #[test]
@@ -228,7 +243,7 @@ fn onepasswords_1pux_imports_each_vault_as_a_group() {
 }
 
 #[test]
-fn keepass_xml_imports_groups_and_every_field_but_not_the_recycle_bin_or_history() {
+fn keepass_xml_imports_groups_and_entries_but_not_the_recycle_bin_or_history() {
     let (vault, imported) = imported("keepass.xml", ImportFormat::KeePassXml);
     let top = group(&vault, imported, &[]);
     assert_eq!(titles(top), ["GitHub"]);
@@ -247,10 +262,19 @@ fn keepass_xml_imports_groups_and_every_field_but_not_the_recycle_bin_or_history
     assert_eq!(totp_secret(github), SECRET);
     assert_eq!(field(github, "Recovery"), Some(("rec-0001", true)));
     assert_eq!(github.tags(), ["dev", "code"]);
+    assert_eq!(
+        github.expires().map(Timestamp::to_iso_8601).as_deref(),
+        Some("2030-01-02T03:04:05Z")
+    );
+    assert_eq!(github.color(), Some(EntryColor::Red));
+    assert_eq!(github.icon(), EntryIcon::Standard(1));
     assert!(github.history().is_empty());
 
     let mail = entry(group(&vault, imported, &["Email"]), "Mail");
     assert_eq!(mail.password().expose_secret(), "m@il");
+    assert_eq!(mail.expires(), None);
+    // Its custom icon's image isn't imported, so it shows its standard icon.
+    assert_eq!(mail.icon(), EntryIcon::Standard(19));
 }
 
 #[test]
@@ -261,7 +285,8 @@ fn unreadable_rows_are_counted_and_the_rest_imported() {
                Too few,https://y.example\n\
                \n\
                Also good,https://also.example,b,p3,\n\
-               Unclosed,\"https://z.example,c,p4,\n";
+               Unclosed,\"https://z.example,c,p4,\n\
+               Taken by the quote above,https://lost.example,d,p5,\n";
     let import = parse_import(csv.as_bytes(), ImportFormat::BrowserCsv).unwrap();
     let titles: Vec<&str> = import
         .entries
@@ -269,7 +294,8 @@ fn unreadable_rows_are_counted_and_the_rest_imported() {
         .map(|entry| entry.fields.title.as_str())
         .collect();
     assert_eq!(titles, ["Good", "Also good"]);
-    assert_eq!(import.skipped, 3);
+    // Two rows too wide or narrow, and two lines a quote that never closes took.
+    assert_eq!(import.skipped, 4);
 }
 
 #[test]

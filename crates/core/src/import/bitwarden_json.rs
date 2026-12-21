@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{Collected, Draft, Import, ImportError, Names};
+use super::{Collected, Draft, Import, ImportError, Names, json};
 
 /// Card, identity and SSH key details that are secret, so kept protected.
 const SECRET_DETAILS: &[&str] = &[
@@ -19,8 +19,7 @@ const SECRET_DETAILS: &[&str] = &[
 ];
 
 pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
-    let export: Value = serde_json::from_str(text)
-        .map_err(|error| ImportError::WrongFormat(format!("it isn't JSON: {error}")))?;
+    let export = json::parse(text.as_bytes(), "it")?;
     if export.get("encrypted").and_then(Value::as_bool) == Some(true) {
         return Err(ImportError::Encrypted);
     }
@@ -34,7 +33,7 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
     for item in items {
         match item.as_object() {
             Some(item) => collected.add(draft(item, &folders, &collections))?,
-            None => collected.skip(),
+            None => collected.skip(1),
         }
     }
     Ok(collected.finish())

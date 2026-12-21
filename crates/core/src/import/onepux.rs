@@ -11,15 +11,14 @@
 use std::io::{Cursor, Read};
 
 use serde_json::{Map, Value};
+use zeroize::Zeroizing;
 use zip::ZipArchive;
 
-use super::{Collected, Draft, Import, ImportError, MAX_IMPORT_BYTES};
+use super::{Collected, Draft, Import, ImportError, MAX_IMPORT_BYTES, json};
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
     let data = export_data(bytes, MAX_IMPORT_BYTES)?;
-    let export: Value = serde_json::from_slice(&data).map_err(|error| {
-        ImportError::WrongFormat(format!("its export.data isn't JSON: {error}"))
-    })?;
+    let export = json::parse(&data, "its export.data")?;
     let Some(accounts) = export.get("accounts").and_then(Value::as_array) else {
         return Err(ImportError::WrongFormat("it lists no accounts".into()));
     };
@@ -45,7 +44,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
             // Early exports wrapped each item in `{"item": …}`.
             let item = item.get("item").unwrap_or(item);
             let Some(item) = item.as_object() else {
-                collected.skip();
+                collected.skip(1);
                 continue;
             };
             let mut draft = draft(item);
@@ -58,8 +57,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
     Ok(collected.finish())
 }
 
-/// The archive's `export.data`, inflated, if that is at most `limit` bytes.
-fn export_data(bytes: &[u8], limit: u64) -> Result<Vec<u8>, ImportError> {
+/// The archive's `export.data`, inflated, if that is at most `limit` bytes. It holds every
+/// password in the export, so it is wiped when dropped.
+fn export_data(bytes: &[u8], limit: u64) -> Result<Zeroizing<Vec<u8>>, ImportError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| ImportError::WrongFormat("it isn't a zip archive".into()))?;
     let file = archive
@@ -69,8 +69,15 @@ fn export_data(bytes: &[u8], limit: u64) -> Result<Vec<u8>, ImportError> {
         return Err(ImportError::TooLarge);
     }
     // The size in the header is the archive's word only: what inflates is counted too.
-    let mut data = Vec::new();
-    file.take(limit + 1)
+    read_at_most(file, limit)
+}
+
+/// What `reader` holds, read no further than `limit` bytes and one more, to tell whether it
+/// holds more.
+fn read_at_most(reader: impl Read, limit: u64) -> Result<Zeroizing<Vec<u8>>, ImportError> {
+    let mut data = Zeroizing::new(Vec::new());
+    reader
+        .take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|error| {
             ImportError::WrongFormat(format!("its export.data can't be read: {error}"))
@@ -230,6 +237,50 @@ mod tests {
             export_data(&bomb, 64 * 1024).map(|data| data.len()),
             Ok(64 * 1024)
         );
+    }
+
+    /// The archive with each header's word for its files' inflated size replaced.
+    fn claiming(mut archive: Vec<u8>, size: u32) -> Vec<u8> {
+        for (signature, offset) in [(b"PK\x03\x04", 22), (b"PK\x01\x02", 24)] {
+            let start = archive
+                .windows(4)
+                .position(|window| window == signature)
+                .unwrap();
+            archive[start + offset..start + offset + 4].copy_from_slice(&size.to_le_bytes());
+        }
+        archive
+    }
+
+    #[test]
+    fn export_data_its_header_says_is_too_large_is_refused_unread() {
+        let small = claiming(archive("export.data", b"{}"), 1 << 30);
+        assert_eq!(export_data(&small, 4096), Err(ImportError::TooLarge));
+    }
+
+    #[test]
+    fn export_data_is_read_no_further_than_the_limit_whatever_its_header_says() {
+        // The zip crate refuses what inflates past its header's word as well.
+        let bomb = claiming(archive("export.data", &vec![b' '; 64 * 1024]), 2);
+        assert!(export_data(&bomb, 4096).is_err());
+
+        /// Endless spaces, that panics when read far past `limit`.
+        struct Endless {
+            read: u64,
+            limit: u64,
+        }
+        impl Read for Endless {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                assert!(self.read <= 2 * self.limit, "read past the limit");
+                buffer.fill(b' ');
+                self.read += buffer.len() as u64;
+                Ok(buffer.len())
+            }
+        }
+        let endless = Endless {
+            read: 0,
+            limit: 1 << 20,
+        };
+        assert_eq!(read_at_most(endless, 1 << 20), Err(ImportError::TooLarge));
     }
 
     #[test]
