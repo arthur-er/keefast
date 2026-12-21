@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use keefast_agent::admin::{
-    AdminErrorKind, AdminGroup, AdminReply, AdminRequest, AdminSocket, PairingCreate,
+    AdminErrorKind, AdminGroup, AdminReply, AdminRequest, AdminSocket, PairingCreate, PairingRef,
+    PairingSummary,
 };
 use keefast_agent::host::{HeadlessHost, HostConfig, HostState, UnattendedUnlock};
 use keefast_agent::{
@@ -474,6 +475,157 @@ fn pairing_list_names_no_group_hidden_from_agents_and_pairing_add_refuses_one() 
     };
     assert_eq!(kind, AdminErrorKind::Pairing);
     assert!(message.contains("Hidden from Agents"), "{message}");
+}
+
+/// A Vault file whose Agent group holds the free Group `claude`, into which two copies of the
+/// Vault, neither seeing the other's, each paired an Agent `claude`, a minute apart, then both
+/// saved (#270). The ids of the earlier pairing and the later one.
+fn two_copies_paired_claude(file: &VaultFile) -> (String, String) {
+    let clock = FakeClock::at_unix_seconds(1_900_000_000);
+    let (mut desktop, vault) = file.open(&clock);
+    let root = desktop.readable_vault(vault).unwrap().vault().root().id();
+    let agents = desktop.create_group(vault, root, "Agents").unwrap();
+    desktop.create_group(vault, agents, "claude").unwrap();
+    desktop.set_agent_group(vault, agents).unwrap();
+    desktop.save_vault(vault).unwrap();
+    drop(desktop);
+    let (mut first, first_vault) = file.open(&clock);
+    let (mut second, second_vault) = file.open(&clock);
+    let pair = |workspace: &mut Workspace, vault| {
+        let created = workspace
+            .create_agent_pairing(vault, "claude", vec![], true)
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        created.pairing.id().as_str().to_owned()
+    };
+    let earlier = pair(&mut first, first_vault);
+    let later = pair(&mut second, second_vault);
+    first.save_vault(first_vault).unwrap();
+    second.save_vault(second_vault).unwrap();
+    (earlier, later)
+}
+
+fn listed_pairings(served: &Served) -> Vec<PairingSummary> {
+    match served.ask(&AdminRequest::PairingList) {
+        AdminReply::Pairings { pairings, .. } => pairings,
+        other => panic!("expected the pairings, got {other:?}"),
+    }
+}
+
+#[test]
+fn pairing_list_shows_ids_and_which_earlier_pairing_holds_a_merged_pairings_group_and_name() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let (earlier, later) = two_copies_paired_claude(&file);
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+
+    let pairings = listed_pairings(&served);
+
+    let of = |id: &str| pairings.iter().find(|pairing| pairing.id == id).unwrap();
+    let held_by = Some(PairingRef {
+        id: earlier.clone(),
+        name: "claude".to_owned(),
+    });
+    assert_eq!(of(&earlier).subgroup_held_by, None);
+    assert_eq!(of(&earlier).name_held_by, None);
+    assert_eq!(of(&later).subgroup_held_by, held_by);
+    assert_eq!(of(&later).name_held_by, held_by);
+}
+
+#[test]
+fn pairing_revoke_refuses_a_name_two_pairings_have_and_revokes_one_named_by_its_id() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let (earlier, later) = two_copies_paired_claude(&file);
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+
+    let refused = served.ask(&AdminRequest::PairingRevoke {
+        name: "claude".to_owned(),
+    });
+    let AdminReply::Error { kind, message } = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert_eq!(kind, AdminErrorKind::Pairing);
+    assert!(
+        message.contains("2 pairings are called claude"),
+        "{message}"
+    );
+    assert!(message.contains("id"), "{message}");
+    assert_eq!(listed_pairings(&served).len(), 2);
+
+    let revoked = served.ask(&AdminRequest::PairingRevoke {
+        name: later.clone(),
+    });
+
+    let AdminReply::Pairings { pairings, .. } = revoked else {
+        panic!("expected the pairings, got {revoked:?}");
+    };
+    let ids: Vec<&str> = pairings.iter().map(|pairing| pairing.id.as_str()).collect();
+    assert_eq!(ids, [earlier.as_str()]);
+}
+
+#[test]
+fn pairing_rename_gives_a_merged_pairing_a_new_subgroup_and_name_and_refuses_any_other() {
+    let file = VaultFile::from_fixture(KEEPASSXC_KDBX4);
+    let (earlier, later) = two_copies_paired_claude(&file);
+    let served = serve(&file);
+    served.unlock(PASSWORD, None);
+
+    let taken = served.ask(&AdminRequest::PairingRename {
+        pairing: later.clone(),
+        name: "claude".to_owned(),
+    });
+    let not_merged = served.ask(&AdminRequest::PairingRename {
+        pairing: earlier.clone(),
+        name: "other".to_owned(),
+    });
+    let renamed = served.ask(&AdminRequest::PairingRename {
+        pairing: later.clone(),
+        name: "laptop-2".to_owned(),
+    });
+
+    assert_eq!(error_kind(taken), AdminErrorKind::Pairing);
+    assert_eq!(error_kind(not_merged), AdminErrorKind::Pairing);
+    let AdminReply::Pairings { pairings, .. } = renamed else {
+        panic!("expected the pairings, got {renamed:?}");
+    };
+    let moved = pairings.iter().find(|pairing| pairing.id == later).unwrap();
+    assert_eq!(moved.name, "laptop-2");
+    assert_eq!(moved.subgroup_held_by, None);
+    assert_eq!(moved.name_held_by, None);
+    let settings = served.host.agent_settings().unwrap();
+    let earlier = settings
+        .pairings()
+        .iter()
+        .find(|pairing| pairing.id().as_str() == earlier)
+        .unwrap();
+    let moved = settings
+        .pairings()
+        .iter()
+        .find(|pairing| pairing.id().as_str() == later)
+        .unwrap();
+    assert_ne!(moved.own_subgroup(), earlier.own_subgroup());
+    assert!(moved.own_subgroup().is_some());
+    // Saved, as every change made here is: the Vault file has it once the host is locked.
+    served.ask(&AdminRequest::Lock);
+    let clock = FakeClock::at_unix_seconds(1_900_001_000);
+    let (reopened, vault) = file.open(&clock);
+    let saved = reopened.agent_settings(vault).unwrap();
+    let moved = saved
+        .pairings()
+        .iter()
+        .find(|pairing| pairing.id().as_str() == later)
+        .unwrap();
+    assert_eq!(moved.name(), "laptop-2");
+    let group = reopened
+        .readable_vault(vault)
+        .unwrap()
+        .vault()
+        .group(moved.own_subgroup().unwrap())
+        .unwrap()
+        .name()
+        .to_owned();
+    assert_eq!(group, "laptop-2");
 }
 
 /// A Vault with no Agent group, as it is once the one chosen is in the Recycle Bin, and a live

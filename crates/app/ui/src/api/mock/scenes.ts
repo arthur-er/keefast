@@ -63,6 +63,7 @@ export type MockScene =
   | "update-available"
   | "update-manual"
   | "update-failed"
+  | "import-broken"
   | PluginScene;
 
 function siteOf(url: string): string {
@@ -472,6 +473,9 @@ export function createSimulate(ctx: MockContext) {
         break;
       case "globalShortcuts-unsupported":
         ctx.state.globalShortcutSupport = "unsupported";
+        break;
+      case "import-broken":
+        ctx.state.importBroken = true;
         break;
       case "launched":
         // keefast was launched again, naming a Vault file (ADR 0013).

@@ -64,6 +64,8 @@ export interface MockState {
   browserHosts: "ok" | "failed" | "none" | "served";
   /** Why the app config couldn't be read or saved. */
   configError: string | null;
+  /** Whether the export the import dialog picks has rows that can't be read (`import-broken`). */
+  importBroken: boolean;
   /** Whether the desktop "has a Tray": without one, closing to the Tray minimizes. */
   trayAvailable: boolean;
   /** How the desktop "lets keefast have" Global shortcuts: registered by keefast, by the Wayland
@@ -134,6 +136,7 @@ export function initialState(): MockState {
     encryption: new Map(),
     browserHosts: "ok",
     configError: null,
+    importBroken: false,
     trayAvailable: true,
     globalShortcutSupport: "native",
     globalShortcuts: {},

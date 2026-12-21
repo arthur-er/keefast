@@ -104,7 +104,7 @@ export function toggleGroup(settings: ScopeSettings, scope: GroupId[], group: Gr
 /** The Groups a pairing reaches, as its row says: its own subgroup's path first, then those it
  * was given, or the Whole Vault. A Group Hidden from Agents isn't named: the pairing doesn't
  * reach it. */
-export function scopeSummary(settings: ScopeSettings, ownGroup: GroupId, scope: GroupId[]): string {
+export function scopeSummary(settings: ScopeSettings, ownGroup: GroupId | null, scope: GroupId[]): string {
   const hidden = hiddenGroups(settings);
   const root = rootGroup(settings);
   if (isWholeVault(settings, scope) && !(root && hidden.has(root.id))) return "Reaches the Whole Vault";

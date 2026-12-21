@@ -491,7 +491,10 @@ impl GatewaySession {
         let Some(name) = name.filter(|name| !name.is_empty()) else {
             // Only a pairing that writes in its scope gets here without its own subgroup.
             let Some(own) = scope.own_path() else {
-                let refusal = Some("the pairing's own subgroup is gone or Hidden from Agents");
+                let refusal = Some(match pairing.needs_new_subgroup() {
+                    Some(_) => crate::session::NEEDS_NEW_SUBGROUP,
+                    None => "the pairing's own subgroup is gone or Hidden from Agents",
+                });
                 self.audit(workspace, pairing, call, None, refusal);
                 return Err(GatewayError::ReadOnly);
             };
@@ -688,6 +691,8 @@ impl GatewaySession {
                     let own_gone = scope.own_path().is_none() && !scope.writes_in_scope();
                     let refusal = if !pairing.can_create() {
                         Some("the pairing may not write")
+                    } else if own_gone && pairing.needs_new_subgroup().is_some() {
+                        Some(crate::session::NEEDS_NEW_SUBGROUP)
                     } else if own_gone
                         && hidden_group(scope.vault(), scope.settings(), pairing.group())
                     {

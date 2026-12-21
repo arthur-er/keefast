@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile>
+	<Meta>
+		<Generator>KeePass</Generator>
+		<DatabaseName>Exported</DatabaseName>
+		<RecycleBinEnabled>True</RecycleBinEnabled>
+		<RecycleBinUUID>4f0c6a0f2Ky3l0hY8m5pDw==</RecycleBinUUID>
+	</Meta>
+	<Root>
+		<Group>
+			<UUID>sYc0bVzXpU6Hn0bOjc4cJw==</UUID>
+			<Name>Exported</Name>
+			<Entry>
+				<UUID>Qe0bM2u1eU2pJ4sB9nQd8A==</UUID>
+				<IconID>1</IconID>
+				<BackgroundColor>#E06666</BackgroundColor>
+				<Tags>dev;code</Tags>
+				<Times>
+					<LastModificationTime>2024-05-01T10:00:00Z</LastModificationTime>
+					<ExpiryTime>2030-01-02T03:04:05Z</ExpiryTime>
+					<Expires>True</Expires>
+				</Times>
+				<String><Key>Title</Key><Value>GitHub</Value></String>
+				<String><Key>UserName</Key><Value>octocat</Value></String>
+				<String><Key>Password</Key><Value ProtectInMemory="True">gh-&lt;p@ss&gt;</Value></String>
+				<String><Key>URL</Key><Value>https://github.com</Value></String>
+				<String><Key>Notes</Key><Value>Line one
+Line two</Value></String>
+				<String><Key>KP2A_URL</Key><Value>https://gist.github.com</Value></String>
+				<String><Key>otp</Key><Value ProtectInMemory="True">otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&amp;period=30&amp;digits=6&amp;issuer=GitHub</Value></String>
+				<String><Key>Recovery</Key><Value ProtectInMemory="True">rec-0001</Value></String>
+				<History>
+					<Entry>
+						<UUID>Qe0bM2u1eU2pJ4sB9nQd8A==</UUID>
+						<String><Key>Title</Key><Value>GitHub (old)</Value></String>
+					</Entry>
+				</History>
+			</Entry>
+			<Group>
+				<UUID>e3VqJk9wQ0mZr1x2c3v4bA==</UUID>
+				<Name>Email</Name>
+				<Entry>
+					<UUID>bW9yZWVudHJ5aWRoZXJlAA==</UUID>
+					<IconID>19</IconID>
+					<CustomIconUUID>Y3VzdG9taWNvbnV1aWQAAA==</CustomIconUUID>
+					<Times>
+						<ExpiryTime>2030-01-02T03:04:05Z</ExpiryTime>
+						<Expires>False</Expires>
+					</Times>
+					<String><Key>Title</Key><Value>Mail</Value></String>
+					<String><Key>UserName</Key><Value>jane@example.com</Value></String>
+					<String><Key>Password</Key><Value ProtectInMemory="True">m@il</Value></String>
+					<String><Key>URL</Key><Value>https://mail.example.com</Value></String>
+				</Entry>
+			</Group>
+			<Group>
+				<UUID>4f0c6a0f2Ky3l0hY8m5pDw==</UUID>
+				<Name>Recycle Bin</Name>
+				<Entry>
+					<UUID>ZGVsZXRlZGVudHJ5aWQAAA==</UUID>
+					<String><Key>Title</Key><Value>Deleted</Value></String>
+				</Entry>
+			</Group>
+		</Group>
+		<DeletedObjects />
+	</Root>
+</KeePassFile>

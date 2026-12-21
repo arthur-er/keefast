@@ -124,6 +124,9 @@ libloading = "0.7"
 # activation token (crates/app/src/global_shortcuts.rs). Same version as Tauri's.
 gtk = "0.18"
 zeroize = "1"
+# Reads 1Password's .1pux exports (crates/core/src/import/onepux.rs), which are zip archives.
+# Only deflate, through the flate2 already here; Tauri's updater brings the crate in already.
+zip = { version = "9.6", default-features = false, features = ["deflate-flate2"] }
 # The desktop app: a Tauri webview, with its commands, DTOs and events typed for the web UI by
 # tauri-specta (crates/app/ui/src/bindings.ts). specta and tauri-specta are pinned together.
 tauri = { version = "2.12", features = ["tray-icon"] }

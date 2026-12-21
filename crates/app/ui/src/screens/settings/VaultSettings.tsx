@@ -1,5 +1,5 @@
 // Vault settings C: one Vault's own settings, kept in its Vault file (ADR 0005): its name, its
-// Vault file (saving, locking, closing and showing it), its Recycle Bin, how it answers the Companion extension (Default access policy,
+// Vault file (saving, locking, closing and showing it), Merging another Vault file into it, importing credentials into it, its Recycle Bin, how it answers the Companion extension (Default access policy,
 // Browser group), its Pairings, its Agent group and Agent pairings, and its master key and encryption. Same page as General
 // Settings C; leaves when the Vault locks.
 
@@ -19,6 +19,8 @@ import { vaultStatus } from "@/shell/vaultStatus";
 import { agentsSection, gatewaysSection } from "./AgentSettings";
 import { ConfirmPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
+import { IMPORT_SEARCH, ImportCredentialsSection } from "./ImportCredentials";
+import { MERGE_SEARCH, MergeVaultFileSection } from "./MergeVaultFile";
 import { pairedText, usedText } from "./pairings";
 import { RenamePairing } from "./RenamePairing";
 import { CrumbSep, VaultCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
@@ -54,6 +56,24 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
   const closeKey = useCallback(() => {
     setChangingKey(false);
     if (section === "key") actions.openVaultSettings(vault);
+  }, [section, actions, vault]);
+  // The same for the Merge card (the palette's "Merge another Vault file…").
+  const [merging, setMerging] = useState(section === "merge");
+  useEffect(() => {
+    if (section === "merge") setMerging(true);
+  }, [section]);
+  const closeMerge = useCallback(() => {
+    setMerging(false);
+    if (section === "merge") actions.openVaultSettings(vault);
+  }, [section, actions, vault]);
+  // And for the import card (the palette's "Import credentials…").
+  const [importing, setImporting] = useState(section === "import");
+  useEffect(() => {
+    if (section === "import") setImporting(true);
+  }, [section]);
+  const closeImport = useCallback(() => {
+    setImporting(false);
+    if (section === "import") actions.openVaultSettings(vault);
   }, [section, actions, vault]);
 
   // A Vault's settings go when it locks or closes, as in the GPUI app.
@@ -109,6 +129,23 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
                 },
               ]
             : []),
+        ], [
+          {
+            id: "merge",
+            search: MERGE_SEARCH,
+            pinned: merging,
+            render: () => (
+              <MergeVaultFileSection vault={vault} name={summary.name} open={merging} onOpen={() => setMerging(true)} onClose={closeMerge} />
+            ),
+          },
+          {
+            id: "import",
+            search: IMPORT_SEARCH,
+            pinned: importing,
+            render: () => (
+              <ImportCredentialsSection vault={vault} name={summary.name} open={importing} onOpen={() => setImporting(true)} onClose={closeImport} />
+            ),
+          },
         ]],
       },
       {
@@ -183,7 +220,7 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
         }]],
       },
     ];
-  }, [settings, agents, summary, vault, changingKey, closeKey]);
+  }, [settings, agents, summary, vault, changingKey, closeKey, merging, closeMerge, importing, closeImport]);
 
   if (!summary || !unlocked) return null;
   return (
@@ -207,8 +244,9 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
       sections={sections}
       tip="Changes are saved to the Vault file."
       emptyLabel="Vault settings"
-      // "key" opens the change-key card, in the Security section.
-      section={section === "key" ? "security" : section}
+      // "key" opens the change-key card, in the Security section; "merge" the Merge card and
+      // "import" the import card, in General.
+      section={section === "key" ? "security" : section === "merge" || section === "import" ? "general" : section}
     />
   );
 }

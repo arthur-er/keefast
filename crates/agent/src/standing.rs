@@ -184,22 +184,25 @@ fn groups_above_entry(vault: &Vault, entry: EntryId) -> Option<Vec<GroupId>> {
 
 /// Of `groups`, the root Group's line down to one Group, those `pairing` reaches: from the first
 /// that is a Group of its Pairing scope, or its own subgroup while that is in the Agent group,
-/// down. Empty when it reaches none of them, or when one of them is the Recycle Bin.
+/// down. Empty when it reaches none of them, or when one of them is the Recycle Bin or the Group
+/// a pairing that needs a new subgroup was made with.
 fn reached<'g>(
     vault: &Vault,
     pairing: &AgentPairing,
     agent_group: Option<GroupId>,
     groups: &'g [GroupId],
 ) -> &'g [GroupId] {
+    // The Group a pairing that needs a new subgroup was made with is out of its reach, as
+    // [`PairingScope`] leaves it out (#270).
     if groups
         .iter()
-        .any(|group| vault.recycle_bin() == Some(*group))
+        .any(|group| vault.recycle_bin() == Some(*group) || pairing.left_subgroup() == Some(*group))
     {
         return &[];
     }
     let first = groups.iter().enumerate().position(|(at, group)| {
         pairing.scope().contains(group)
-            || (*group == pairing.group()
+            || (pairing.own_subgroup() == Some(*group)
                 && agent_group.is_some_and(|agents| groups[..at].contains(&agents)))
     });
     first.map_or(&[], |first| &groups[first..])
@@ -260,7 +263,7 @@ pub fn unattended_scope(
     settings: &AgentSettings,
     pairing: &AgentPairing,
 ) -> Vec<GroupId> {
-    let mut groups = vec![pairing.group()];
+    let mut groups: Vec<GroupId> = pairing.own_subgroup().into_iter().collect();
     groups.extend(pairing.scope().iter().copied());
     unattended_groups(vault, settings, pairing, &groups)
 }

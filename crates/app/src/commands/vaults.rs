@@ -1,23 +1,25 @@
-//! Opening, creating, locking and saving Vaults, and the recent Vault files.
+//! Opening, creating, locking and saving Vaults, Merging another Vault file into one, importing
+//! what another password manager or a browser exported into one, and the recent Vault files.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use keefast_core::{Argon2, Cipher, Encryption, Kdf};
 use keefast_workspace::{
-    EntryScope, NewVault, OpenVaultError, UnlockSecrets, UnsavedLock, VaultLocation, View,
-    Workspace, write_new_key_file,
+    EntryScope, ImportInto, NewVault, OpenVaultError, OpenedVaultFile, ReadImport, UnlockSecrets,
+    UnsavedLock, VaultLocation, View, Workspace, read_import, write_new_key_file,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 
-use super::{Core, blocking, home, pick_file, pick_new_file};
+use super::{Core, blocking, file_dialog, home, local_path, pick_file, pick_new_file};
 use crate::background;
-use crate::core::{AppCore, Failures};
-use crate::dto::{Location, Provider, VaultId, absolute};
+use crate::core::{AppCore, Failures, migrate_always_allow};
+use crate::dto::{EntryId, GroupId, Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::merge_notice;
 
 /// This module's commands, as `specta_builder()` registers them for the web UI through
 /// `collect_all_commands!`: a new command is listed here.
@@ -41,6 +43,11 @@ macro_rules! commands {
             save_vault,
             sync_now,
             check_vault_file,
+            choose_vault_file_to_merge,
+            merge_vault_file,
+            choose_file_to_import,
+            preview_import,
+            import_credentials,
         ] $($chain)*)
     };
 }
@@ -465,6 +472,278 @@ pub async fn check_vault_file(core: Core<'_>, vault: VaultId) -> ApiResult<bool>
     Ok(started)
 }
 
+/// What Merging another Vault file into a Vault changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultFileMerged {
+    /// One line per kind of change, such as "2 Entries added". Empty when the Vault had
+    /// everything the file holds already.
+    pub changes: Vec<String>,
+}
+
+/// Asks the user for a Vault file to Merge into an open Vault.
+#[tauri::command]
+#[specta::specta]
+pub async fn choose_vault_file_to_merge(app: AppHandle) -> ApiResult<Option<String>> {
+    let path = pick_file(&app, "Merge another Vault file").await?;
+    Ok(path.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Merges the Vault file at `path`, on this machine, into an open Vault, as a sync Merges
+/// another version of its own Vault file (ADR 0002): decrypted with `key`, or without one with
+/// the Vault's own Master key, deriving the key off the main thread. The file is only read; the
+/// Merge is an unsaved change to the Vault, saved as any edit is. The Vault's own Vault file and
+/// a file that isn't a Vault are refused, and a wrong key as unlocking refuses one.
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_vault_file(
+    core: Core<'_>,
+    vault: VaultId,
+    path: String,
+    key: Option<KeyInput>,
+) -> ApiResult<VaultFileMerged> {
+    if path.trim().is_empty() {
+        return Err(ApiError::invalid("Choose a Vault file to Merge."));
+    }
+    let secrets = key.map(KeyInput::into_secrets);
+    let pending = core.read(|workspace| {
+        let vault = vault.resolve_open(workspace)?;
+        Ok::<_, ApiError>(workspace.begin_merge_vault_file(vault, absolute(&path), secrets)?)
+    })?;
+    let opened = blocking(move || pending.open()).await??;
+    finish_merge(core.inner(), opened)
+}
+
+/// Merges another Vault file, once read, into its Vault, then migrates a Default agent policy of
+/// always allow the Merge brought in, as after every Merge, and autosaves.
+pub(crate) fn finish_merge(
+    core: &Arc<AppCore>,
+    opened: OpenedVaultFile,
+) -> ApiResult<VaultFileMerged> {
+    let vault = opened.vault_id();
+    let summary = core.update(|workspace| {
+        let summary = workspace.finish_merge_vault_file(opened)?;
+        if summary.changed() {
+            migrate_always_allow(workspace, vault);
+        }
+        Ok::<_, ApiError>(summary)
+    })?;
+    core.autosave();
+    Ok(VaultFileMerged {
+        changes: match summary.changed() {
+            true => merge_notice::changes(&summary),
+            false => Vec::new(),
+        },
+    })
+}
+
+/// What made a file to import (`keefast_core::ImportFormat`): the user says, keefast doesn't
+/// guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ImportFormat {
+    /// Chrome's, Edge's, Firefox's or Safari's passwords CSV.
+    #[serde(rename = "browserCsv")]
+    BrowserCsv,
+    #[serde(rename = "bitwardenJson")]
+    BitwardenJson,
+    #[serde(rename = "bitwardenCsv")]
+    BitwardenCsv,
+    #[serde(rename = "onePasswordCsv")]
+    OnePasswordCsv,
+    /// 1Password's `.1pux`.
+    #[serde(rename = "onePux")]
+    OnePux,
+    /// KeePass 2's or KeePassXC's XML export.
+    #[serde(rename = "keepassXml")]
+    KeepassXml,
+}
+
+impl From<ImportFormat> for keefast_core::ImportFormat {
+    fn from(format: ImportFormat) -> Self {
+        match format {
+            ImportFormat::BrowserCsv => Self::BrowserCsv,
+            ImportFormat::BitwardenJson => Self::BitwardenJson,
+            ImportFormat::BitwardenCsv => Self::BitwardenCsv,
+            ImportFormat::OnePasswordCsv => Self::OnePasswordCsv,
+            ImportFormat::OnePux => Self::OnePux,
+            ImportFormat::KeepassXml => Self::KeePassXml,
+        }
+    }
+}
+
+/// Where imported Entries go: a Group of the Vault, or a new Group made in one.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImportTarget {
+    Group {
+        group: GroupId,
+    },
+    #[serde(rename_all = "camelCase")]
+    NewGroup {
+        parent: GroupId,
+        name: String,
+    },
+}
+
+/// What importing a file would add, before anything is written: counts and names, never a
+/// password, a TOTP secret or a note (ADR 0004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    /// How many Entries it would add.
+    pub entries: u32,
+    /// Rows or items of the file that can't be read, so won't be imported.
+    pub skipped: u32,
+    /// The first Entries' titles, at most [`PREVIEW_TITLES`].
+    pub titles: Vec<String>,
+    /// The Groups the Entries go in below the Group chosen, as paths such as "Work / Email",
+    /// at most [`PREVIEW_GROUPS`]. Groups the Vault has already, by name, are used rather than
+    /// made again.
+    pub groups: Vec<String>,
+    /// How many Groups there are beyond those listed.
+    pub more_groups: u32,
+}
+
+/// How many titles and Groups a preview lists.
+pub const PREVIEW_TITLES: usize = 8;
+pub const PREVIEW_GROUPS: usize = 8;
+
+/// What an import added. Deleting its Entries, then the Groups it made that hold no Entry, undoes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialsImported {
+    /// The Entries added, in the file's order.
+    pub entries: Vec<EntryId>,
+    /// The Groups it made in Groups the Vault had, or the one new Group imported into.
+    pub groups: Vec<GroupId>,
+    /// Rows or items of the file that couldn't be read.
+    pub skipped: u32,
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// What a file read for importing would add.
+fn preview(import: &keefast_core::Import) -> ImportPreview {
+    let groups = import.groups();
+    ImportPreview {
+        entries: count(import.entries.len()),
+        skipped: import.skipped,
+        titles: import
+            .entries
+            .iter()
+            .take(PREVIEW_TITLES)
+            .map(|entry| entry.fields.title.clone())
+            .collect(),
+        groups: groups
+            .iter()
+            .take(PREVIEW_GROUPS)
+            .map(|path| path.join(" / "))
+            .collect(),
+        more_groups: count(groups.len().saturating_sub(PREVIEW_GROUPS)),
+    }
+}
+
+impl ImportFormat {
+    /// What the file dialog shows the files of this format as, and their extensions.
+    fn files(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::BrowserCsv | Self::BitwardenCsv | Self::OnePasswordCsv => {
+                ("CSV export", &["csv"])
+            }
+            Self::BitwardenJson => ("Bitwarden JSON export", &["json"]),
+            Self::OnePux => ("1Password export", &["1pux"]),
+            Self::KeepassXml => ("KeePass XML export", &["xml"]),
+        }
+    }
+}
+
+/// Asks the user for a file another password manager or a browser exported, showing the files
+/// of `format` first.
+#[tauri::command]
+#[specta::specta]
+pub async fn choose_file_to_import(
+    app: AppHandle,
+    format: ImportFormat,
+) -> ApiResult<Option<String>> {
+    let (name, extensions) = format.files();
+    let picked = blocking(move || {
+        file_dialog(&app, "Import credentials")
+            .add_filter(name, extensions)
+            .add_filter("All files", &["*"])
+            .blocking_pick_file()
+    })
+    .await?;
+    Ok(local_path(picked)?.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Reads the exported file at `path`, on this machine, as `format`, and says what importing it
+/// would add, writing nothing. The file is read here, off the main thread; the UI gets counts
+/// and names only.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_import(path: String, format: ImportFormat) -> ApiResult<ImportPreview> {
+    if path.trim().is_empty() {
+        return Err(ApiError::invalid("Choose a file to import."));
+    }
+    let path = absolute(&path);
+    let import = blocking(move || read_import(&path, format.into())).await??;
+    Ok(preview(&import))
+}
+
+/// Imports the exported file at `path`, on this machine, read as `format`, into a Group of an
+/// open Vault, or a new Group made in one: one unsaved change to the Vault, saved as any edit
+/// is. Nothing is added if the Vault locks, or begins to, while the file is read.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_credentials(
+    core: Core<'_>,
+    vault: VaultId,
+    path: String,
+    format: ImportFormat,
+    into: ImportTarget,
+) -> ApiResult<CredentialsImported> {
+    if path.trim().is_empty() {
+        return Err(ApiError::invalid("Choose a file to import."));
+    }
+    let into = match into {
+        ImportTarget::Group { group } => ImportInto::Group(group.resolve()?),
+        ImportTarget::NewGroup { parent, name } => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(ApiError::invalid("Name the new Group."));
+            }
+            ImportInto::NewGroup {
+                parent: parent.resolve()?,
+                name: name.to_owned(),
+            }
+        }
+    };
+    let pending = core.read(|workspace| {
+        let vault = vault.resolve_open(workspace)?;
+        Ok::<_, ApiError>(workspace.begin_import(vault, absolute(&path), format.into())?)
+    })?;
+    let read = blocking(move || pending.read()).await??;
+    finish_import(core.inner(), read, &into)
+}
+
+/// Adds an exported file, once read, to its Vault, and autosaves.
+pub(crate) fn finish_import(
+    core: &Arc<AppCore>,
+    read: ReadImport,
+    into: &ImportInto,
+) -> ApiResult<CredentialsImported> {
+    let done = core.update(|workspace| workspace.finish_import(read, into))?;
+    core.autosave();
+    Ok(CredentialsImported {
+        entries: done.imported.entries.into_iter().map(Into::into).collect(),
+        groups: done.imported.groups.into_iter().map(Into::into).collect(),
+        skipped: done.skipped,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +802,102 @@ mod tests {
             ..settings
         };
         assert_eq!(no_rounds.to_core().unwrap_err().kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn an_import_preview_holds_counts_titles_and_groups_never_a_secret() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/import/bitwarden.json"
+        );
+        let import = read_import(Path::new(path), ImportFormat::BitwardenJson.into()).unwrap();
+
+        let shown = preview(&import);
+
+        assert_eq!(
+            shown,
+            ImportPreview {
+                entries: 3,
+                skipped: 1,
+                titles: vec![
+                    "Work mail".into(),
+                    "Wi-Fi at home".into(),
+                    "Company card".into()
+                ],
+                groups: vec!["Work".into(), "Work / Email".into()],
+                more_groups: 0,
+            }
+        );
+        let json = serde_json::to_string(&shown).unwrap();
+        for secret in [
+            "s3cret",
+            "JBSWY3DPEHPK3PXP",
+            "hunter2",
+            "4111111111111111",
+            "rc-9f8e7d",
+        ] {
+            assert!(!json.contains(secret), "{secret} in {json}");
+        }
+    }
+
+    #[test]
+    fn an_import_is_refused_in_keefasts_own_words() {
+        use keefast_core::ImportError;
+        use keefast_workspace::ImportFileError;
+
+        let wrong = ApiError::from(ImportFileError::Import(ImportError::WrongFormat(
+            "it has no items".into(),
+        )));
+        assert_eq!(wrong.kind, ErrorKind::Invalid);
+        assert_eq!(
+            wrong.message,
+            "This file isn't an export in the format you chose."
+        );
+        assert_eq!(wrong.detail.as_deref(), Some("it has no items"));
+
+        let gone = ApiError::from(ImportFileError::Read(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        )));
+        assert_eq!(gone.kind, ErrorKind::NotFound);
+
+        let encrypted = ApiError::from(ImportFileError::Import(ImportError::Encrypted));
+        assert!(
+            encrypted
+                .message
+                .starts_with("This Bitwarden export is encrypted.")
+        );
+    }
+
+    #[test]
+    fn a_merge_is_refused_in_keefasts_own_words_and_a_wrong_key_as_unlocking_refuses_it() {
+        use keefast_core::OpenError;
+        use keefast_workspace::MergeFileError;
+
+        let own = ApiError::from(MergeFileError::OwnVaultFile);
+        assert_eq!(own.kind, ErrorKind::Invalid);
+        assert!(
+            own.message
+                .starts_with("This is the Vault's own Vault file.")
+        );
+
+        let not_a_vault = ApiError::from(MergeFileError::Open(OpenVaultError::Vault(
+            OpenError::Corrupt("bad signature".into()),
+        )));
+        assert_eq!(not_a_vault.kind, ErrorKind::Invalid);
+        assert!(
+            not_a_vault
+                .message
+                .starts_with("This file isn't a Vault file")
+        );
+
+        let wrong = ApiError::from(MergeFileError::Open(OpenVaultError::Vault(
+            OpenError::WrongKey,
+        )));
+        let unlocking = ApiError::from(OpenVaultError::Vault(OpenError::WrongKey));
+        assert_eq!(
+            (wrong.kind, wrong.message),
+            (unlocking.kind, unlocking.message)
+        );
     }
 
     #[test]
