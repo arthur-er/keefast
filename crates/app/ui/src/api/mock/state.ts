@@ -30,6 +30,8 @@ export interface MockState {
   revision: number;
   settings: Omit<AppSettings, "browser" | "configError" | "trayAvailable"> & { browserIntegration: boolean };
   pendingLock: { vault: number; canCancel: boolean; closing: boolean } | null;
+  /** The copies of Vaults the mock "wrote", newest last: nothing is written to disk. */
+  copies: { vault: number; path: string; format: "kdbx" | "csv" | "emergencySheet"; group: string | null }[];
   /** The Key file that last unlocked each Vault file, by its path, while remembering is on. */
   keyFiles: Map<string, string>;
   /** Whether the user asked to quit and keefast waits on unsaved changes. A browser tab can't
@@ -113,6 +115,7 @@ export function initialState(): MockState {
       rememberKeyFiles: true,
     },
     pendingLock: null,
+    copies: [],
     keyFiles: new Map(),
     quitAsked: false,
     editorDraft: null,

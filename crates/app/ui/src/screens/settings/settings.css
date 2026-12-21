@@ -229,3 +229,10 @@
 @layer components {
   .import-skipped { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--warn); }
 }
+
+/* The unencrypted export's warning and the box the user ticks to accept it (VaultCopies.tsx). */
+@layer components {
+  .vk .set-note p { margin: 0; }
+  .export-ack { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-weight: 500; color: var(--fg-0); cursor: default; }
+  .export-ack input { margin-top: 3px; accent-color: var(--danger); }
+}

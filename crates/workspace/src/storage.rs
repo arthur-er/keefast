@@ -150,6 +150,13 @@ pub trait StorageProvider: Send + Sync {
     /// [`StorageError::Exists`] returned instead. Returns the revision written.
     fn create(&self, location: &VaultLocation, bytes: &[u8]) -> Result<Revision, StorageError>;
 
+    /// Writes a file only its owner may read, all or nothing, replacing one already there: a
+    /// copy of a Vault the user saves apart from it. A provider that can't keep a file private
+    /// refuses, writing nothing.
+    fn write_private(&self, location: &VaultLocation, _bytes: &[u8]) -> Result<(), StorageError> {
+        Err(StorageError::Unavailable(location.clone()))
+    }
+
     /// Calls `on_change` whenever the Vault file may have changed, until the returned Watch is
     /// dropped. Writes of the provider's own trigger it too. `None` when the provider doesn't
     /// watch Vault files; an error when it does but couldn't watch this one.
@@ -205,6 +212,13 @@ impl StorageProvider for LocalStorage {
             true => Ok(content_revision(bytes)),
             false => Err(StorageError::Conflict),
         }
+    }
+
+    /// Written through a temporary file created with mode 0600 on Unix (see
+    /// [`atomic_file::replace_private`]).
+    fn write_private(&self, location: &VaultLocation, bytes: &[u8]) -> Result<(), StorageError> {
+        atomic_file::replace_private(local_path(location)?, bytes)?;
+        Ok(())
     }
 
     /// Links the new Vault file in from a temporary file, which the filesystem does only if

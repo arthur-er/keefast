@@ -1,5 +1,6 @@
 // Vault settings C: one Vault's own settings, kept in its Vault file (ADR 0005): its name, its
-// Vault file (saving, locking, closing and showing it), Merging another Vault file into it, importing credentials into it, its Recycle Bin, how it answers the Companion extension (Default access policy,
+// Vault file (saving, locking, closing and showing it), Merging another Vault file into it, importing credentials into it,
+// saving an encrypted copy of it or exporting it unencrypted, its Recycle Bin, how it answers the Companion extension (Default access policy,
 // Browser group), its Pairings, its Agent group and Agent pairings, and its master key and encryption. Same page as General
 // Settings C; leaves when the Vault locks.
 
@@ -21,6 +22,7 @@ import { ConfirmPop } from "./ConfirmPop";
 import { GroupPicker } from "./GroupPicker";
 import { IMPORT_SEARCH, ImportCredentialsSection } from "./ImportCredentials";
 import { MERGE_SEARCH, MergeVaultFileSection } from "./MergeVaultFile";
+import { BACKUP_SEARCH, BackupVaultSection, EXPORT_SEARCH, ExportVaultSection } from "./VaultCopies";
 import { pairedText, usedText } from "./pairings";
 import { RenamePairing } from "./RenamePairing";
 import { CrumbSep, VaultCrumb, Hl, SettingRow, SettingsLayout, type SettingsSection } from "./SettingsLayout";
@@ -75,6 +77,10 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
     setImporting(false);
     if (section === "import") actions.openVaultSettings(vault);
   }, [section, actions, vault]);
+
+  // The encrypted copy's and the export's cards, opened from their rows.
+  const [copying, setCopying] = useState<"backup" | "export" | null>(null);
+  const closeCopy = useCallback(() => setCopying(null), []);
 
   // A Vault's settings go when it locks or closes, as in the GPUI app.
   const gone = snapshot !== undefined && !unlocked;
@@ -144,6 +150,22 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
             pinned: importing,
             render: () => (
               <ImportCredentialsSection vault={vault} name={summary.name} open={importing} onOpen={() => setImporting(true)} onClose={closeImport} />
+            ),
+          },
+          {
+            id: "backup",
+            search: BACKUP_SEARCH,
+            pinned: copying === "backup",
+            render: () => (
+              <BackupVaultSection vault={vault} name={summary.name} open={copying === "backup"} onOpen={() => setCopying("backup")} onClose={closeCopy} />
+            ),
+          },
+          {
+            id: "export",
+            search: EXPORT_SEARCH,
+            pinned: copying === "export",
+            render: () => (
+              <ExportVaultSection vault={vault} name={summary.name} open={copying === "export"} onOpen={() => setCopying("export")} onClose={closeCopy} />
             ),
           },
         ]],
@@ -220,7 +242,7 @@ export function VaultSettingsPage({ vault, section }: { vault: VaultId; section?
         }]],
       },
     ];
-  }, [settings, agents, summary, vault, changingKey, closeKey, merging, closeMerge, importing, closeImport]);
+  }, [settings, agents, summary, vault, changingKey, closeKey, merging, closeMerge, importing, closeImport, copying, closeCopy]);
 
   if (!summary || !unlocked) return null;
   return (

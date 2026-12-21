@@ -1,5 +1,6 @@
 //! Replacing a file all or nothing, for Vault files and the app config alike, and writing a new
-//! one only where there is none.
+//! one only where there is none. A copy of a Vault the user saves elsewhere is written as only
+//! its owner may read it.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -20,9 +21,37 @@ pub(crate) fn replace_if(
     bytes: &[u8],
     unchanged: impl FnOnce(&Path) -> io::Result<bool>,
 ) -> io::Result<bool> {
+    replace_with(path, bytes, Access::LikeTheFile, unchanged)
+}
+
+/// [`replace`], for a file only its owner may read, whatever a file already at `path` allowed.
+/// On Unix the temporary file is created with mode 0600, so the bytes are never readable by
+/// others, not even before a `chmod` could run, and it keeps that mode once renamed. On Windows
+/// the file gets its folder's inherited permissions, as every file there does.
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(path, bytes, Access::OwnerOnly, |_| Ok(true)).map(|_| ())
+}
+
+/// Who may read a file written here.
+#[derive(Clone, Copy)]
+enum Access {
+    /// As the umask allows, for a new file.
+    Default,
+    /// As the file being replaced allows, when there is one; else as [`Access::Default`].
+    LikeTheFile,
+    /// Its owner only.
+    OwnerOnly,
+}
+
+fn replace_with(
+    path: &Path,
+    bytes: &[u8],
+    access: Access,
+    unchanged: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let temp = temp_path(&path);
-    let result = write_and_rename(&temp, &path, bytes, unchanged);
+    let result = write_and_rename(&temp, &path, bytes, access, unchanged);
     if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temp);
     }
@@ -35,12 +64,14 @@ pub(crate) fn replace_if(
 /// which the filesystem does only if nothing is there, so it appears all or nothing.
 pub(crate) fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = temp_path(path);
-    let result = write_new(&temp, bytes, None).and_then(|()| match fs::hard_link(&temp, path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        // A filesystem without hard links, as FAT: write in place, still only if nothing is
-        // there. A crash mid-write can leave the new file half-written, but nothing is lost.
-        Err(_) => write_new(path, bytes, None),
+    let result = write_new(&temp, bytes, Access::Default, None).and_then(|()| {
+        match fs::hard_link(&temp, path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+            // A filesystem without hard links, as FAT: write in place, still only if nothing is
+            // there. A crash mid-write can leave the new file half-written, but nothing is lost.
+            Err(_) => write_new(path, bytes, Access::Default, None),
+        }
     });
     let _ = fs::remove_file(&temp);
     if result.is_ok() {
@@ -53,9 +84,10 @@ fn write_and_rename(
     temp: &Path,
     path: &Path,
     bytes: &[u8],
+    access: Access,
     unchanged: impl FnOnce(&Path) -> io::Result<bool>,
 ) -> io::Result<bool> {
-    write_new(temp, bytes, Some(path))?;
+    write_new(temp, bytes, access, Some(path))?;
     if !unchanged(path)? {
         return Ok(false);
     }
@@ -64,19 +96,26 @@ fn write_and_rename(
     Ok(true)
 }
 
-/// Writes `bytes` to a file that must not exist yet, flushed to disk, with the permissions of
-/// `like`, if given and there. If writing fails, the file is removed again.
-fn write_new(path: &Path, bytes: &[u8], like: Option<&Path>) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+/// Writes `bytes` to a file that must not exist yet, flushed to disk, readable as `access`
+/// says, `like` being the file it replaces, if any. If writing fails, the file is removed again.
+fn write_new(path: &Path, bytes: &[u8], access: Access, like: Option<&Path>) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if matches!(access, Access::OwnerOnly) {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     let written = (|| {
         // Only Unix modes are copied: on Windows a read-only file would make the temporary
         // file read-only too, and replacing a read-only file fails there anyway.
         #[cfg(unix)]
-        if let Some(Ok(existing)) = like.map(fs::metadata) {
+        if let (Access::LikeTheFile, Some(Ok(existing))) = (access, like.map(fs::metadata)) {
             file.set_permissions(existing.permissions())?;
         }
         #[cfg(not(unix))]
-        let _ = like;
+        let _ = (access, like);
         file.write_all(bytes)?;
         file.sync_all()
     })();

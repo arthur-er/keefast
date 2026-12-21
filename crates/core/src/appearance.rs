@@ -292,7 +292,7 @@ pub(crate) fn join_tags(tags: &[String]) -> String {
 /// The colour chosen for a tag is in the Vault's custom data under this prefix plus the tag, as
 /// the `#RRGGBB` of [`EntryColor::hex`]; empty once the choice is undone. KDBX tags are plain
 /// text and no other client colours them, so the key is keefast's own.
-const TAG_COLOR_PREFIX: &str = "keefast_TAG_COLOR_";
+pub(crate) const TAG_COLOR_PREFIX: &str = "keefast_TAG_COLOR_";
 
 impl Vault {
     /// The colours chosen for the Vault's tags, by tag. A tag without one is drawn in a colour
