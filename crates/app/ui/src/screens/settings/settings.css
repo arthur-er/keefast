@@ -224,3 +224,8 @@
   .merge-changes { margin: 4px 0 0; padding-left: 18px; list-style: disc; color: var(--fg-1); }
   .merge-changes li + li { margin-top: 2px; }
 }
+
+/* What an import would leave out (ImportCredentials.tsx). */
+@layer components {
+  .import-skipped { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--warn); }
+}

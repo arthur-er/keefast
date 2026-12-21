@@ -1,8 +1,8 @@
 // The mock's Vault commands: unlocking, creating, locking, closing, saving and syncing Vaults,
-// Merging another Vault file into one, and Vault settings.
+// Merging another Vault file into one, importing credentials into one, and Vault settings.
 
 import type { Commands } from "@/api/backend";
-import type { EncryptionSettings, Location, MasterKeyParts } from "@/bindings";
+import type { EncryptionSettings, ImportFormat, ImportPreview, Location, MasterKeyParts } from "@/bindings";
 import { command, MockError } from "../command";
 import type { MockContext } from "../context";
 import { fakeVaults, type MockEntry } from "../data";
@@ -16,6 +16,26 @@ const DEFAULT_ENCRYPTION: EncryptionSettings = {
   cipher: "aes256",
   kdf: { kind: "argon2id", memoryKib: 65536, iterations: 5, parallelism: 4 },
 };
+
+/** What the mock's exported files hold: the same credentials whatever the file, in Groups for the
+ * formats that have folders. */
+const IMPORTED = [
+  { title: "GitHub", username: "octocat", url: "https://github.com", folder: [] },
+  { title: "Gmail", username: "jane@example.com", url: "https://mail.google.com", folder: ["Email"] },
+  { title: "Work mail", username: "jane@work.example", url: "https://mail.work.example", folder: ["Work", "Email"] },
+  { title: "Router", username: "admin", url: "http://192.168.1.1", folder: [] },
+  { title: "Netflix", username: "jane@example.com", url: "https://www.netflix.com", folder: ["Streaming"] },
+] as const;
+
+/** What the mock's file at `path`, read as `format`, holds. The file's name decides: "notes" isn't
+ * an export, "broken" has rows that can't be read, "empty" holds nothing. */
+function mockExport(path: string, format: ImportFormat) {
+  if (!path.trim()) throw new MockError("invalid", "Choose a file to import.");
+  if (path.includes("notes")) throw new MockError("invalid", "This file isn't an export in the format you chose.");
+  const folders = !["browserCsv", "onePasswordCsv"].includes(format);
+  const entries = path.includes("empty") ? [] : IMPORTED.map((entry) => ({ ...entry, folder: folders ? [...entry.folder] : [] }));
+  return { entries, skipped: path.includes("broken") ? 2 : 0 };
+}
 
 /** The Vault commands, over the mock's shared state. */
 export function vaultCommands(ctx: MockContext) {
@@ -221,6 +241,54 @@ export function vaultCommands(ctx: MockContext) {
       v.entries.push(made("Old router", "admin", "http://192.168.1.1"), made("Library card", "reader", "https://library.example"));
       edited(v);
       return { changes: ["2 Entries added", "1 Entry updated"] };
+    }),
+    chooseFileToImport: command(() => "~/Downloads/Chrome Passwords.csv"),
+    previewImport: command(async (path, format): Promise<ImportPreview> => {
+      const { entries, skipped } = mockExport(path, format);
+      // Reading a large export takes a moment.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const groups: string[] = [];
+      for (const { folder } of entries) {
+        for (let depth = 1; depth <= folder.length; depth++) {
+          const path = folder.slice(0, depth).join(" / ");
+          if (!groups.includes(path)) groups.push(path);
+        }
+      }
+      return { entries: entries.length, skipped, titles: entries.map((e) => e.title), groups, moreGroups: 0 };
+    }),
+    importCredentials: command(async (id, path, format, into) => {
+      const v = vault(id);
+      const { entries, skipped } = mockExport(path, format);
+      const top = group(v, into.kind === "group" ? into.group : into.parent).id;
+      if (into.kind === "newGroup" && !into.name.trim()) throw new MockError("invalid", "Name the new Group.");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The Groups made in Groups the Vault had, as the backend returns them to undo with.
+      const made: string[] = [];
+      const fresh = new Set<string>();
+      const makeGroup = (name: string, parent: string) => {
+        const id = `g${ctx.state.nextId++}`;
+        v.groups.push({ id, name, parent });
+        if (!fresh.has(parent)) made.push(id);
+        fresh.add(id);
+        return id;
+      };
+      const root = into.kind === "newGroup" ? makeGroup(into.name.trim(), top) : top;
+      const added: string[] = [];
+      for (const entry of entries) {
+        let at = root;
+        for (const name of entry.folder) {
+          at = v.groups.find((g) => g.parent === at && g.name === name && g.id !== v.recycleBin)?.id ?? makeGroup(name, at);
+        }
+        const id = `n${ctx.state.nextId++}`;
+        v.entries.push({
+          id, title: entry.title, brand: "", username: entry.username, password: "imported", url: entry.url, notes: "", tags: [],
+          color: null, icon: { kind: "standard", number: 0 }, totp: null, attachments: [], fields: [], expires: null,
+          created: now(), modified: now(), group: at, previousGroup: null, history: [], access: [],
+        } satisfies MockEntry);
+        added.push(id);
+      }
+      edited(v);
+      return { entries: added, groups: made, skipped };
     }),
     getVaultSettings: command((id) => {
       const v = vault(id);
