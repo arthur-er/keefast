@@ -64,6 +64,8 @@ export interface MockState {
   browserHosts: "ok" | "failed" | "none" | "served";
   /** Why the app config couldn't be read or saved. */
   configError: string | null;
+  /** Whether the export the import dialog picks has rows that can't be read (`import-broken`). */
+  importBroken: boolean;
   /** Whether the desktop "has a Tray": without one, closing to the Tray minimizes. */
   trayAvailable: boolean;
   /** What the "command line" asked to open: keefast's own launch, then later ones (ADR 0013). */
@@ -128,6 +130,7 @@ export function initialState(): MockState {
     encryption: new Map(),
     browserHosts: "ok",
     configError: null,
+    importBroken: false,
     trayAvailable: true,
     launch: { vaultFile: null, keyFile: null, number: 0 },
     agentHosts: [],

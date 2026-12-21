@@ -7,12 +7,12 @@
 //! failure, and go to stderr as they came (ADR 0004 update 2026-12-20).
 
 use keefast_core::{
-    EditError, EncryptionError, GeneratorError, KeyFileError, OpenError, TotpError,
+    EditError, EncryptionError, GeneratorError, ImportError, KeyFileError, OpenError, TotpError,
 };
 use keefast_workspace::{
     BackupError, ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError,
-    EditVaultError, EntryEditError, ImportIconError, MergeFileError, NewKeyError, OpenVaultError,
-    SaveVaultError, StorageError, TotpQrError, VaultLocation,
+    EditVaultError, EntryEditError, ImportFileError, ImportIconError, MergeFileError, NewKeyError,
+    OpenVaultError, SaveVaultError, StorageError, TotpQrError, VaultLocation,
 };
 use serde::Serialize;
 use specta::Type;
@@ -131,6 +131,9 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
                  pairing another name, or rename that Group first."
             )),
             AgentSettingsError::PairingNotFound => Self::invalid("This Agent pairing was revoked."),
+            AgentSettingsError::NotMergedTwice => {
+                Self::invalid("This pairing has its own subgroup and name already.")
+            }
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
@@ -358,6 +361,47 @@ impl From<BackupError> for ApiError {
             BackupError::Storage(error) => {
                 Self::new(ErrorKind::Io, "The copy could not be written.")
                     .with_detail(storage_detail(&error))
+            }
+        }
+    }
+}
+
+impl From<ImportFileError> for ApiError {
+    /// The file is on this machine, so a detail is keefast's reading of it or the OS's text for
+    /// it, never a server's, and never a value the file holds (ADR 0004).
+    fn from(error: ImportFileError) -> Self {
+        match error {
+            ImportFileError::VaultNotOpen => Self::vault_not_found(),
+            ImportFileError::Read(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Self::new(ErrorKind::NotFound, "The file could not be found.")
+            }
+            ImportFileError::Read(error) => Self::new(ErrorKind::Io, "The file could not be read.")
+                .with_detail(error.to_string()),
+            ImportFileError::Import(error) => error.into(),
+            ImportFileError::Edit(error) => EditVaultError::Edit(error).into(),
+        }
+    }
+}
+
+impl From<ImportError> for ApiError {
+    fn from(error: ImportError) -> Self {
+        match error {
+            ImportError::TooLarge => Self::invalid("This file is too large to import."),
+            ImportError::TooManyEntries => Self::invalid(format!(
+                "This file holds more than {} Entries. Import it in parts.",
+                keefast_core::MAX_IMPORT_ENTRIES
+            )),
+            ImportError::TooDeep => Self::invalid("This file nests its Groups too deep to import."),
+            ImportError::NotText => {
+                Self::invalid("This file isn't an export in the format you chose: it isn't text.")
+            }
+            ImportError::Encrypted => Self::invalid(
+                "This Bitwarden export is encrypted. Export your vault again as JSON without a \
+                 password to import it.",
+            ),
+            ImportError::WrongFormat(reason) => {
+                Self::invalid("This file isn't an export in the format you chose.")
+                    .with_detail(reason)
             }
         }
     }

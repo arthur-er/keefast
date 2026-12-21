@@ -14,6 +14,7 @@ mod encryption;
 mod export;
 mod fuzzy;
 mod generator;
+mod import;
 mod kdbx;
 mod key;
 mod merge;
@@ -42,6 +43,10 @@ pub use encryption::{Argon2, Cipher, Encryption, EncryptionError, Kdf};
 pub use export::BITWARDEN_CSV_HEADER;
 pub use generator::{
     CharacterRecipe, GeneratorError, LOOKALIKES, PassphraseRecipe, PasswordRecipe, SYMBOLS,
+};
+pub use import::{
+    Import, ImportError, ImportFormat, Imported, ImportedEntry, MAX_IMPORT_BYTES,
+    MAX_IMPORT_ENTRIES, parse_import,
 };
 pub use key::{CompositeKey, KeyFileError, KeyParts, new_key_file};
 pub use merge::MergeSummary;

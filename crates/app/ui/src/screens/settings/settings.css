@@ -225,6 +225,11 @@
   .merge-changes li + li { margin-top: 2px; }
 }
 
+/* What an import would leave out (ImportCredentials.tsx). */
+@layer components {
+  .import-skipped { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--warn); }
+}
+
 /* The unencrypted export's warning and the box the user ticks to accept it (VaultCopies.tsx). */
 @layer components {
   .vk .set-note p { margin: 0; }

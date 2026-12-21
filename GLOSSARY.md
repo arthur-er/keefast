@@ -90,6 +90,10 @@ _Avoid_: Backup file, snapshot, export
 A Vault's Entries written in the clear, as a CSV in Bitwarden's layout or as a printable emergency sheet, only after the user accepts a warning that anyone who reads the file reads every password in it.
 _Avoid_: Plain export, dump, backup
 
+**Import**:
+Adding to a Group of a Vault the credentials another password manager or a browser exported (a CSV, JSON, 1PUX or KeePass XML file), after showing how many Entries it will add. keefast reads the file, and its passwords never reach the window; rows it can't read are counted and reported.
+_Avoid_: Migrate, restore (a Vault file is Merged, not imported)
+
 **Local cache**:
 The copy of a Dropbox Vault file kept on this machine, still encrypted, with the revision it was last synced at. It lets the Vault open offline, and holds saves made offline until they are uploaded.
 _Avoid_: Offline copy, mirror
@@ -179,7 +183,7 @@ An AI agent, or a gateway relaying for several, that reaches a Vault's secrets t
 _Avoid_: Client, bot, integration, AI
 
 **Agent pairing**:
-The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool.
+The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool. When a Merge leaves two live pairings made with one own subgroup, the later one **needs a new subgroup**: it reaches nothing in that Group until the user renames it into one in Vault settings → Agents. When it leaves two with one name, the later one **needs a new name**, and keeps its access.
 _Avoid_: Token, API key, connection, grant
 
 **Connect**:

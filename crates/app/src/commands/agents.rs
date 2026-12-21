@@ -36,6 +36,7 @@ macro_rules! commands {
             set_agent_pairing_access,
             set_pairing_writes_in_scope,
             revoke_agent_pairing,
+            rename_merged_pairing,
             get_entry_agent_access,
             remember_agent_decision,
             forget_agent_decision,
@@ -85,8 +86,16 @@ impl From<PairingKind> for AgentPairingKind {
 pub struct AgentPairingView {
     pub id: String,
     pub name: String,
-    /// Its own subgroup of the Agent group, which it always reads.
+    /// Its own subgroup of the Agent group, which it always reads; while it needs a new
+    /// subgroup, the Group it was made with, which it reaches nothing in.
     pub group: GroupId,
+    /// The name of the earlier pairing that holds the Group it was made with, as a Merge of two
+    /// copies of the Vault that each paired into one Group leaves it (#270): it reaches nothing
+    /// in that Group until it is renamed into a new subgroup.
+    pub needs_new_subgroup: Option<String>,
+    /// The name of the earlier pairing that has its name, as such a Merge leaves it too. Its
+    /// access is untouched; it needs only another name.
+    pub needs_new_name: Option<String>,
     /// The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
     /// root Group for the whole Vault.
     pub scope: Vec<GroupId>,
@@ -105,6 +114,10 @@ impl AgentPairingView {
             id: pairing.id().as_str().to_owned(),
             name: pairing.name().to_owned(),
             group: pairing.group().into(),
+            needs_new_subgroup: pairing
+                .needs_new_subgroup()
+                .map(|earlier| earlier.name.clone()),
+            needs_new_name: pairing.needs_new_name().map(|earlier| earlier.name.clone()),
             scope: pairing.scope().iter().copied().map(Into::into).collect(),
             can_create: pairing.can_create(),
             may_write_in_scope: pairing.may_write_in_scope(),
@@ -405,6 +418,34 @@ pub async fn revoke_agent_pairing(
     Ok(())
 }
 
+/// Renames a pairing a Merge left needing a new name or a new subgroup to `name`. One that needs
+/// only a new name keeps its own subgroup. One that needs a new subgroup gets the one by that
+/// name in the Agent group: a Group there by that name that no other pairing holds, such as one
+/// the user renamed for it, or else a new one; its Standing approvals on the Group it leaves and
+/// below, and the decisions remembered for it on the Entries there, are removed. Its token,
+/// scope and rights stay.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_merged_pairing(
+    core: Core<'_>,
+    vault: VaultId,
+    pairing: String,
+    name: String,
+) -> ApiResult<AgentPairingView> {
+    let vault = core.read(|workspace| vault.resolve_open(workspace))?;
+    let renamed = core.update(|workspace| {
+        let settings = workspace
+            .agent_settings(vault)
+            .ok_or_else(ApiError::vault_not_found)?;
+        let pairing = self::pairing(&settings, &pairing)?;
+        workspace
+            .rename_merged_pairing(vault, pairing.id(), &name)
+            .map_err(ApiError::from)
+    })?;
+    core.autosave();
+    Ok(AgentPairingView::of(&renamed))
+}
+
 /// What an Agent access decision is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -682,7 +723,7 @@ pub async fn get_vault_agent_activity(
 mod tests {
     use std::sync::Arc;
 
-    use keefast_agent::AgentSettingsExt;
+    use keefast_agent::{AgentCredential, AgentSettingsExt, NewAgentPairing, PairingKind};
     use keefast_workspace::{LocalStorage, UnlockSecrets, VaultLocation, Workspace};
 
     use super::{AgentPolicy, entry_access, view};
@@ -766,6 +807,45 @@ mod tests {
             "The Group “Agents/twin” is the own subgroup of the pairing “claude”: give this \
              pairing another name, or rename that Group first."
         );
+    }
+
+    #[test]
+    fn a_pairing_an_earlier_one_holds_the_subgroup_of_is_shown_as_needing_a_new_one() {
+        let (mut workspace, vault, _dir) = vault_with_a_gateway();
+        let settings = workspace.agent_settings(vault).unwrap();
+        let claude = settings.pairings().iter().find(|p| p.name() == "claude");
+        let group = claude.unwrap().group();
+        // As a Merge leaves two copies that each paired into one free Group.
+        workspace
+            .add_agent_pairing(
+                vault,
+                NewAgentPairing {
+                    name: "twin".to_owned(),
+                    group,
+                    scope: vec![],
+                    can_create: true,
+                    credential: AgentCredential::token("kfa_twin"),
+                    kind: PairingKind::Agent,
+                },
+            )
+            .unwrap();
+
+        let shown = view(workspace.readable_vault(vault).unwrap().vault());
+
+        // Made within one second by this clock, the lower id is the earlier: exactly one of
+        // the two needs a new subgroup, naming the other.
+        let flagged: Vec<_> = shown
+            .pairings
+            .iter()
+            .filter_map(|p| Some((p.name.as_str(), p.needs_new_subgroup.as_ref()?)))
+            .collect();
+        let [(later, needs)] = flagged.as_slice() else {
+            panic!("expected one pairing flagged, got {flagged:?}");
+        };
+        let earlier = if *later == "twin" { "claude" } else { "twin" };
+        assert_eq!(*needs, earlier);
+        assert!(shown.pairings.iter().all(|p| p.needs_new_name.is_none()));
+        assert!(shown.gateways[0].needs_new_subgroup.is_none());
     }
 
     #[test]

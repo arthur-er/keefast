@@ -165,7 +165,7 @@ impl EntryFields {
     /// Every custom field needs a name, and no two fields of an Entry can share one, even
     /// told apart only by spaces around it, which KeePassXC trims away. The icon must be one
     /// the Vault has.
-    fn check(&self, vault: &Vault) -> Result<(), EditError> {
+    pub(crate) fn check(&self, vault: &Vault) -> Result<(), EditError> {
         match self.icon {
             EntryIcon::Standard(id) if id >= STANDARD_ICON_COUNT => {
                 return Err(EditError::IconNotFound);
@@ -290,6 +290,17 @@ impl Vault {
         let path = self.path_to(Kind::Group, group.0)?;
         fields.check(self)?;
         fields.check_attachments()?;
+        // References that point past the pool go first, so none lands on contents added here.
+        self.drop_unused_attachments();
+        let (id, entry) = self.new_entry(fields, now);
+        insert_entry(self.at_mut(&path), entry);
+        self.refresh();
+        Ok(id)
+    }
+
+    /// A new Entry's element with `fields`, checked already, not yet in any Group. Its
+    /// attachments go into the pool.
+    pub(crate) fn new_entry(&mut self, fields: &EntryFields, now: Timestamp) -> (EntryId, Element) {
         let id = new_uuid();
         let mut entry = Element::new("Entry");
         push(&mut entry, text_element("UUID", encode_uuid(id)));
@@ -305,8 +316,6 @@ impl Vault {
             let value = field.value.expose_secret();
             push(&mut entry, new_string(&field.name, value, field.protected));
         }
-        // References that point past the pool go first, so none lands on contents added here.
-        self.drop_unused_attachments();
         attachment::write(&mut entry, &fields.attachments, &mut self.file.binaries);
         let mut auto_type = Element::new("AutoType");
         push(&mut auto_type, text_element("Enabled", "True"));
@@ -315,10 +324,7 @@ impl Vault {
         push(&mut entry, Element::new("History"));
         // The new Entry has no tags or colour, the default icon, and doesn't expire.
         update_marks_and_expiry(&mut entry, &EntryFields::default(), fields);
-
-        insert_entry(self.at_mut(&path), entry);
-        self.refresh();
-        Ok(EntryId(id))
+        (EntryId(id), entry)
     }
 
     /// What setting `entry`'s fields to `fields` would cost its history: keeping the version it

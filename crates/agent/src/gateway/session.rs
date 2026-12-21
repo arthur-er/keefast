@@ -458,7 +458,11 @@ impl GatewaySession {
         self.read(vault, |workspace, id, scope| {
             let open = workspace.readable_vault(id).ok_or(GatewayError::Locked)?;
             let pairing = scope.pairing();
-            let groups = std::iter::once(pairing.group()).chain(pairing.scope().iter().copied());
+            let groups = pairing
+                .own_subgroup()
+                .into_iter()
+                .chain(pairing.scope().iter().copied())
+                .filter(|group| pairing.left_subgroup() != Some(*group));
             Ok(Whoami {
                 vault: vault_name(&open.vault().name(), open.location()),
                 pairing: pairing.name().to_owned(),

@@ -23,7 +23,7 @@ const settings: AgentSettingsView = {
   hiddenGroups: [],
 };
 
-const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false, mayWriteInScope: false };
+const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null, needsNewName: null };
 
 function approval(overrides: Partial<StandingApprovalView>): StandingApprovalView {
   return { group: "dev", path: "Dev", inScope: true, readable: true, endsAt: null, ended: false, shells: false, ...overrides };
@@ -53,6 +53,15 @@ describe("a pairing's Standing approvals", () => {
     expect(approvableGroups(hidden, claude).map((group) => group.path)).toEqual(["Agents/claude"]);
     const whole = { ...claude, scope: ["root"] };
     expect(approvableGroups(hidden, whole).map((group) => group.path)).toEqual(["", "Agents", "Agents/claude", "Personal"]);
+  });
+
+  it("never go on the Group a pairing that needs a new subgroup was made with, nor one below it", () => {
+    const withSub = { ...settings, groups: [...settings.groups.slice(0, 3), { id: "sub", name: "sub", path: "Agents/claude/sub", depth: 3 }, ...settings.groups.slice(3)] };
+    const laptop = { ...claude, name: "laptop", scope: ["agents"], needsNewSubgroup: "claude" };
+    expect(approvableGroups(withSub, laptop).map((group) => group.path)).toEqual(["Agents"]);
+    const whole = { ...laptop, scope: ["root"] };
+    expect(approvableGroups(withSub, whole).map((group) => group.path)).toEqual(["", "Agents", "Dev", "Dev/CI", "Personal"]);
+    expect(approvableGroups(withSub, { ...laptop, needsNewSubgroup: null }).map((group) => group.path)).toEqual(["Agents", "Agents/claude", "Agents/claude/sub"]);
   });
 
   it("on a Group Hidden from Agents allow nothing, so the row never says the pairing works unattended there", () => {

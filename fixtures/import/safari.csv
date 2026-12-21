@@ -1,0 +1,3 @@
+Title,URL,Username,Password,Notes,OTPAuth
+GitHub (octocat),https://github.com/,octocat,gh-safari,"Synced from iCloud Keychain, then exported",otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub
+example.com (jane),https://example.com/,jane,ex-pass,,
