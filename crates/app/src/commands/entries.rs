@@ -378,6 +378,9 @@ pub struct EntryDetail {
     pub remembered_access: Vec<RememberedAccessView>,
     /// Whether the Entry itself is hidden from browsers (KeePassXC's `BrowserHideEntry`).
     pub hidden_from_browser: bool,
+    /// The name of the Group hiding the Entry from browsers whatever its own mark says: its
+    /// Group or one above that hides its Entries. `None` when no Group hides it.
+    pub group_hiding_from_browser: Option<String>,
     /// The Groups from the top Group (the Vault) down to the Entry's.
     pub group_path: Vec<String>,
     /// Whether deleting it deletes it for good rather than moving it to the Recycle Bin.
@@ -939,6 +942,10 @@ fn entry_detail(core: &AppCore, vault: VaultId, entry: &EntryId) -> ApiResult<En
                 })
                 .collect(),
             hidden_from_browser: found.is_hidden_from_browser(),
+            group_hiding_from_browser: open
+                .vault()
+                .group_hiding_from_browsers(found.id())
+                .map(|group| group.name().to_owned()),
             group_path: places.path(found.id()),
             deletes_for_good: open
                 .vault()
@@ -1323,6 +1330,55 @@ mod tests {
             (vault, entry)
         });
         (core, vault.into(), entry.into(), dir)
+    }
+
+    #[test]
+    fn the_detail_names_the_group_hiding_an_entry_from_browsers() {
+        use keefast_workspace::{UnlockSecrets, VaultLocation};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-browser.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let (core, _) = crate::core::tests::core();
+        let vault = core.update(|workspace| {
+            workspace
+                .open_vault(
+                    &VaultLocation::Local(path.clone()),
+                    &UnlockSecrets::password("fixture-password"),
+                )
+                .unwrap()
+        });
+        let detail = |title: &str| {
+            let entry = core.read(|workspace| {
+                workspace
+                    .vault(vault)
+                    .unwrap()
+                    .vault()
+                    .root()
+                    .all_entries()
+                    .find(|entry| entry.title() == title)
+                    .unwrap_or_else(|| panic!("no Entry {title:?}"))
+                    .id()
+            });
+            let detail = entry_detail(&core, vault.into(), &entry.into()).unwrap();
+            (detail.hidden_from_browser, detail.group_hiding_from_browser)
+        };
+
+        assert_eq!(
+            detail("In hidden group"),
+            (false, Some("Hidden group".to_owned()))
+        );
+        // Hidden by its own mark only, as before; shown again by a Group under the hiding one.
+        assert_eq!(detail("Hidden"), (true, None));
+        assert_eq!(detail("Shown again"), (false, None));
+        assert_eq!(detail("Example"), (false, None));
     }
 
     #[test]

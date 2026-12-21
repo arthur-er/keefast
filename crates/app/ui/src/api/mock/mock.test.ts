@@ -219,6 +219,19 @@ describe("mock backend", () => {
     expect((await api.getWorkspace()).configError).toContain("Permission denied");
   });
 
+  it("names the Group hiding an Entry from browsers, whatever the Entry's own mark", async () => {
+    const mock = createMockBackend();
+    const api = unwrap(mock.commands);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [nubank] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "Nubank", sort: "title", reversed: false });
+    expect(await api.getEntry(personal.id, nubank!.id)).toMatchObject({ hiddenFromBrowser: false, groupHidingFromBrowser: null });
+
+    mock.simulate("browserHiddenGroup");
+    expect(await api.getEntry(personal.id, nubank!.id)).toMatchObject({ hiddenFromBrowser: false, groupHidingFromBrowser: "Finance" });
+    await api.setHiddenFromBrowser(personal.id, nubank!.id, true);
+    expect(await api.getEntry(personal.id, nubank!.id)).toMatchObject({ hiddenFromBrowser: true, groupHidingFromBrowser: "Finance" });
+  });
+
   it("offers to update the Entry a captured login matches, as the backend does", async () => {
     const mock = createMockBackend();
     const api = unwrap(mock.commands);

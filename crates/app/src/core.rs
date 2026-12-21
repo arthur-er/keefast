@@ -432,14 +432,22 @@ impl AppCore {
         *self.favicons.lock().unwrap_or_else(PoisonError::into_inner) = Some(queue);
     }
 
-    /// Adds a Vault just unlocked, as [`Workspace::add_unlocked`] does, and migrates a Default
-    /// agent policy of always allow it holds before any Agent can use it, autosaving the change.
+    /// Adds a Vault just unlocked or created, as [`Workspace::add_unlocked`] does, and migrates
+    /// a Default agent policy of always allow it holds before any Agent can use it, autosaving
+    /// the change. A Vault file keefast can't watch for changes made elsewhere is logged.
     pub fn add_unlocked(self: &Arc<Self>, unlocked: UnlockedVault) -> Option<VaultId> {
-        let (added, migrated) = self.update(|workspace| {
+        let (added, migrated, unwatched) = self.update(|workspace| {
             let added = workspace.add_unlocked(unlocked);
             let migrated = added.is_some_and(|vault| migrate_always_allow(workspace, vault));
-            (added, migrated)
+            let unwatched = added.and_then(|vault| workspace.vault(vault)?.watch_error());
+            (added, migrated, unwatched)
         });
+        if let Some(error) = unwatched {
+            // Its own words, never the OS's, which may hold the Vault file's path.
+            self.notifier.log(&format!(
+                "can't watch a Vault file for changes made elsewhere: {error}"
+            ));
+        }
         if migrated {
             self.autosave();
         }
@@ -580,7 +588,10 @@ pub(crate) mod tests {
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use keefast_workspace::{Clock, LocalStorage};
+    use keefast_workspace::{
+        Clock, LocalStorage, Revision, StorageError, StorageProvider, StoredFile, UnlockSecrets,
+        Watch, WatchError,
+    };
 
     use super::*;
 
@@ -590,6 +601,7 @@ pub(crate) mod tests {
         pub events: Mutex<Vec<AppEvent>>,
         pub fronts: Mutex<u32>,
         pub quits: Mutex<u32>,
+        pub logs: Mutex<Vec<String>>,
     }
 
     impl Notifier for Arc<Recorder> {
@@ -603,6 +615,10 @@ pub(crate) mod tests {
 
         fn quit(&self) {
             *self.quits.lock().unwrap() += 1;
+        }
+
+        fn log(&self, line: &str) {
+            self.logs.lock().unwrap().push(line.to_owned());
         }
     }
 
@@ -669,6 +685,76 @@ pub(crate) mod tests {
         let (launch, number) = core.launch();
         assert_eq!(launch.vault_file, Some(PathBuf::from("/vaults/work.kdbx")));
         assert_eq!(number, 1);
+    }
+
+    /// Local Vault files, none of which the OS can watch, as on some network mounts.
+    struct Unwatchable;
+
+    impl StorageProvider for Unwatchable {
+        fn read(&self, location: &VaultLocation) -> Result<StoredFile, StorageError> {
+            LocalStorage.read(location)
+        }
+
+        fn write(
+            &self,
+            location: &VaultLocation,
+            bytes: &[u8],
+            expected: Option<&Revision>,
+        ) -> Result<Revision, StorageError> {
+            LocalStorage.write(location, bytes, expected)
+        }
+
+        fn create(&self, location: &VaultLocation, bytes: &[u8]) -> Result<Revision, StorageError> {
+            LocalStorage.create(location, bytes)
+        }
+
+        fn watch(
+            &self,
+            _location: &VaultLocation,
+            _on_change: Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<Option<Watch>, WatchError> {
+            Err(WatchError::Unsupported)
+        }
+    }
+
+    /// A core over [`Unwatchable`] Vault files, watching them as the app does.
+    pub(crate) fn unwatchable_core() -> (Arc<AppCore>, Arc<Recorder>) {
+        let recorder = Arc::new(Recorder::default());
+        let mut workspace = Workspace::new(Arc::new(Unwatchable));
+        workspace.watch_vault_files(|_| {});
+        let core = AppCore::new(workspace, Box::new(recorder.clone()), Launch::default());
+        (core, recorder)
+    }
+
+    /// What a core logs for a Vault file of [`unwatchable_core`]'s.
+    pub(crate) const UNWATCHED_LOG: &str = "can't watch a Vault file for changes made elsewhere: \
+                                 the OS can't watch the Vault file's folder";
+
+    #[test]
+    fn a_vault_file_that_cant_be_watched_is_logged_when_its_vault_is_unlocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/keepassxc-kdbx4.kdbx"
+            ),
+            &path,
+        )
+        .unwrap();
+        let (core, recorder) = unwatchable_core();
+
+        let pending = core
+            .read(|workspace| {
+                workspace.begin_open(
+                    VaultLocation::Local(path.clone()),
+                    UnlockSecrets::password("fixture-password"),
+                )
+            })
+            .unwrap();
+        core.add_unlocked(pending.unlock().unwrap()).unwrap();
+
+        assert_eq!(*recorder.logs.lock().unwrap(), [UNWATCHED_LOG]);
     }
 
     #[test]
