@@ -181,7 +181,11 @@ function LockDialog({ lock, vault }: { lock: NonNullable<WorkspaceSnapshot["pend
 }
 
 /** Quitting with unsaved changes, as the lock asks: Save, Discard or Cancel. Enter saves and
- * quits; Escape cancels. A save that fails keeps keefast running and asks again. */
+ * quits; Escape cancels. A save that fails keeps keefast running and asks again.
+ *
+ * The Entry editor's draft is asked about in the same question (#249): alone, as the editor asks
+ * before it drops it (Discard and quit, or Keep editing); beside unsaved Vaults, saying Save and
+ * quit loses it, since only the editor's Done saves it. Either way Enter keeps editing. */
 function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pendingQuit"]>; vaults: VaultSummary[] }) {
   const [busy, setBusy] = useState(false);
   const answer = (choice: "save" | "discard" | "cancel") => {
@@ -191,11 +195,45 @@ function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pen
       .catch(fail)
       .finally(() => setBusy(false));
   };
+  const { draft } = quit;
+  if (quit.vaults.length === 0 && draft !== null) {
+    return (
+      <DialogFrame
+        role="alertdialog"
+        width={440}
+        tight
+        lead={
+          <Tile tone="warn">
+            <LogOut />
+          </Tile>
+        }
+        title={draft ? `Discard your changes to “${draft}” and quit?` : "Discard the new Entry and quit?"}
+        description="They haven't been saved. Keep editing to save them with Done."
+        onEscape={() => answer("cancel")}
+        actions={
+          <>
+            <Button variant="dangerGhost" className="mr-auto" disabled={busy} onClick={() => answer("discard")}>
+              Discard and quit
+            </Button>
+            <Button disabled={busy} autoFocus onClick={() => answer("cancel")} shortcut="Esc">
+              Keep editing
+            </Button>
+          </>
+        }
+      />
+    );
+  }
   const [only] = quit.vaults;
   const title =
     quit.vaults.length === 1 && only
       ? `“${only.vaultName}” has unsaved changes. Save them before quitting?`
       : `${quit.vaults.length} Vaults have unsaved changes. Save them before quitting?`;
+  const draftNote =
+    draft === null
+      ? ""
+      : draft
+        ? ` Your changes to “${draft}” in the Entry editor aren't in a Vault yet: quitting loses them either way.`
+        : " The new Entry in the Entry editor isn't in a Vault yet: quitting loses it either way.";
   return (
     <DialogFrame
       role="alertdialog"
@@ -207,17 +245,17 @@ function QuitDialog({ quit, vaults }: { quit: NonNullable<WorkspaceSnapshot["pen
         </Tile>
       }
       title={title}
-      description="Discarding loses them."
+      description={`Discarding loses them.${draftNote}`}
       onEscape={() => answer("cancel")}
       actions={
         <>
           <Button variant="dangerGhost" className="mr-auto" disabled={busy} onClick={() => answer("discard")}>
             Discard
           </Button>
-          <Button disabled={busy} onClick={() => answer("cancel")} shortcut="Esc">
-            Cancel
+          <Button disabled={busy} autoFocus={draft !== null} onClick={() => answer("cancel")} shortcut="Esc">
+            {draft === null ? "Cancel" : "Keep editing"}
           </Button>
-          <Button variant="primary" disabled={busy} autoFocus onClick={() => answer("save")} shortcut="↵">
+          <Button variant="primary" disabled={busy} autoFocus={draft === null} onClick={() => answer("save")} shortcut={draft === null ? "↵" : undefined}>
             Save and quit
           </Button>
         </>

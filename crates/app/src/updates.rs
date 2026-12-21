@@ -265,7 +265,8 @@ pub async fn check(app: &AppHandle, updates: &Updates) {
 }
 
 /// Downloads the update found, then installs it and restarts keefast; the UI hears of the
-/// download's progress. Refused while a Vault has unsaved changes, which restarting would lose.
+/// download's progress. Refused while a Vault or the Entry editor has unsaved changes, which
+/// restarting would lose.
 pub fn install(app: &AppHandle, core: &Arc<AppCore>, updates: &Arc<Updates>) -> ApiResult<()> {
     if !updates.installs_updates {
         return Err(ApiError::new(
@@ -400,21 +401,27 @@ fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
     builder.build()
 }
 
-/// Refuses while a Vault has unsaved changes or is being saved.
+/// Refuses while a Vault has unsaved changes or is being saved, or the Entry editor holds a
+/// draft: a restart to update skips the question quitting asks (`crate::quitting`).
 fn unsaved_changes(core: &AppCore) -> ApiResult<()> {
-    let unsaved = core.read(|workspace| {
-        workspace
+    let (unsaved, draft) = core.read(|workspace| {
+        let unsaved = workspace
             .vaults()
             .find(|open| open.has_unsaved_changes() || open.is_saving())
-            .map(|open| open.display_name())
+            .map(|open| open.display_name());
+        (unsaved, workspace.editor_draft().map(str::to_owned))
     });
-    match unsaved {
-        None => Ok(()),
-        Some(name) => Err(ApiError::new(
-            ErrorKind::Conflict,
-            format!("Save {name} before updating: keefast restarts to update."),
-        )),
-    }
+    let message = match (unsaved, draft) {
+        (Some(name), _) => format!("Save {name} before updating: keefast restarts to update."),
+        (None, Some(title)) if title.is_empty() => {
+            "Finish the new Entry before updating: keefast restarts to update.".to_owned()
+        }
+        (None, Some(title)) => {
+            format!("Finish editing “{title}” before updating: keefast restarts to update.")
+        }
+        (None, None) => return Ok(()),
+    };
+    Err(ApiError::new(ErrorKind::Conflict, message))
 }
 
 /// Whether this install updates itself: the AppImage (the updater replaces the file it runs
@@ -465,6 +472,29 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn updating_waits_for_the_entry_editor_s_draft() {
+        let (core, _) = crate::core::tests::core();
+        assert!(unsaved_changes(&core).is_ok());
+
+        core.set_editor_draft(Some("GitHub".into()));
+        let error = unsaved_changes(&core).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Finish editing “GitHub” before updating: keefast restarts to update."
+        );
+
+        core.set_editor_draft(Some(String::new()));
+        let error = unsaved_changes(&core).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Finish the new Entry before updating: keefast restarts to update."
+        );
+
+        core.set_editor_draft(None);
+        assert!(unsaved_changes(&core).is_ok());
+    }
 
     #[test]
     fn nothing_is_checked_until_the_user_agrees() {

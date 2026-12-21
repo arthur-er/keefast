@@ -765,6 +765,13 @@ export const commands = {
 	openDroppedFiles: (drop: number) => typedError<null, ApiError>(__TAURI_INVOKE("open_dropped_files", { drop })),
 	/**  Answers whether to save the unsaved changes before quitting. */
 	answerQuit: (answer: QuitAnswer) => typedError<null, ApiError>(__TAURI_INVOKE("answer_quit", { answer })),
+	/**
+	 *  Says whether the Entry editor holds changes not yet in a Vault: the title of the Entry it
+	 *  edits (empty for a new Entry), or `None` once it holds none. Every way of quitting asks about
+	 *  them, in the one question about unsaved changes (`pendingQuit`); locking doesn't wait for
+	 *  them (ADR 0004).
+	 */
+	setEditorDraft: (draft: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("set_editor_draft", { draft })),
 };
 
 /** Events */
@@ -2135,11 +2142,17 @@ export type PendingPairing = {
 };
 
 /**
- *  The user asked to quit, and these Vaults have unsaved changes: save them, discard them, or
- *  don't quit (`answer_quit`).
+ *  The user asked to quit, and these Vaults have unsaved changes, or the Entry editor holds a
+ *  draft: save the Vaults, discard the changes, or don't quit (`answer_quit`). Saving the Vaults
+ *  loses the draft too: only the editor's Done saves it.
  */
 export type PendingQuit = {
 	vaults: UnsavedVault[],
+	/**
+	 *  The Entry editor's draft (`set_editor_draft`), by the title of the Entry it edits: empty
+	 *  for a new Entry.
+	 */
+	draft: string | null,
 };
 
 /**  What a write an Approver is asked about writes, never with a value. */
@@ -2300,9 +2313,12 @@ export type Provider = "local" | "dropbox";
 
 /**  The user's answer when quitting with unsaved changes. */
 export type QuitAnswer = 
-/**  Save the changes, then quit. If a save fails, keefast doesn't quit and asks again. */
+/**
+ *  Save the Vaults' changes, then quit. If a save fails, keefast doesn't quit and asks
+ *  again. The Entry editor's draft is lost: only its Done saves it.
+ */
 "save" | 
-/**  Quit without saving: the changes are lost. */
+/**  Quit without saving: the changes asked about are lost, the editor's draft with them. */
 "discard" | 
 /**  Don't quit. */
 "cancel";
