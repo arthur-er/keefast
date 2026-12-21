@@ -188,6 +188,13 @@ pub enum GlobalShortcutState {
     /// Pressing its keys anywhere runs it.
     Active,
     /// The desktop is asked, and may be asking the user.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "only Wayland's portal answers later; the UI still knows it"
+        )
+    )]
     Pending,
     /// It couldn't be registered: `error` says why.
     Failed,
@@ -239,9 +246,11 @@ fn global_shortcuts_status(
                     None,
                 ),
                 (Some(_), Some(Registration::Active)) => (GlobalShortcutState::Active, None, None),
+                #[cfg(target_os = "linux")]
                 (Some(_), Some(Registration::Pending)) => {
                     (GlobalShortcutState::Pending, None, None)
                 }
+                #[cfg(target_os = "linux")]
                 (Some(_), Some(Registration::ByDesktop(trigger))) => {
                     (GlobalShortcutState::Active, None, Some(trigger))
                 }

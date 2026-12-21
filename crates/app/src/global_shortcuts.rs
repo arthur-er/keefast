@@ -42,7 +42,8 @@ pub fn suggested_keys(shortcut: GlobalShortcut) -> &'static str {
     }
 }
 
-/// The Global shortcut's name to the UI and to the desktop portal.
+/// The Global shortcut's name to the desktop portal.
+#[cfg(target_os = "linux")]
 pub fn id(shortcut: GlobalShortcut) -> &'static str {
     match shortcut {
         GlobalShortcut::ShowHide => "showHide",
@@ -58,6 +59,7 @@ pub fn title(shortcut: GlobalShortcut) -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn by_id(id: &str) -> Option<GlobalShortcut> {
     GlobalShortcut::ALL
         .into_iter()
@@ -126,6 +128,7 @@ pub fn shown(combo: &Combo) -> String {
 
 /// The combo as the desktop portal's preferred trigger (the XDG shortcuts specification):
 /// "CTRL+ALT+k".
+#[cfg(target_os = "linux")]
 pub fn portal_trigger(combo: &Combo) -> Option<String> {
     let (_, key) = key_names(&combo.key)?;
     let mut parts = Vec::new();
@@ -245,18 +248,19 @@ pub enum Support {
     Unsupported,
 }
 
-/// What keefast knows of the Linux desktop it runs on.
+/// What keefast knows of the desktop it runs on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Desktop {
     /// A Wayland session: X11's grabs then only see keys pressed in X11 windows.
     pub wayland: bool,
-    /// An X11 display to grab keys on.
-    pub x11: bool,
+    /// Whether the OS lets an app register keys for itself: Windows, macOS, an X11 display.
+    pub registers_keys: bool,
     /// Whether the desktop portal serves GlobalShortcuts. Asked only on Wayland.
     pub portal: bool,
 }
 
-/// How a Linux desktop lets keefast have Global shortcuts.
+/// How a desktop lets keefast have Global shortcuts: on every OS, so each one's `detect` says
+/// only what it knows of its desktop.
 pub fn support(desktop: Desktop) -> Support {
     if desktop.wayland {
         if desktop.portal {
@@ -264,7 +268,7 @@ pub fn support(desktop: Desktop) -> Support {
         } else {
             Support::Unsupported
         }
-    } else if desktop.x11 {
+    } else if desktop.registers_keys {
         Support::Native
     } else {
         Support::Unsupported
@@ -282,8 +286,10 @@ pub enum Registration {
     /// Pressing the keys anywhere runs it.
     Active,
     /// The desktop portal is asked; the user may be choosing keys in the desktop's dialog.
+    #[cfg(target_os = "linux")]
     Pending,
     /// The desktop gave it these keys, as it describes them ("Ctrl+Alt+K"), through the portal.
+    #[cfg(target_os = "linux")]
     ByDesktop(String),
     /// It couldn't be registered: why, for the user.
     Failed(String),
@@ -443,6 +449,7 @@ impl GlobalShortcutKeys {
     }
 
     /// The desktop portal answered for `shortcut`: what it gave it, or why not.
+    #[cfg(target_os = "linux")]
     pub fn bound(&self, shortcut: GlobalShortcut, registration: Registration) {
         if let Some(registered) = self.state().registered.get_mut(&shortcut) {
             registered.registration = registration;
@@ -651,7 +658,7 @@ mod platform {
             set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland");
         let desktop = Desktop {
             wayland,
-            x11: set("DISPLAY"),
+            registers_keys: set("DISPLAY"),
             portal: wayland && portal::available(),
         };
         super::support(desktop)
@@ -689,12 +696,15 @@ mod platform {
 
     use tauri::AppHandle;
 
-    use super::{Registrar, Support};
+    use super::{Desktop, Registrar, Support};
     use crate::core::AppCore;
 
     /// Windows and macOS always let apps register Global shortcuts.
     pub fn detect() -> Support {
-        Support::Native
+        super::support(Desktop {
+            registers_keys: true,
+            ..Desktop::default()
+        })
     }
 
     pub fn portal(_: &AppHandle, _: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
@@ -732,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_written_as_the_os_and_the_portal_read_them() {
+    fn keys_are_written_as_the_os_reads_them() {
         assert_eq!(
             accelerator(&combo("Ctrl Alt K")).as_deref(),
             Some("Ctrl+Alt+K")
@@ -745,6 +755,15 @@ mod tests {
             accelerator(&combo("Ctrl Alt ArrowUp")).as_deref(),
             Some("Ctrl+Alt+ArrowUp")
         );
+        // Not keys a Global shortcut can have.
+        assert_eq!(accelerator(&combo("Ctrl Alt Escape")), None);
+        assert_eq!(accelerator(&combo("Ctrl Alt ,")), None);
+        assert_eq!(accelerator(&combo("Ctrl F25")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keys_are_suggested_to_the_portal_as_it_reads_them() {
         assert_eq!(
             portal_trigger(&combo("Ctrl Alt K")).as_deref(),
             Some("CTRL+ALT+k")
@@ -757,10 +776,7 @@ mod tests {
             portal_trigger(&combo("Ctrl Alt 1")).as_deref(),
             Some("CTRL+ALT+1")
         );
-        // Not keys a Global shortcut can have.
-        assert_eq!(accelerator(&combo("Ctrl Alt Escape")), None);
-        assert_eq!(accelerator(&combo("Ctrl Alt ,")), None);
-        assert_eq!(accelerator(&combo("Ctrl F25")), None);
+        assert_eq!(portal_trigger(&combo("Ctrl Alt Escape")), None);
     }
 
     #[test]
@@ -906,10 +922,10 @@ mod tests {
     }
 
     #[test]
-    fn global_shortcuts_need_wayland_s_portal_or_x11_on_linux() {
-        let desktop = |wayland, x11, portal| Desktop {
+    fn global_shortcuts_need_an_os_that_registers_keys_or_wayland_s_portal() {
+        let desktop = |wayland, registers_keys, portal| Desktop {
             wayland,
-            x11,
+            registers_keys,
             portal,
         };
         assert_eq!(support(desktop(false, true, false)), Support::Native);
@@ -1093,6 +1109,7 @@ mod tests {
         assert_eq!(keys.status(&global)[0].registration, None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_portal_says_later_which_keys_the_desktop_gave() {
         let os = FakeRegistrar::default();
