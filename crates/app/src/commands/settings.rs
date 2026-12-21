@@ -241,7 +241,11 @@ fn global_shortcuts_status(
                 (None, _) => (GlobalShortcutState::Off, None, None),
                 (Some(_), None) => (
                     GlobalShortcutState::Failed,
-                    Some(global_shortcuts::UNSUPPORTED_NOTE.to_owned()),
+                    Some(
+                        keys.note()
+                            .unwrap_or(global_shortcuts::UNSUPPORTED_NOTE)
+                            .to_owned(),
+                    ),
                     None,
                 ),
                 (Some(_), Some(Registration::Active)) => (GlobalShortcutState::Active, None, None),
@@ -269,8 +273,7 @@ fn global_shortcuts_status(
         .collect();
     GlobalShortcutsStatus {
         support,
-        note: (support == GlobalShortcutSupport::Unsupported)
-            .then(|| global_shortcuts::UNSUPPORTED_NOTE.to_owned()),
+        note: keys.note().map(str::to_owned),
         shortcuts,
     }
 }

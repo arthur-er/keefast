@@ -20,7 +20,13 @@
 //! tested without the OS.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(target_os = "linux")]
+use std::thread;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 use keefast_plugins::Combo;
 use keefast_plugins::shortcut::TEXT_KEYS;
@@ -290,7 +296,8 @@ pub fn holder(combo: &Combo, global: &GlobalShortcuts) -> Option<GlobalShortcut>
 pub enum Support {
     /// keefast registers the keys with the OS: Windows, macOS, X11.
     Native,
-    /// The desktop portal registers them, and the desktop decides the keys: Wayland.
+    /// The desktop portal registers them, and the desktop decides the keys: Wayland. Whether
+    /// the desktop has the portal is asked after startup, which never waits on it.
     Portal,
     /// There is nothing to register them with: Wayland without the portal.
     Unsupported,
@@ -303,19 +310,13 @@ pub struct Desktop {
     pub wayland: bool,
     /// Whether the OS lets an app register keys for itself: Windows, macOS, an X11 display.
     pub registers_keys: bool,
-    /// Whether the desktop portal serves GlobalShortcuts. Asked only on Wayland.
-    pub portal: bool,
 }
 
 /// How a desktop lets keefast have Global shortcuts: on every OS, so each one's `detect` says
-/// only what it knows of its desktop.
+/// only what it knows of its desktop. On Wayland that is the portal, if the desktop has it.
 pub fn support(desktop: Desktop) -> Support {
     if desktop.wayland {
-        if desktop.portal {
-            Support::Portal
-        } else {
-            Support::Unsupported
-        }
+        Support::Portal
     } else if desktop.registers_keys {
         Support::Native
     } else {
@@ -327,6 +328,70 @@ pub fn support(desktop: Desktop) -> Support {
 pub const UNSUPPORTED_NOTE: &str = "Your desktop doesn't let apps have global shortcuts (Wayland \
      without the desktop portal's GlobalShortcuts). To show keefast from anywhere, bind keys to \
      run keefast in your desktop's keyboard settings: the running keefast comes to the front.";
+
+/// While keefast asks the desktop portal whether it has Global shortcuts, just after startup.
+#[cfg(target_os = "linux")]
+const ASKING_NOTE: &str = "keefast is asking your desktop's portal for global shortcuts…";
+
+/// The desktop portal didn't answer in time: keefast takes its answer if it comes later.
+#[cfg(target_os = "linux")]
+const SILENT_NOTE: &str = "Your desktop's portal didn't answer whether it has global shortcuts \
+     (Wayland). To show keefast from anywhere, bind keys to run keefast in your desktop's \
+     keyboard settings: the running keefast comes to the front.";
+
+/// How long the desktop portal has to answer before the settings say it didn't. keefast's
+/// startup doesn't wait on it at all.
+#[cfg(target_os = "linux")]
+const PORTAL_PATIENCE: Duration = Duration::from_secs(2);
+
+/// What the desktop portal answered when asked whether it has Global shortcuts.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalAnswer {
+    Has,
+    HasNot,
+    /// No answer within `PORTAL_PATIENCE`: a stuck or slow portal. It may answer later.
+    Silent,
+}
+
+/// Asks whether the desktop portal has Global shortcuts (`probe`, which may block for as long
+/// as D-Bus lets it) off the calling thread, which never waits on it: `answered` gets
+/// [`PortalAnswer::Silent`] after `patience` without an answer, and the answer whenever it comes.
+#[cfg(target_os = "linux")]
+pub fn ask_portal(
+    probe: impl FnOnce() -> bool + Send + 'static,
+    patience: Duration,
+    answered: impl Fn(PortalAnswer) + Send + 'static,
+) {
+    let answer = |has: bool| {
+        if has {
+            PortalAnswer::Has
+        } else {
+            PortalAnswer::HasNot
+        }
+    };
+    let (sender, answers) = mpsc::channel();
+    let asked = thread::Builder::new()
+        .name("portal-probe".into())
+        .spawn(move || {
+            let _ = sender.send(probe());
+        });
+    if asked.is_err() {
+        return answered(PortalAnswer::HasNot);
+    }
+    let _ = thread::Builder::new()
+        .name("portal-answer".into())
+        .spawn(move || match answers.recv_timeout(patience) {
+            Ok(has) => answered(answer(has)),
+            Err(RecvTimeoutError::Timeout) => {
+                answered(PortalAnswer::Silent);
+                if let Ok(has) = answers.recv() {
+                    answered(answer(has));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => answered(PortalAnswer::HasNot),
+        });
+}
 
 /// Where a Global shortcut stands with the OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,11 +434,13 @@ struct Registered {
 /// The Global shortcuts keefast registered, kept in step with the app config: managed by the
 /// Tauri app.
 pub struct GlobalShortcutKeys {
-    support: Support,
     state: Mutex<Keys>,
 }
 
 struct Keys {
+    support: Support,
+    /// Why there are no Global shortcuts here, for the settings: `None` where there are.
+    note: Option<&'static str>,
     registrar: Option<Box<dyn Registrar>>,
     registered: BTreeMap<GlobalShortcut, Registered>,
 }
@@ -401,17 +468,68 @@ impl GlobalShortcutKeys {
     /// Global shortcuts registered with `registrar`; `None` where the desktop has nothing to
     /// register them with.
     pub fn new(support: Support, registrar: Option<Box<dyn Registrar>>) -> Self {
+        let note = (support == Support::Unsupported).then_some(UNSUPPORTED_NOTE);
+        Self::with(support, note, registrar)
+    }
+
+    fn with(
+        support: Support,
+        note: Option<&'static str>,
+        registrar: Option<Box<dyn Registrar>>,
+    ) -> Self {
         Self {
-            support,
             state: Mutex::new(Keys {
+                support,
+                note,
                 registrar,
                 registered: BTreeMap::new(),
             }),
         }
     }
 
+    /// On Wayland while the desktop portal is asked whether it has Global shortcuts: none yet.
+    #[cfg(target_os = "linux")]
+    pub fn asking_portal() -> Self {
+        Self::with(Support::Unsupported, Some(ASKING_NOTE), None)
+    }
+
     pub fn support(&self) -> Support {
-        self.support
+        self.state().support
+    }
+
+    /// Why there are no Global shortcuts here, for the settings: `None` where there are.
+    pub fn note(&self) -> Option<&'static str> {
+        self.state().note
+    }
+
+    /// The desktop portal answered whether it has Global shortcuts. Where it has, they register
+    /// with `registrar`, the app config's (`global`) at once. A late answer still counts.
+    #[cfg(target_os = "linux")]
+    pub fn portal_answered(
+        &self,
+        answer: PortalAnswer,
+        registrar: impl FnOnce() -> Box<dyn Registrar>,
+        global: &GlobalShortcuts,
+    ) {
+        {
+            let mut state = self.state();
+            if state.support == Support::Portal {
+                return;
+            }
+            match answer {
+                PortalAnswer::Has => {
+                    state.support = Support::Portal;
+                    state.note = None;
+                    state.registrar = Some(registrar());
+                }
+                PortalAnswer::HasNot => state.note = Some(UNSUPPORTED_NOTE),
+                PortalAnswer::Silent => {
+                    state.note = Some(SILENT_NOTE);
+                    return;
+                }
+            }
+        }
+        self.apply(global);
     }
 
     fn state(&self) -> MutexGuard<'_, Keys> {
@@ -425,6 +543,7 @@ impl GlobalShortcutKeys {
         let Keys {
             registrar,
             registered,
+            ..
         } = &mut *state;
         let Some(registrar) = registrar else {
             return;
@@ -459,13 +578,15 @@ impl GlobalShortcutKeys {
     pub fn change(&self, shortcut: GlobalShortcut, keys: Option<&str>) -> Result<(), ApiError> {
         let mut state = self.state();
         let Keys {
+            note,
             registrar,
             registered,
+            ..
         } = &mut *state;
         let wanted = keys.and_then(Combo::parse);
         let Some(registrar) = registrar else {
             return match wanted {
-                Some(_) => Err(ApiError::invalid(UNSUPPORTED_NOTE)),
+                Some(_) => Err(ApiError::invalid(note.unwrap_or(UNSUPPORTED_NOTE))),
                 None => Ok(()),
             };
         };
@@ -639,7 +760,8 @@ fn pressed(app: &AppHandle, shortcut: GlobalShortcut, activation: Option<&str>) 
     }
 }
 
-/// How this desktop lets keefast have Global shortcuts, asked once at startup.
+/// How this desktop lets keefast have Global shortcuts, asked once at startup without waiting
+/// on anything: on Wayland, whether the desktop has the portal is asked by [`start`].
 pub fn detect() -> Support {
     platform::detect()
 }
@@ -650,16 +772,22 @@ pub fn plugin(support: Support) -> Option<tauri::plugin::TauriPlugin<tauri::Wry>
 }
 
 /// Registers the Global shortcuts the app config has on, with whatever the desktop has to
-/// register them with, and manages them for the settings.
+/// register them with, and manages them for the settings. On Wayland, they register once the
+/// desktop portal says it has them: startup doesn't wait on it.
 pub fn start(app: &AppHandle, core: &Arc<AppCore>, support: Support) {
-    let registrar: Option<Box<dyn Registrar>> = match support {
-        Support::Native => Some(Box::new(PluginRegistrar { app: app.clone() })),
-        Support::Portal => platform::portal(app, core),
-        Support::Unsupported => None,
+    let keys = match support {
+        Support::Native => GlobalShortcutKeys::new(
+            support,
+            Some(Box::new(PluginRegistrar { app: app.clone() })),
+        ),
+        Support::Portal => platform::asking_portal(),
+        Support::Unsupported => GlobalShortcutKeys::new(support, None),
     };
-    let keys = GlobalShortcutKeys::new(support, registrar);
     keys.apply(&core.read(|workspace| workspace.global_shortcuts().clone()));
     app.manage(keys);
+    if support == Support::Portal {
+        platform::ask_portal(app, core);
+    }
 }
 
 /// Registers Global shortcuts with the OS: Windows, macOS, X11.
@@ -718,43 +846,57 @@ mod platform {
     use tauri::{AppHandle, Manager};
 
     use super::portal::{self, PortalEvent};
-    use super::{Desktop, GlobalShortcutKeys, Registrar, Support};
+    use super::{Desktop, GlobalShortcutKeys, PORTAL_PATIENCE, Registrar, Support};
     use crate::app::{self, MAIN_WINDOW};
     use crate::core::AppCore;
 
     pub fn detect() -> Support {
         let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        let wayland =
-            set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland");
-        let desktop = Desktop {
-            wayland,
+        super::support(Desktop {
+            wayland: set("WAYLAND_DISPLAY")
+                || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland"),
             registers_keys: set("DISPLAY"),
-            portal: wayland && portal::available(),
-        };
-        super::support(desktop)
+        })
+    }
+
+    pub fn asking_portal() -> GlobalShortcutKeys {
+        GlobalShortcutKeys::asking_portal()
+    }
+
+    /// Asks the desktop portal, off the main thread, whether it has Global shortcuts; the
+    /// settings follow its answer.
+    pub fn ask_portal(app: &AppHandle, core: &Arc<AppCore>) {
+        let app = app.clone();
+        let core = Arc::clone(core);
+        super::ask_portal(portal::available, PORTAL_PATIENCE, move |answer| {
+            let Some(keys) = app.try_state::<GlobalShortcutKeys>() else {
+                return;
+            };
+            let global = core.read(|workspace| workspace.global_shortcuts().clone());
+            keys.portal_answered(answer, || portal(&app, &core), &global);
+            core.settings_changed();
+        });
     }
 
     /// Global shortcuts through the desktop portal, which tells what it bound and what was
     /// pressed from a thread of its own.
-    pub fn portal(app: &AppHandle, core: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
+    fn portal(app: &AppHandle, core: &Arc<AppCore>) -> Box<dyn Registrar> {
         let app = app.clone();
         let core = Arc::clone(core);
-        Some(Box::new(portal::PortalRegistrar::new(
-            move |event| match event {
-                PortalEvent::Bound(bound) => {
-                    if let Some(keys) = app.try_state::<GlobalShortcutKeys>() {
-                        for (shortcut, registration) in bound {
-                            keys.bound(shortcut, registration);
-                        }
+        Box::new(portal::PortalRegistrar::new(move |event| match event {
+            PortalEvent::Bound(bound) => {
+                if let Some(keys) = app.try_state::<GlobalShortcutKeys>() {
+                    for (shortcut, registration) in bound {
+                        keys.bound(shortcut, registration);
                     }
-                    core.settings_changed();
                 }
-                PortalEvent::Pressed {
-                    shortcut,
-                    activation,
-                } => super::pressed(&app, shortcut, activation.as_deref()),
-            },
-        )))
+                core.settings_changed();
+            }
+            PortalEvent::Pressed {
+                shortcut,
+                activation,
+            } => super::pressed(&app, shortcut, activation.as_deref()),
+        }))
     }
 
     /// Shows keefast's window. With an activation token, on GTK's thread: there the window is
@@ -785,7 +927,7 @@ mod platform {
 
     use tauri::AppHandle;
 
-    use super::{Desktop, Registrar, Support};
+    use super::{Desktop, GlobalShortcutKeys, Support};
     use crate::core::AppCore;
 
     /// Windows and macOS always let apps register Global shortcuts.
@@ -796,9 +938,12 @@ mod platform {
         })
     }
 
-    pub fn portal(_: &AppHandle, _: &Arc<AppCore>) -> Option<Box<dyn Registrar>> {
-        None
+    /// No portal here: never asked.
+    pub fn asking_portal() -> GlobalShortcutKeys {
+        GlobalShortcutKeys::new(Support::Unsupported, None)
     }
+
+    pub fn ask_portal(_: &AppHandle, _: &Arc<AppCore>) {}
 
     /// Windows and macOS let the window come to the front as it is.
     pub fn show(app: &AppHandle, _: Option<&str>) {
@@ -1049,18 +1194,15 @@ mod tests {
 
     #[test]
     fn global_shortcuts_need_an_os_that_registers_keys_or_wayland_s_portal() {
-        let desktop = |wayland, registers_keys, portal| Desktop {
+        let desktop = |wayland, registers_keys| Desktop {
             wayland,
             registers_keys,
-            portal,
         };
-        assert_eq!(support(desktop(false, true, false)), Support::Native);
-        assert_eq!(support(desktop(true, true, true)), Support::Portal);
-        assert_eq!(support(desktop(true, false, true)), Support::Portal);
-        // XWayland's grabs see only keys pressed in X11 windows: no use on Wayland.
-        assert_eq!(support(desktop(true, true, false)), Support::Unsupported);
-        assert_eq!(support(desktop(true, false, false)), Support::Unsupported);
-        assert_eq!(support(desktop(false, false, false)), Support::Unsupported);
+        assert_eq!(support(desktop(false, true)), Support::Native);
+        // XWayland's grabs see only keys pressed in X11 windows: on Wayland, only the portal.
+        assert_eq!(support(desktop(true, true)), Support::Portal);
+        assert_eq!(support(desktop(true, false)), Support::Portal);
+        assert_eq!(support(desktop(false, false)), Support::Unsupported);
     }
 
     /// The OS, as far as Global shortcuts go: what is registered, and keys other apps have.
@@ -1255,6 +1397,94 @@ mod tests {
                 "keefast couldn't reach your desktop's portal".to_owned()
             ))
         );
+    }
+
+    /// A probe of the desktop portal that answers `has` once `answer` is sent, or never.
+    #[cfg(target_os = "linux")]
+    fn probe(has: bool) -> (mpsc::Sender<()>, impl FnOnce() -> bool + Send + 'static) {
+        let (answer, asked) = mpsc::channel::<()>();
+        (answer, move || {
+            let _ = asked.recv();
+            has
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_never_waits_on_a_portal_that_doesnt_answer() {
+        let keys = Arc::new(GlobalShortcutKeys::asking_portal());
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+        keys.apply(&global);
+        assert_eq!(keys.support(), Support::Unsupported);
+        assert_eq!(keys.note(), Some(ASKING_NOTE));
+        let (_never, stuck) = probe(true);
+        let (answers, answered) = mpsc::channel();
+        let asked = Arc::clone(&keys);
+
+        let started = std::time::Instant::now();
+        ask_portal(stuck, Duration::from_millis(500), move |answer| {
+            asked.portal_answered(answer, || unreachable!("no portal"), &off());
+            let _ = answers.send(answer);
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "startup waited on the portal"
+        );
+
+        assert_eq!(
+            answered.recv_timeout(Duration::from_secs(10)),
+            Ok(PortalAnswer::Silent)
+        );
+        assert_eq!(keys.support(), Support::Unsupported);
+        assert_eq!(keys.note(), Some(SILENT_NOTE));
+        assert_eq!(
+            keys.change(GlobalShortcut::LockAll, Some("Ctrl Alt L"))
+                .unwrap_err()
+                .message,
+            SILENT_NOTE
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_portal_that_answers_late_still_gives_global_shortcuts() {
+        let keys = Arc::new(GlobalShortcutKeys::asking_portal());
+        let global = with(GlobalShortcut::ShowHide, "Ctrl Alt K");
+        let os = FakeRegistrar::default();
+        let (answer, slow) = probe(true);
+        let (answers, answered) = mpsc::channel();
+        let asked = Arc::clone(&keys);
+        let registrar = os.clone();
+        let config = global.clone();
+
+        ask_portal(slow, Duration::from_millis(50), move |answer| {
+            let registrar = registrar.clone();
+            asked.portal_answered(answer, move || Box::new(registrar), &config);
+            let _ = answers.send(answer);
+        });
+        let timeout = Duration::from_secs(10);
+        assert_eq!(answered.recv_timeout(timeout), Ok(PortalAnswer::Silent));
+        answer.send(()).unwrap();
+        assert_eq!(answered.recv_timeout(timeout), Ok(PortalAnswer::Has));
+
+        assert_eq!(keys.support(), Support::Portal);
+        assert_eq!(keys.note(), None);
+        // The Global shortcuts the app config has on register then.
+        assert_eq!(
+            os.registered(),
+            BTreeMap::from([(GlobalShortcut::ShowHide, "Ctrl Alt K".to_owned())])
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_without_the_portal_says_so() {
+        let keys = GlobalShortcutKeys::asking_portal();
+
+        keys.portal_answered(PortalAnswer::HasNot, || unreachable!("no portal"), &off());
+
+        assert_eq!(keys.support(), Support::Unsupported);
+        assert_eq!(keys.note(), Some(UNSUPPORTED_NOTE));
     }
 
     #[cfg(target_os = "linux")]
