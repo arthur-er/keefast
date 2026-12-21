@@ -1,11 +1,30 @@
 //! Bitwarden's CSV export: `folder,favorite,type,name,notes,fields,reprompt,login_uri,
 //! login_username,login_password,login_totp`, one row per login or secure note. An
-//! organisation's export has `collections` in place of `folder`. Custom fields are one per line
-//! of `fields`, as `name: value`; several URIs are joined with commas in `login_uri`. A folder
-//! `Work/Email` is the Group `Email` inside `Work`.
+//! organisation's export has `collections` in place of `folder`. Columns are found by name, in
+//! any order. Custom fields are one per line of `fields`, as `name: value`, the name ending at the
+//! first `": "`; a line without one continues the value above it, so a value of several lines
+//! reads back whole (Bitwarden's own importer drops those lines). Several URIs are joined with
+//! commas in `login_uri`. A folder `Work/Email` is the Group `Email` inside `Work`.
 
 use super::csv::{self, Row};
 use super::{Collected, Draft, Import, ImportError};
+
+/// The custom fields in a `fields` cell, as names and values.
+fn custom_fields(cell: &str) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for line in cell.lines() {
+        match (line.split_once(": "), fields.last_mut()) {
+            (None, Some((_, value))) => {
+                value.push('\n');
+                value.push_str(line);
+            }
+            (None, None) if line.trim().is_empty() => {}
+            (None, None) => fields.push((line.to_owned(), String::new())),
+            (Some((name, value)), _) => fields.push((name.to_owned(), value.to_owned())),
+        }
+    }
+    fields
+}
 
 pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
     let table = csv::table(text)?;
@@ -51,11 +70,32 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
             draft.password(cell(password));
             draft.totp(cell(totp));
         }
-        for line in cell(fields).lines().filter(|line| !line.trim().is_empty()) {
-            let (field, value) = line.split_once(": ").unwrap_or((line, ""));
-            draft.field(field, value, false);
+        for (name, value) in custom_fields(cell(fields)) {
+            draft.field(&name, &value, false);
         }
         collected.add(draft)?;
     }
     Ok(collected.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::custom_fields;
+
+    #[test]
+    fn a_line_without_a_name_continues_the_value_above_it() {
+        let fields = custom_fields("PIN: 1234\nAddress: 1 Main St\nSpringfield\n\nNote: a: b");
+        let fields: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("PIN", "1234"),
+                ("Address", "1 Main St\nSpringfield\n"),
+                ("Note", "a: b"),
+            ]
+        );
+    }
 }
