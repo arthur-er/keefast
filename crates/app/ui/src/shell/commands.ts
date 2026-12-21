@@ -35,6 +35,7 @@ export type AppCommandId =
   | "entryEditorDone"
   | "installPlugin"
   | "largeType"
+  | "mergeVaultFile"
   | "openGenerator"
   | "openHealth"
   | "newerVersion"

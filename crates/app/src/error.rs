@@ -11,8 +11,8 @@ use keefast_core::{
 };
 use keefast_workspace::{
     ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError, EditVaultError,
-    EntryEditError, ImportIconError, NewKeyError, OpenVaultError, SaveVaultError, StorageError,
-    TotpQrError, VaultLocation,
+    EntryEditError, ImportIconError, MergeFileError, NewKeyError, OpenVaultError, SaveVaultError,
+    StorageError, TotpQrError, VaultLocation,
 };
 use serde::Serialize;
 use specta::Type;
@@ -131,6 +131,9 @@ impl From<keefast_agent::AgentSettingsError> for ApiError {
                  pairing another name, or rename that Group first."
             )),
             AgentSettingsError::PairingNotFound => Self::invalid("This Agent pairing was revoked."),
+            AgentSettingsError::NotMergedTwice => {
+                Self::invalid("This pairing has its own subgroup and name already.")
+            }
             AgentSettingsError::NoAgentGroup => {
                 Self::invalid("Choose the Agent group before pairing an Agent.")
             }
@@ -306,6 +309,28 @@ impl From<OpenVaultError> for ApiError {
             kind,
             message: message.to_owned(),
             detail,
+        }
+    }
+}
+
+impl From<MergeFileError> for ApiError {
+    /// A wrong key is refused as unlocking refuses one; the Vault's own file, and a file that
+    /// isn't a Vault, in words about Merging. The file is always on this machine, so a detail is
+    /// keefast's reading of the file or the OS's text for it, never a server's (ADR 0004 update
+    /// 2026-12-20).
+    fn from(error: MergeFileError) -> Self {
+        match error {
+            MergeFileError::VaultNotOpen => Self::vault_not_found(),
+            MergeFileError::OwnVaultFile => Self::invalid(
+                "This is the Vault's own Vault file. Choose another Vault file to Merge into it.",
+            ),
+            MergeFileError::Open(OpenVaultError::Vault(
+                OpenError::Corrupt(reason) | OpenError::Unsupported(reason),
+            )) => Self::invalid(
+                "This file isn't a Vault file keefast can read, so there is nothing to Merge.",
+            )
+            .with_detail(reason),
+            MergeFileError::Open(error) => error.into(),
         }
     }
 }

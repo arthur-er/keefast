@@ -1,12 +1,13 @@
-//! Opening, creating, locking and saving Vaults, and the recent Vault files.
+//! Opening, creating, locking and saving Vaults, Merging another Vault file into one, and the
+//! recent Vault files.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use keefast_core::{Argon2, Cipher, Encryption, Kdf};
 use keefast_workspace::{
-    EntryScope, NewVault, OpenVaultError, UnlockSecrets, UnsavedLock, VaultLocation, View,
-    Workspace, write_new_key_file,
+    EntryScope, NewVault, OpenVaultError, OpenedVaultFile, UnlockSecrets, UnsavedLock,
+    VaultLocation, View, Workspace, write_new_key_file,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -15,9 +16,10 @@ use tauri::AppHandle;
 
 use super::{Core, blocking, home, pick_file, pick_new_file};
 use crate::background;
-use crate::core::{AppCore, Failures};
+use crate::core::{AppCore, Failures, migrate_always_allow};
 use crate::dto::{Location, Provider, VaultId, absolute};
 use crate::error::{ApiError, ApiResult, ErrorKind};
+use crate::merge_notice;
 
 /// This module's commands, as `specta_builder()` registers them for the web UI through
 /// `collect_all_commands!`: a new command is listed here.
@@ -41,6 +43,8 @@ macro_rules! commands {
             save_vault,
             sync_now,
             check_vault_file,
+            choose_vault_file_to_merge,
+            merge_vault_file,
         ] $($chain)*)
     };
 }
@@ -465,6 +469,71 @@ pub async fn check_vault_file(core: Core<'_>, vault: VaultId) -> ApiResult<bool>
     Ok(started)
 }
 
+/// What Merging another Vault file into a Vault changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultFileMerged {
+    /// One line per kind of change, such as "2 Entries added". Empty when the Vault had
+    /// everything the file holds already.
+    pub changes: Vec<String>,
+}
+
+/// Asks the user for a Vault file to Merge into an open Vault.
+#[tauri::command]
+#[specta::specta]
+pub async fn choose_vault_file_to_merge(app: AppHandle) -> ApiResult<Option<String>> {
+    let path = pick_file(&app, "Merge another Vault file").await?;
+    Ok(path.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Merges the Vault file at `path`, on this machine, into an open Vault, as a sync Merges
+/// another version of its own Vault file (ADR 0002): decrypted with `key`, or without one with
+/// the Vault's own Master key, deriving the key off the main thread. The file is only read; the
+/// Merge is an unsaved change to the Vault, saved as any edit is. The Vault's own Vault file and
+/// a file that isn't a Vault are refused, and a wrong key as unlocking refuses one.
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_vault_file(
+    core: Core<'_>,
+    vault: VaultId,
+    path: String,
+    key: Option<KeyInput>,
+) -> ApiResult<VaultFileMerged> {
+    if path.trim().is_empty() {
+        return Err(ApiError::invalid("Choose a Vault file to Merge."));
+    }
+    let secrets = key.map(KeyInput::into_secrets);
+    let pending = core.read(|workspace| {
+        let vault = vault.resolve_open(workspace)?;
+        Ok::<_, ApiError>(workspace.begin_merge_vault_file(vault, absolute(&path), secrets)?)
+    })?;
+    let opened = blocking(move || pending.open()).await??;
+    finish_merge(core.inner(), opened)
+}
+
+/// Merges another Vault file, once read, into its Vault, then migrates a Default agent policy of
+/// always allow the Merge brought in, as after every Merge, and autosaves.
+pub(crate) fn finish_merge(
+    core: &Arc<AppCore>,
+    opened: OpenedVaultFile,
+) -> ApiResult<VaultFileMerged> {
+    let vault = opened.vault_id();
+    let summary = core.update(|workspace| {
+        let summary = workspace.finish_merge_vault_file(opened)?;
+        if summary.changed() {
+            migrate_always_allow(workspace, vault);
+        }
+        Ok::<_, ApiError>(summary)
+    })?;
+    core.autosave();
+    Ok(VaultFileMerged {
+        changes: match summary.changed() {
+            true => merge_notice::changes(&summary),
+            false => Vec::new(),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +592,38 @@ mod tests {
             ..settings
         };
         assert_eq!(no_rounds.to_core().unwrap_err().kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn a_merge_is_refused_in_keefasts_own_words_and_a_wrong_key_as_unlocking_refuses_it() {
+        use keefast_core::OpenError;
+        use keefast_workspace::MergeFileError;
+
+        let own = ApiError::from(MergeFileError::OwnVaultFile);
+        assert_eq!(own.kind, ErrorKind::Invalid);
+        assert!(
+            own.message
+                .starts_with("This is the Vault's own Vault file.")
+        );
+
+        let not_a_vault = ApiError::from(MergeFileError::Open(OpenVaultError::Vault(
+            OpenError::Corrupt("bad signature".into()),
+        )));
+        assert_eq!(not_a_vault.kind, ErrorKind::Invalid);
+        assert!(
+            not_a_vault
+                .message
+                .starts_with("This file isn't a Vault file")
+        );
+
+        let wrong = ApiError::from(MergeFileError::Open(OpenVaultError::Vault(
+            OpenError::WrongKey,
+        )));
+        let unlocking = ApiError::from(OpenVaultError::Vault(OpenError::WrongKey));
+        assert_eq!(
+            (wrong.kind, wrong.message),
+            (unlocking.kind, unlocking.message)
+        );
     }
 
     #[test]

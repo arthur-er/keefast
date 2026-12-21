@@ -83,7 +83,7 @@ Where a Vault file lives: the local filesystem or a remote service such as Dropb
 _Avoid_: Backend, remote, cloud
 
 **Merge**:
-Reconciling a Vault with a newer version of its Vault file that was changed elsewhere, so that no changes from either side are lost.
+Reconciling a Vault with a newer version of its Vault file that was changed elsewhere, so that no changes from either side are lost. The user can also Merge another Vault file into a Vault by hand, such as a backup: that file is only read.
 _Avoid_: Sync (sync is the overall process; merge is the reconciliation step)
 
 **Local cache**:
@@ -175,7 +175,7 @@ An AI agent, or a gateway relaying for several, that reaches a Vault's secrets t
 _Avoid_: Client, bot, integration, AI
 
 **Agent pairing**:
-The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool.
+The trust relationship between one Agent and one Vault: a name, the Groups it may read, whether it may create Entries, whether it may write anywhere in its scope or only in its own subgroup, and how it proves itself (a token, or an OAuth client). Created by the user and stored in that Vault. A gateway such as Executor is one Agent pairing, however many agents sit behind it. Connect makes one for an AI tool. When a Merge leaves two live pairings made with one own subgroup, the later one **needs a new subgroup**: it reaches nothing in that Group until the user renames it into one in Vault settings → Agents. When it leaves two with one name, the later one **needs a new name**, and keeps its access.
 _Avoid_: Token, API key, connection, grant
 
 **Connect**:

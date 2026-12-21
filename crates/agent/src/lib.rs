@@ -91,7 +91,7 @@ pub use session::{
 pub use settings::{
     AgentAccessDecision, AgentCredential, AgentDecision, AgentPairing, AgentPairingId,
     AgentSettings, AgentSettingsError, AgentSettingsExt, AgentUse, CreatedAgentPairing,
-    DefaultAgentPolicy, NewAgentPairing, PairingKind, TOKEN_PREFIX, token_hash,
+    DefaultAgentPolicy, EarlierPairing, NewAgentPairing, PairingKind, TOKEN_PREFIX, token_hash,
 };
 pub use standing::{
     LATEST_END, StandingApproval, StandingApprovalItem, StandingApprovalsExt, reaches_group,

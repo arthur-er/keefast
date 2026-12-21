@@ -16,7 +16,8 @@
 //! keefast-agent pairing approve <code> [--name <name>] [--read <subgroup>]... [--write]
 //!                        [--admin-socket <path>]
 //! keefast-agent pairing list [--admin-socket <path>]
-//! keefast-agent pairing revoke <name> [--admin-socket <path>]
+//! keefast-agent pairing revoke <name or id> [--admin-socket <path>]
+//! keefast-agent pairing rename <name or id> <new name> [--admin-socket <path>]
 //! keefast-agent pairing approver <name> [--admin-socket <path>]
 //! keefast-agent pairing approvers [--admin-socket <path>]
 //! keefast-agent pairing revoke-approver <name> [--admin-socket <path>]
@@ -128,11 +129,20 @@ usage:
       same.)
 
   keefast-agent pairing list [--admin-socket <path>]
-      Lists the Vault's Agent and Gateway pairings.
+      Lists the Vault's Agent and Gateway pairings, with their ids, and says which a Merge
+      left needing a new subgroup or a new name.
 
-  keefast-agent pairing revoke <name> [--admin-socket <path>]
+  keefast-agent pairing revoke <name or id> [--admin-socket <path>]
       Revokes an Agent or Gateway pairing: its token stops working at once. Its subgroup
-      stays.
+      stays. Where two pairings share the name, give the id `pairing list` shows.
+
+  keefast-agent pairing rename <name or id> <new name> [--admin-socket <path>]
+      Renames a pairing a Merge left needing a new subgroup or a new name, as `pairing list`
+      says: two copies of the Vault each paired into one Group, or under one name, and the
+      pairing made first keeps it. One that needs a new subgroup also gets the subgroup
+      <new name> of the Agent group, a free one there by that name or a new one, and loses its
+      Standing approvals and remembered decisions in the Group it leaves. Its token and scope
+      stay.
 
   keefast-agent pairing approver <name> [--admin-socket <path>]
       Pairs a desktop keefast as an Approver called <name>, which shows the prompts for uses
@@ -699,8 +709,8 @@ mod operator {
 
     fn pairing(args: &[String]) -> Result<(), String> {
         let (action, rest) = args.split_first().ok_or(
-            "pairing needs add, approve, list, revoke, approver, approvers or revoke-approver: \
-             see keefast-agent --help",
+            "pairing needs add, approve, list, revoke, rename, approver, approvers or \
+             revoke-approver: see keefast-agent --help",
         )?;
         match action.as_str() {
             // `create` is the name `add` had before Gateway pairings.
@@ -794,10 +804,33 @@ mod operator {
                 let (name, rest) = rest
                     .split_first()
                     .filter(|(name, _)| !name.starts_with("--"))
-                    .ok_or("pairing revoke needs the pairing's name")?;
+                    .ok_or("pairing revoke needs the pairing's name, or its id")?;
                 let flags = Flags::new(rest, &[], &["--admin-socket"])?;
                 let request = AdminRequest::PairingRevoke { name: name.clone() };
                 show(ask(&flags, &request)?, &format!("revoked {name}"))
+            }
+            "rename" => {
+                let [pairing, name, rest @ ..] = rest else {
+                    return Err(
+                        "pairing rename needs the pairing's name or id, then its new name"
+                            .to_owned(),
+                    );
+                };
+                if pairing.starts_with("--") || name.starts_with("--") {
+                    return Err(
+                        "pairing rename needs the pairing's name or id, then its new name"
+                            .to_owned(),
+                    );
+                }
+                let flags = Flags::new(rest, &[], &["--admin-socket"])?;
+                let request = AdminRequest::PairingRename {
+                    pairing: pairing.clone(),
+                    name: name.clone(),
+                };
+                show(
+                    ask(&flags, &request)?,
+                    &format!("renamed {pairing} to {name}"),
+                )
             }
             "approver" => {
                 let (name, rest) = rest
@@ -836,7 +869,7 @@ mod operator {
                 )
             }
             other => Err(format!(
-                "unknown pairing command {other}: it is add, approve, list, revoke, \
+                "unknown pairing command {other}: it is add, approve, list, revoke, rename, \
                  approver, approvers or revoke-approver"
             )),
         }
@@ -1015,6 +1048,24 @@ mod operator {
                 }
                 for pairing in &pairings {
                     println!("{}", describe_pairing(pairing));
+                    if !pairing.id.is_empty() {
+                        println!("  id {}", pairing.id);
+                    }
+                    if let Some(earlier) = &pairing.subgroup_held_by {
+                        println!(
+                            "  needs a new subgroup: {} (id {}), paired earlier, holds its own, \
+                             so it reaches nothing there; `keefast-agent pairing rename {} \
+                             <new name>` gives it one",
+                            earlier.name, earlier.id, pairing.id
+                        );
+                    }
+                    if let Some(earlier) = &pairing.name_held_by {
+                        println!(
+                            "  needs a new name: {} (id {}), paired earlier, has it; \
+                             `keefast-agent pairing rename {} <new name>` gives it one",
+                            earlier.name, earlier.id, pairing.id
+                        );
+                    }
                 }
                 Ok(())
             }

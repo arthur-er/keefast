@@ -7,7 +7,10 @@
 //!
 //! Agent pairings are made and revoked here too (`keefast-agent pairing`), so an operator with
 //! only a shell on the host can pair an Agent: the token is printed once, on the operator's
-//! terminal, and the Vault keeps only its hash. `keefast-agent log` reads the audit log here.
+//! terminal, and the Vault keeps only its hash. A pairing a Merge left sharing a Group or a name
+//! with an earlier one (#270) is shown so in `pairing list`, with its id, is renamed out of it
+//! here, and is named by its id where its name is shared. `keefast-agent log` reads the audit
+//! log here.
 //! Approvers are paired here too (`keefast-agent pairing approver`): the first one can't be
 //! approved by an Approver, as there is none yet.
 
@@ -25,7 +28,9 @@ use crate::audit::AuditRecord;
 use crate::host::{ConsentApprovalError, HeadlessHost, HostStatus, PairingChoice, UnlockError};
 use crate::scope::{group_at_path, group_path, scope_group_path};
 use crate::settings::own_subgroup_for;
-use crate::{AgentPairing, AgentSettings, AgentSettingsError, AgentSettingsExt, PairingKind};
+use crate::{
+    AgentPairing, AgentSettings, AgentSettingsError, AgentSettingsExt, EarlierPairing, PairingKind,
+};
 
 /// The longest request the admin socket reads: a password and a Key file fit many times over.
 #[cfg(unix)]
@@ -41,7 +46,16 @@ pub enum AdminRequest {
     /// Creates an Agent pairing, with its own subgroup of the Agent group and a new token.
     PairingCreate(PairingCreate),
     PairingList,
+    /// Revokes the pairing `name` names: its name, or its id, which a name more than one live
+    /// pairing has needs (#270).
     PairingRevoke {
+        name: String,
+    },
+    /// Renames the pairing `pairing` names, by its name or its id as for revoking, to `name`:
+    /// only one a Merge left needing a new subgroup or a new name, which then gets them as in the
+    /// desktop app (#270).
+    PairingRename {
+        pairing: String,
         name: String,
     },
     /// The audit log's last `lines` records.
@@ -90,7 +104,18 @@ pub struct PairingCreate {
 /// A pairing, as `keefast-agent pairing list` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingSummary {
+    /// Its id, which names it where a Merge left two pairings with one name. Older hosts don't
+    /// say.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
+    /// The earlier pairing that holds the Group it was made with, while one does: it reaches
+    /// nothing there until it is renamed into a new subgroup (#270).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgroup_held_by: Option<PairingRef>,
+    /// The earlier pairing that has its name, while one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_held_by: Option<PairingRef>,
     /// Older hosts don't say; theirs are all Agent pairings.
     #[serde(default)]
     pub kind: PairingKind,
@@ -98,6 +123,22 @@ pub struct PairingSummary {
     /// Group: `/` for the root Group, the whole Vault.
     pub reads: Vec<String>,
     pub can_create: bool,
+}
+
+/// Another pairing, named in a [`PairingSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingRef {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&EarlierPairing> for PairingRef {
+    fn from(earlier: &EarlierPairing) -> Self {
+        Self {
+            id: earlier.id.as_str().to_owned(),
+            name: earlier.name.clone(),
+        }
+    }
 }
 
 /// A bearer token, which `Debug` doesn't show.
@@ -157,7 +198,8 @@ pub enum AdminReply {
     },
     /// A pairing made, with its token: the only time anyone sees it.
     PairingCreated {
-        pairing: PairingSummary,
+        /// Boxed, as the largest reply, so that the others stay small.
+        pairing: Box<PairingSummary>,
         token: Token,
     },
     /// Audit log records, oldest first.
@@ -318,21 +360,56 @@ pub fn handle(host: &HeadlessHost, request: AdminRequest) -> AdminReply {
         }),
         AdminRequest::PairingRevoke { name } => edit(host, |workspace, vault| {
             let settings = workspace.agent_settings(vault).ok_or_else(locked_error)?;
-            let pairing = settings
-                .pairings()
-                .iter()
-                .find(|pairing| pairing.name() == name)
-                .ok_or_else(|| {
-                    AdminReply::error(
-                        AdminErrorKind::Pairing,
-                        format!("there is no pairing called {name}"),
-                    )
-                })?;
+            let pairing = named_pairing(&settings, &name)?;
             workspace
                 .revoke_agent_pairing(vault, pairing.id())
                 .map_err(|error| AdminReply::error(AdminErrorKind::Pairing, error))?;
             Ok(pairings(workspace, vault))
         }),
+        AdminRequest::PairingRename { pairing, name } => edit(host, |workspace, vault| {
+            let settings = workspace.agent_settings(vault).ok_or_else(locked_error)?;
+            let pairing = named_pairing(&settings, &pairing)?;
+            workspace
+                .rename_merged_pairing(vault, pairing.id(), &name)
+                .map_err(|error| AdminReply::error(AdminErrorKind::Pairing, error))?;
+            Ok(pairings(workspace, vault))
+        }),
+    }
+}
+
+/// The one live pairing `given` names: the one with that id, or else the one with that name.
+/// A name a Merge left on more than one pairing names none of them, so that revoking by it
+/// can't take the earlier pairing's Group from it and give it to the later one (#270).
+fn named_pairing<'s>(
+    settings: &'s AgentSettings,
+    given: &str,
+) -> Result<&'s AgentPairing, AdminReply> {
+    if let Some(pairing) = settings
+        .pairings()
+        .iter()
+        .find(|pairing| pairing.id().as_str() == given)
+    {
+        return Ok(pairing);
+    }
+    let named: Vec<&AgentPairing> = settings
+        .pairings()
+        .iter()
+        .filter(|pairing| pairing.name() == given)
+        .collect();
+    match named.as_slice() {
+        [pairing] => Ok(pairing),
+        [] => Err(AdminReply::error(
+            AdminErrorKind::Pairing,
+            format!("there is no pairing called {given}"),
+        )),
+        _ => Err(AdminReply::error(
+            AdminErrorKind::Pairing,
+            format!(
+                "{} pairings are called {given}: name the one you mean by its id, as \
+                 `keefast-agent pairing list` shows it",
+                named.len()
+            ),
+        )),
     }
 }
 
@@ -380,7 +457,10 @@ fn pairings(workspace: &Workspace, vault: VaultId) -> AdminReply {
 
 fn summary(vault: &Vault, pairing: &AgentPairing) -> PairingSummary {
     PairingSummary {
+        id: pairing.id().as_str().to_owned(),
         name: pairing.name().to_owned(),
+        subgroup_held_by: pairing.needs_new_subgroup().map(PairingRef::from),
+        name_held_by: pairing.needs_new_name().map(PairingRef::from),
         kind: pairing.kind(),
         reads: pairing
             .scope()
@@ -423,7 +503,7 @@ fn create_pairing(
             ));
         }
     };
-    own_subgroup_for(open.vault(), &create.name, in_group).map_err(failed)?;
+    own_subgroup_for(open.vault(), &create.name, in_group, None).map_err(failed)?;
     if let Some(path) = made_agent_group {
         let group = made_group_at_path(workspace, vault, path).map_err(failed)?;
         workspace.set_agent_group(vault, group).map_err(failed)?;
@@ -436,7 +516,7 @@ fn create_pairing(
         .ok_or_else(locked_error)?
         .vault();
     Ok(AdminReply::PairingCreated {
-        pairing: summary(vault, &created.pairing),
+        pairing: Box::new(summary(vault, &created.pairing)),
         token: Token(created.token),
     })
 }
