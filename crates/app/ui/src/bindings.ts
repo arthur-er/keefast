@@ -254,7 +254,7 @@ export const commands = {
 	/**  One sentence saying what to do, shown as is. */
 	message: string,
 } | null, ApiError>(__TAURI_INVOKE("validate_owned_field", { plugin, facet, key, value })),
-	/**  The Vault's Password Health; `None` while it is locked or locking. */
+	/**  The Vault's Password health; `None` while it is locked or locking. */
 	getVaultHealth: (vault: VaultId) => typedError<{
 	/**  How many Entries outside the Recycle Bin were checked. */
 	checked: number,
@@ -262,7 +262,7 @@ export const commands = {
 	reused: EntryId[][],
 	/**  Entries whose password is weak. */
 	weak: EntryId[],
-	/**  Entries with a username or URL and no password. */
+	/**  Entries with a username and no password. */
 	empty: EntryId[],
 	/**  Entries that have expired, or expire within 30 days. */
 	expiring: EntryId[],
@@ -2568,7 +2568,7 @@ progress: number | null } |
 { kind: "failed"; message: string; update: AvailableUpdate | null };
 
 /**
- *  What Password Health found in a Vault: Entries by id, in Vault file order, under what is
+ *  What Password health found in a Vault: Entries by id, in Vault file order, under what is
  *  wrong with them. An Entry may be under several.
  */
 export type VaultHealthView = {
@@ -2578,7 +2578,7 @@ export type VaultHealthView = {
 	reused: EntryId[][],
 	/**  Entries whose password is weak. */
 	weak: EntryId[],
-	/**  Entries with a username or URL and no password. */
+	/**  Entries with a username and no password. */
 	empty: EntryId[],
 	/**  Entries that have expired, or expire within 30 days. */
 	expiring: EntryId[],

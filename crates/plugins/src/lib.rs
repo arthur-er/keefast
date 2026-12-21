@@ -17,7 +17,7 @@
 //! the running Plugins granted it ([`PluginHost::browser_fills`]), as custom field names for the
 //! browser protocol to read, without running the Plugin.
 //!
-//! Password Health asks a facet's Plugin whether the dates in its month-year Owned fields have
+//! Password health asks a facet's Plugin whether the dates in its month-year Owned fields have
 //! come or are near ([`PluginHost::date_due`]), with the same `validate` hook the Entry editor
 //! runs, so a Card's expiry is judged by the Card Plugin alone.
 //!
@@ -501,7 +501,7 @@ impl PluginHost {
     }
 
     /// Whether a custom field of this name is a month-year Owned field of a running Plugin's
-    /// facet, such as a Card's expiry, so Password Health collects only the Entries with one
+    /// facet, such as a Card's expiry, so Password health collects only the Entries with one
     /// before calling [`Self::date_due`].
     pub fn dates_by(&self, name: &str) -> bool {
         self.manifests().any(|manifest| {

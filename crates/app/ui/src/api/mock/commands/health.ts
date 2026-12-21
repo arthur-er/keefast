@@ -1,4 +1,4 @@
-// The mock's Password Health, worked out as crates/app/src/commands/health.rs does: the Entries
+// The mock's Password health, worked out as crates/app/src/commands/health.rs does: the Entries
 // outside the Recycle Bin that share a password, have a weak or empty one, expire within 30 days,
 // or have a Card its Plugin says has expired or expires soon. Entries by id only.
 
@@ -24,13 +24,13 @@ export async function vaultHealth(v: MockVault, runs: (id: string) => boolean): 
     checked: entries.length,
     reused: [...byPassword.values()].filter((ids) => ids.length > 1),
     weak: entries.filter((e) => e.password && estimateStrength(e.password).score === "weak").map((e) => e.id),
-    empty: entries.filter((e) => !e.password && (e.username.trim() || e.url.trim())).map((e) => e.id),
+    empty: entries.filter((e) => !e.password && e.username.trim()).map((e) => e.id),
     expiring: entries.filter((e) => e.expires !== null && e.expires <= now() + EXPIRING_SOON).map((e) => e.id),
     cards,
   };
 }
 
-/** The Password Health command, over the mock's shared state. */
+/** The Password health command, over the mock's shared state. */
 export function healthCommands(ctx: MockContext) {
   return {
     getVaultHealth: command(async (vault: number) => {

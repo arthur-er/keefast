@@ -1,5 +1,5 @@
-//! A Vault's Password Health through the Workspace: the Entries outside the Recycle Bin that share
-//! a password, have a weak one, have none though they sign in somewhere, or expire within 30
+//! A Vault's Password health through the Workspace: the Entries outside the Recycle Bin that share
+//! a password, have a weak one, have none though they have a username, or expire within 30
 //! days, by id only; nothing for a locked Vault.
 
 mod support;
@@ -115,10 +115,11 @@ fn weak_passwords_are_flagged_by_their_strength() {
 }
 
 #[test]
-fn a_sign_in_without_a_password_is_empty_and_a_note_is_not() {
+fn a_sign_in_without_a_password_is_empty_and_a_note_or_a_card_is_not() {
     let mut h = harness();
     let with_username = h.add(login("Forum", ""));
-    let with_url = h.add(EntryFields {
+    // A Card's Entry often has its bank's site, and no password.
+    h.add(EntryFields {
         title: "Wiki".into(),
         url: "https://wiki.example.com".into(),
         ..Default::default()
@@ -130,7 +131,7 @@ fn a_sign_in_without_a_password_is_empty_and_a_note_is_not() {
     });
 
     let health = h.health();
-    assert_eq!(health.empty, vec![with_username, with_url]);
+    assert_eq!(health.empty, vec![with_username]);
     assert!(health.weak.is_empty() && health.reused.is_empty());
 }
 

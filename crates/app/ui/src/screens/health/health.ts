@@ -1,4 +1,4 @@
-// What a Vault's Password Health page says about what the backend found (`VaultHealthView`):
+// What a Vault's Password health page says about what the backend found (`VaultHealthView`):
 // its sections, in order, and how many Entries need the user's attention. The backend names
 // Entries by id only; the page reads their titles from the Entry list it already has.
 
@@ -22,7 +22,7 @@ export const HEALTH_SECTIONS: readonly { id: HealthSectionId; name: string; desc
   {
     id: "empty",
     name: "Empty passwords",
-    desc: "Sign-ins with a username or URL but no password.",
+    desc: "Entries with a username but no password.",
     clear: "Every sign-in has a password.",
   },
   {

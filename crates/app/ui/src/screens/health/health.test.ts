@@ -17,7 +17,7 @@ const HEALTH: VaultHealthView = {
   cards: ["h"],
 };
 
-describe("Password Health", () => {
+describe("Password health", () => {
   it("counts each Entry once, however many sections it is under", () => {
     expect(entriesToCheck(HEALTH)).toBe(8);
     expect(entriesToCheck({ ...HEALTH, reused: [], weak: [], expiring: [], cards: [] })).toBe(0);
@@ -44,6 +44,8 @@ describe("Password Health", () => {
     expect(await titles(personal.id, health.expiring)).toEqual(["Amazon"]);
     // The Card's expiry is years away; Old Yahoo is in the Recycle Bin.
     expect(health.cards).toEqual([]);
+    // Nubank Ultravioleta, a Card with its bank's site and no password, needs none.
+    expect(health.empty).toEqual([]);
     expect(JSON.stringify(health)).not.toMatch(/password123|couch-popcorn|8271/);
 
     const work = snapshot.vaults.find((vault) => vault.name === "Work")!;

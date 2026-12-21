@@ -1,4 +1,4 @@
-// A Vault's Password Health: its Entries outside the Recycle Bin that reuse a password, have a
+// A Vault's Password health: its Entries outside the Recycle Bin that reuse a password, have a
 // weak or empty one, have expired or expire within 30 days, or have a Card that has expired or
 // expires soon, worked out by the backend on this machine (`getVaultHealth`). A page beside the
 // sidebar, laid out as the settings pages are; each Entry opens in the Vault browser, to change
@@ -27,7 +27,7 @@ export function HealthPage({ vault, section }: { vault: VaultId; section?: strin
   const entries = useEntries({ scope: { kind: "vault", vault }, search: "", sort: "title", reversed: false }).data;
   const { actions } = useShell();
 
-  // Password Health goes when the Vault locks or closes, as its settings do.
+  // Password health goes when the Vault locks or closes, as its settings do.
   const gone = snapshot !== undefined && !unlocked;
   useEffect(() => {
     if (gone) actions.showBrowser();

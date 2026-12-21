@@ -1,5 +1,5 @@
-//! A Vault's Password Health: which of its Entries outside the Recycle Bin share a password, have
-//! a weak one, have none though they sign in somewhere, or have expired or expire within
+//! A Vault's Password health: which of its Entries outside the Recycle Bin share a password, have
+//! a weak one, have none though they have a username, or have expired or expire within
 //! [`EXPIRING_SOON`]. It is worked out here, on this machine, from the Vault in memory: no
 //! breach list or other service is asked anything (ADR 0004). What comes out names Entries only,
 //! never a password or anything made from one, so the UI learns which Entries to look at and
@@ -25,7 +25,7 @@ use crate::{VaultId, Workspace, entries_outside_recycle_bin};
 /// How soon an Entry expires to be among a Vault's expiring Entries.
 pub const EXPIRING_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// What Password Health found in a Vault: Entries, by id, in Vault file order.
+/// What Password health found in a Vault: Entries, by id, in Vault file order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VaultHealth {
     /// How many Entries outside the Recycle Bin were checked.
@@ -35,15 +35,15 @@ pub struct VaultHealth {
     pub reused: Vec<Vec<EntryId>>,
     /// Entries whose password scores [`StrengthScore::Weak`].
     pub weak: Vec<EntryId>,
-    /// Entries with a username or a URL and no password: a sign-in missing its password. An
-    /// Entry with neither, such as a note or a Card, needs none.
+    /// Entries with a username and no password: a sign-in missing its password. An Entry
+    /// without a username, such as a note or a Card, needs none, even with a URL.
     pub empty: Vec<EntryId>,
     /// Entries that have expired, or expire within [`EXPIRING_SOON`].
     pub expiring: Vec<EntryId>,
 }
 
 impl Workspace {
-    /// The Vault's Password Health, or `None` when it is locked, locking or not open.
+    /// The Vault's Password health, or `None` when it is locked, locking or not open.
     pub fn vault_health(&self, vault: VaultId) -> Option<VaultHealth> {
         let open = self.readable_vault(vault)?;
         let expiring_by = self.now().unix_seconds() + EXPIRING_SOON.as_secs() as i64;
@@ -64,7 +64,7 @@ impl Workspace {
                 });
                 passwords[index].0.push(entry.id());
                 with_password.push((entry.id(), index));
-            } else if signs_in(entry) {
+            } else if !entry.username().trim().is_empty() {
                 health.empty.push(entry.id());
             }
             if entry
@@ -87,7 +87,7 @@ impl Workspace {
         Some(health)
     }
 
-    /// The Vault's Entries outside the Recycle Bin, those Password Health checks, in Vault file
+    /// The Vault's Entries outside the Recycle Bin, those Password health checks, in Vault file
     /// order; none when it is locked, locking or not open. The app picks from them the Entries
     /// with a date its Plugins judge.
     pub fn health_entries(&self, vault: VaultId) -> Vec<&Entry> {
@@ -96,9 +96,4 @@ impl Workspace {
             .flat_map(|open| entries_outside_recycle_bin(&open.vault))
             .collect()
     }
-}
-
-/// Whether the Entry is a sign-in, which should have a password.
-fn signs_in(entry: &Entry) -> bool {
-    !entry.username().trim().is_empty() || !entry.url().trim().is_empty()
 }

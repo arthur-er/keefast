@@ -1,6 +1,6 @@
 // The settings pages, which replace the Vault browser's list and detail and keep the sidebar
 // (`ShellState.page`): General Settings C, Vault settings C, Settings → Plugins and Settings →
-// Agent hosts, and a Vault's Password Health, laid out as they are.
+// Agent hosts, and a Vault's Password health, laid out as they are.
 
 import { HealthPage } from "@/screens/health/HealthPage";
 import type { Page } from "@/shell/state";

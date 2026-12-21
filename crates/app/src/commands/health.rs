@@ -1,4 +1,4 @@
-//! Password Health for the UI: which of a Vault's Entries outside the Recycle Bin reuse a
+//! Password health for the UI: which of a Vault's Entries outside the Recycle Bin reuse a
 //! password, have a weak or empty one, expire within 30 days, or have a Card its Plugin says has
 //! expired or expires soon. It is worked out here, offline (ADR 0004): the Workspace compares and
 //! estimates the passwords (`keefast_workspace::VaultHealth`) and the Plugins judge Cards'
@@ -30,7 +30,7 @@ macro_rules! commands {
 }
 pub(crate) use commands;
 
-/// What Password Health found in a Vault: Entries by id, in Vault file order, under what is
+/// What Password health found in a Vault: Entries by id, in Vault file order, under what is
 /// wrong with them. An Entry may be under several.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +41,7 @@ pub struct VaultHealthView {
     pub reused: Vec<Vec<EntryId>>,
     /// Entries whose password is weak.
     pub weak: Vec<EntryId>,
-    /// Entries with a username or URL and no password.
+    /// Entries with a username and no password.
     pub empty: Vec<EntryId>,
     /// Entries that have expired, or expire within 30 days.
     pub expiring: Vec<EntryId>,
@@ -49,7 +49,7 @@ pub struct VaultHealthView {
     pub cards: Vec<EntryId>,
 }
 
-/// The Vault's Password Health; `None` while it is locked or locking.
+/// The Vault's Password health; `None` while it is locked or locking.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_vault_health(

@@ -237,7 +237,7 @@ function OpenVaultNav({ vault }: { vault: VaultSummary }) {
   );
 }
 
-/** The row that opens the Vault's Password Health, with how many Entries need a look. */
+/** The row that opens the Vault's Password health, with how many Entries need a look. */
 function HealthItem({ vault }: { vault: VaultSummary }) {
   const { state, actions } = useShell();
   const health = useVaultHealth(vault.id).data;

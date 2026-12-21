@@ -60,7 +60,7 @@ export function useBackendEvents() {
       }),
     [client],
   );
-  // Password Health names a Vault's Entries: once the Vault isn't unlocked, it goes from the
+  // Password health names a Vault's Entries: once the Vault isn't unlocked, it goes from the
   // cache too, rather than waiting there, unused, for the cache to drop it.
   useEffect(
     () =>
@@ -75,7 +75,7 @@ export function useBackendEvents() {
   useEffect(() => onEvent("updateState", (state) => client.setQueryData(keys.updates, state)), [client]);
 }
 
-/** Removes the Password Health of every Vault the snapshot doesn't have unlocked. */
+/** Removes the Password health of every Vault the snapshot doesn't have unlocked. */
 export function forgetHealthOfLockedVaults(client: QueryClient, snapshot: WorkspaceSnapshot) {
   const unlocked = new Set(snapshot.vaults.filter((vault) => vault.state === "unlocked").map((vault) => vault.id));
   client.removeQueries({
@@ -83,7 +83,7 @@ export function forgetHealthOfLockedVaults(client: QueryClient, snapshot: Worksp
   });
 }
 
-/** The Vault's Password Health: which of its Entries reuse a password, have a weak or empty one,
+/** The Vault's Password health: which of its Entries reuse a password, have a weak or empty one,
  * or expire soon. Asked for only while it shows, and worked out again after each change. */
 export function useVaultHealth(vault: VaultId | undefined) {
   return useQuery({

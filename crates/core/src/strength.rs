@@ -96,7 +96,7 @@ pub(crate) fn word_bits() -> f64 {
 }
 
 /// Whether `word`, in lowercase, is on the generator's word list. The list is read into a set
-/// once, as Password Health estimates every password of a Vault.
+/// once, as Password health estimates every password of a Vault.
 fn is_list_word(word: &str) -> bool {
     static WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
     WORDS
