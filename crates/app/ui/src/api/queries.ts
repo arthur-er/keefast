@@ -4,7 +4,7 @@
 import { useEffect } from "react";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { EntryId, EntryQuery, KdfChoice, Scope, VaultId } from "@/bindings";
+import type { EntryId, EntryQuery, KdfChoice, Scope, VaultId, WorkspaceSnapshot } from "@/bindings";
 
 import { api, onEvent } from "./index";
 
@@ -35,6 +35,7 @@ export const keys = {
   totp: (vault: VaultId, entry: EntryId) => ["totp", vault, entry] as const,
   customIcons: (vault: VaultId) => ["customIcons", vault] as const,
   vaultSettings: (vault: VaultId) => ["vaultSettings", vault] as const,
+  vaultHealth: (vault: VaultId) => ["vaultHealth", vault] as const,
   agentSettings: (vault: VaultId) => ["agentSettings", vault] as const,
   aiTools: (vault: VaultId) => ["aiTools", vault] as const,
   groupForNewItems: (scope: Scope) => ["groupForNewItems", scope] as const,
@@ -59,8 +60,37 @@ export function useBackendEvents() {
       }),
     [client],
   );
+  // Password Health names a Vault's Entries: once the Vault isn't unlocked, it goes from the
+  // cache too, rather than waiting there, unused, for the cache to drop it.
+  useEffect(
+    () =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated" || event.query.queryKey[0] !== keys.workspace[0]) return;
+        const snapshot = event.query.state.data as WorkspaceSnapshot | undefined;
+        if (snapshot) forgetHealthOfLockedVaults(client, snapshot);
+      }),
+    [client],
+  );
   // Each change in updating comes whole, download progress included.
   useEffect(() => onEvent("updateState", (state) => client.setQueryData(keys.updates, state)), [client]);
+}
+
+/** Removes the Password Health of every Vault the snapshot doesn't have unlocked. */
+export function forgetHealthOfLockedVaults(client: QueryClient, snapshot: WorkspaceSnapshot) {
+  const unlocked = new Set(snapshot.vaults.filter((vault) => vault.state === "unlocked").map((vault) => vault.id));
+  client.removeQueries({
+    predicate: (query) => query.queryKey[0] === "vaultHealth" && !unlocked.has(query.queryKey[1] as VaultId),
+  });
+}
+
+/** The Vault's Password Health: which of its Entries reuse a password, have a weak or empty one,
+ * or expire soon. Asked for only while it shows, and worked out again after each change. */
+export function useVaultHealth(vault: VaultId | undefined) {
+  return useQuery({
+    queryKey: keys.vaultHealth(vault ?? -1),
+    queryFn: () => api.getVaultHealth(vault!),
+    enabled: vault !== undefined,
+  });
 }
 
 export function useWorkspace() {

@@ -310,3 +310,31 @@ export async function validateOwned(
   // As the host, which cuts a message to 200 characters.
   return problem ? { severity: problem.severity, message: [...problem.message.split("\n")[0]!].slice(0, 200).join("") } : null;
 }
+
+/** Whether a date on an Entry with these custom fields has come or is near, as the host's
+ * `date_due` says it: a month-year Owned field its Plugin's `validate` warns about this month but
+ * not in a month long past, such as a Card that has expired or expires soon. */
+export async function dateDue(fields: readonly MockField[], runs: (id: string) => boolean = () => true, now = new Date()): Promise<boolean> {
+  const valueOf = (name: string) => fields.find((field) => field.name === name);
+  for (const { manifest } of bundledPlugins) {
+    if (!runs(manifest.id)) continue;
+    const readProtected = manifest.capabilities.includes("readProtected");
+    for (const facet of manifest.contributions.facets) {
+      if (!facet.detect.fields.every((name) => valueOf(name))) continue;
+      for (const owned of facet.fields.filter((field) => field.kind === "monthYear")) {
+        const field = valueOf(owned.name);
+        if (!field || (field.protected && !readProtected) || !field.value.trim()) continue;
+        const hooks = await hooksOf(manifest.id);
+        const warns = (month: { year: number; month: number }) => {
+          try {
+            return hooks.validate(facet.id, owned.key, field.value, month) !== undefined;
+          } catch {
+            return false;
+          }
+        };
+        if (warns(monthOf(now)) && !warns({ year: 1, month: 1 })) return true;
+      }
+    }
+  }
+  return false;
+}

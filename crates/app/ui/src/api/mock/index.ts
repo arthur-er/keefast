@@ -41,6 +41,7 @@ import { pluginCommands } from "./commands/plugins";
 import { vaultCommands } from "./commands/vaults";
 import { groupCommands } from "./commands/groups";
 import { entryCommands } from "./commands/entries";
+import { healthCommands } from "./commands/health";
 import { historyCommands } from "./commands/history";
 import { totpCommands } from "./commands/totp";
 import { fileCommands } from "./commands/files";
@@ -60,6 +61,7 @@ export const COMMAND_AREAS = {
   vaults: vaultCommands,
   groups: groupCommands,
   entries: entryCommands,
+  health: healthCommands,
   history: historyCommands,
   totp: totpCommands,
   files: fileCommands,

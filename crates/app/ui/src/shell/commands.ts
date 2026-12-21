@@ -36,6 +36,7 @@ export type AppCommandId =
   | "installPlugin"
   | "largeType"
   | "openGenerator"
+  | "openHealth"
   | "newerVersion"
   | "olderVersion"
   | "openUrl"

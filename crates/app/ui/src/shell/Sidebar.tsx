@@ -6,12 +6,12 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Check, ChevronRight, ChevronsUpDown, ChevronUp, CircleHelp, Ellipsis, EyeOff, FolderOpen, LayoutGrid, LayoutList, Lock,
-  MousePointerClick, Plus, Save, Settings, Settings2, SlidersHorizontal, Trash2, X,
+  MousePointerClick, Plus, Save, Settings, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal, Trash2, X,
 } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AppSettings, Color, EntrySummary, GroupId, GroupNode, Scope, VaultSummary } from "@/bindings";
-import { keys, useAgentSettings, useEntries, useGroups, useSettings, useWorkspace } from "@/api/queries";
+import { keys, useAgentSettings, useEntries, useGroups, useSettings, useVaultHealth, useWorkspace } from "@/api/queries";
 import {
   ColorDot, colorVar, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
   ContextMenuTrigger, GroupIcon, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, toast, Tooltip,
@@ -19,6 +19,7 @@ import {
 import { type Dragged, useDragSource, useDragTarget } from "@/lib/drag";
 import { cn } from "@/lib/utils";
 import { deleteGroup } from "@/screens/dialogs/DeleteDialog";
+import { entriesToCheck } from "@/screens/health/health";
 import { groupsInside } from "@/screens/dialogs/logic";
 import { GroupContextMenu, newSubgroup, useDeleteGroupCommand, useRenameGroupCommand } from "@/screens/dialogs/GroupActions";
 import { deleteEntries, emptyRecycleBin, moveEntriesTo } from "@/screens/vault-browser/actions";
@@ -199,6 +200,7 @@ function OpenVaultNav({ vault }: { vault: VaultSummary }) {
             count={vault.smartLists[count] || ""}
           />
         ))}
+        <HealthItem vault={vault} />
         <VaultSettingsItem vault={vault} />
       </div>
       <div className="nav-section">
@@ -232,6 +234,26 @@ function OpenVaultNav({ vault }: { vault: VaultSummary }) {
       )}
       <ColorSection counts={colorCounts} />
     </>
+  );
+}
+
+/** The row that opens the Vault's Password Health, with how many Entries need a look. */
+function HealthItem({ vault }: { vault: VaultSummary }) {
+  const { state, actions } = useShell();
+  const health = useVaultHealth(vault.id).data;
+  const toCheck = health ? entriesToCheck(health) : null;
+  const selected = state.page.kind === "health" && state.page.vault === vault.id;
+  return (
+    <button
+      type="button"
+      className={cn("nav-item w-full text-left", selected && "is-selected")}
+      aria-current={selected ? "page" : undefined}
+      onClick={() => actions.openHealth(vault.id)}
+    >
+      {toCheck ? <ShieldAlert /> : <ShieldCheck />}
+      <span className="truncate">Password health</span>
+      {toCheck ? <span className="count">{toCheck}</span> : null}
+    </button>
   );
 }
 
