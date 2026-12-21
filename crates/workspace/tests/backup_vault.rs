@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use keefast_core::{CompositeKey, EntryFields, Group, GroupId, Vault};
 use keefast_workspace::{
-    BackupError, ExportFormat, UnlockSecrets, VaultId, VaultLocation, Workspace,
+    BackupError, ExportFormat, LocalStorage, UnlockSecrets, VaultId, VaultLocation, Workspace,
 };
 use secrecy::SecretString;
 use support::{
@@ -248,11 +248,109 @@ fn the_csv_and_the_emergency_sheet_are_written_where_the_user_picked() {
         .unwrap();
 
     let csv = String::from_utf8(h.written(csv).unwrap()).unwrap();
-    assert!(csv.starts_with("folder,favorite,type,name,notes,fields,reminder,login_uri,"));
+    assert!(csv.starts_with("folder,favorite,type,name,notes,fields,reprompt,login_uri,"));
     assert!(csv.contains(",login,Not saved yet,"));
     assert!(csv.contains("gh-secret"));
     let sheet = String::from_utf8(h.written(sheet).unwrap()).unwrap();
     assert!(sheet.starts_with("<!DOCTYPE html>"));
     assert!(sheet.contains("gh-secret") && sheet.contains("Not saved yet"));
     assert!(h.workspace.vault(h.vault).unwrap().has_unsaved_changes());
+}
+
+#[test]
+fn every_copy_is_written_as_only_its_owner_may_read_it() {
+    let h = harness();
+    let csv = PathBuf::from("/backups/personal.csv");
+    let sheet = PathBuf::from("/backups/personal.html");
+
+    h.workspace.backup_vault(h.vault, target(), None).unwrap();
+    h.workspace
+        .export_vault(h.vault, csv.clone(), ExportFormat::BitwardenCsv)
+        .unwrap();
+    h.workspace
+        .export_vault(h.vault, sheet.clone(), ExportFormat::EmergencySheet)
+        .unwrap();
+
+    for path in [target(), csv, sheet] {
+        assert!(h.storage.is_private(&VaultLocation::Local(path)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn on_disk_a_copy_has_mode_0600_even_over_a_file_others_could_read() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("personal.kdbx");
+    fs::write(&own, KEEPASSXC_KDBX4).unwrap();
+    let clock = Arc::new(FakeClock::at_unix_seconds(START));
+    let mut workspace = Workspace::with_clock(Arc::new(LocalStorage), clock);
+    let vault = workspace
+        .open_vault(
+            &VaultLocation::Local(own),
+            &UnlockSecrets::password(PASSWORD),
+        )
+        .unwrap();
+    let copy = dir.path().join("copy.kdbx");
+    let csv = dir.path().join("personal.csv");
+    let sheet = dir.path().join("personal.html");
+    // A file already there that anyone may read.
+    fs::write(&csv, "old").unwrap();
+    fs::set_permissions(&csv, fs::Permissions::from_mode(0o644)).unwrap();
+
+    workspace.backup_vault(vault, copy.clone(), None).unwrap();
+    workspace
+        .export_vault(vault, csv.clone(), ExportFormat::BitwardenCsv)
+        .unwrap();
+    workspace
+        .export_vault(vault, sheet.clone(), ExportFormat::EmergencySheet)
+        .unwrap();
+
+    for path in [&copy, &csv, &sheet] {
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", path.display());
+    }
+    assert!(fs::read_to_string(&csv).unwrap().starts_with("folder,"));
+    // No temporary file is left behind.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn a_vault_opened_at_the_target_while_the_copy_is_encrypted_is_not_overwritten() {
+    let mut h = harness();
+    let encrypted = h
+        .workspace
+        .begin_backup_vault(h.vault, target(), None)
+        .unwrap()
+        .encrypt()
+        .unwrap();
+    let elsewhere = VaultLocation::Local(target());
+    h.storage.change_elsewhere(&elsewhere, KEEPASSXC_KDBX4);
+    h.workspace
+        .open_vault(&elsewhere, &UnlockSecrets::password(PASSWORD))
+        .unwrap();
+
+    let finished = h.workspace.finish_backup_vault(encrypted);
+
+    assert!(matches!(finished, Err(BackupError::OpenVaultFile)));
+    assert_eq!(h.written(target()).unwrap(), KEEPASSXC_KDBX4);
+}
+
+#[test]
+fn a_locked_vaults_file_is_never_the_target_either() {
+    let mut h = harness();
+    let work = h
+        .workspace
+        .open_vault(&work_vault(), &UnlockSecrets::password(PASSWORD))
+        .unwrap();
+    h.workspace.lock_vault(work, &mut FakeClipboard::default());
+    let VaultLocation::Local(path) = work_vault() else {
+        unreachable!()
+    };
+
+    let refused = h.workspace.backup_vault(h.vault, path, None);
+
+    assert!(matches!(refused, Err(BackupError::OpenVaultFile)));
 }

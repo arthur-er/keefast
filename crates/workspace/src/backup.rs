@@ -1,9 +1,10 @@
 //! Copies of an open Vault written to a file the user picks on this machine: an encrypted copy
 //! of the Vault, or of one Group, and the unencrypted CSV and emergency sheet (ADR 0004).
 //!
-//! Each is the Vault as it is in memory, unsaved changes included. The open Vault keeps its own
-//! Vault file, location, unsaved changes and sync as they were: a copy is only written, never
-//! opened. The Vault's own Vault file and another open Vault's are refused as a target.
+//! Each is the Vault as it is in memory, unsaved changes included, and is written as only its
+//! owner may read it (mode 0600 on Unix). The open Vault keeps its own Vault file, location,
+//! unsaved changes and sync as they were: a copy is only written, never opened. The Vault's own
+//! Vault file and another open Vault's, locked or not, are refused as a target.
 //!
 //! An encrypted copy runs key derivation, so it is encrypted off the UI thread and written only
 //! if the Vault is still the one it was copied from, unlocked and not waiting to lock: a Vault
@@ -11,11 +12,10 @@
 //! and written in one call, so the Vault can't lock in the middle of it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use keefast_core::{EditError, GroupId, SaveError, Vault};
 
-use crate::{StorageError, StorageProvider, VaultId, VaultLocation, Workspace};
+use crate::{StorageError, VaultId, VaultLocation, Workspace};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
@@ -49,8 +49,7 @@ pub struct PendingBackup {
     id: VaultId,
     unlocking: u64,
     copy: Box<Vault>,
-    target: VaultLocation,
-    storage: Arc<dyn StorageProvider>,
+    path: PathBuf,
 }
 
 /// An encrypted copy, to hand to [`Workspace::finish_backup_vault`] to write.
@@ -58,8 +57,7 @@ pub struct EncryptedBackup {
     id: VaultId,
     unlocking: u64,
     bytes: Vec<u8>,
-    target: VaultLocation,
-    storage: Arc<dyn StorageProvider>,
+    path: PathBuf,
 }
 
 impl PendingBackup {
@@ -70,8 +68,7 @@ impl PendingBackup {
             id: self.id,
             unlocking: self.unlocking,
             bytes,
-            target: self.target,
-            storage: self.storage,
+            path: self.path,
         })
     }
 }
@@ -100,7 +97,7 @@ impl Workspace {
         path: PathBuf,
         group: Option<GroupId>,
     ) -> Result<PendingBackup, BackupError> {
-        let target = self.backup_target(id, path)?;
+        self.backup_target(id, path.clone())?;
         let open = self.readable_vault(id).ok_or(BackupError::VaultNotOpen)?;
         let copy = match group {
             Some(group) => open.vault.group_copy(group)?,
@@ -110,25 +107,25 @@ impl Workspace {
             id,
             unlocking: open.unlocking,
             copy: Box::new(copy),
-            target,
-            storage: Arc::clone(&self.storage),
+            path,
         })
     }
 
-    /// Writes an encrypted copy, all or nothing. Refused, writing nothing, if the Vault locked,
-    /// or began to, since the copy began.
+    /// Writes an encrypted copy, all or nothing, as only its owner may read it. Refused,
+    /// writing nothing, if the Vault locked, or began to, since the copy began, or if a Vault
+    /// was opened from the target meanwhile.
     pub fn finish_backup_vault(&self, encrypted: EncryptedBackup) -> Result<(), BackupError> {
         self.readable_vault(encrypted.id)
             .filter(|open| open.unlocking == encrypted.unlocking)
             .ok_or(BackupError::VaultNotOpen)?;
-        encrypted
-            .storage
-            .write(&encrypted.target, &encrypted.bytes, None)?;
+        let target = self.backup_target(encrypted.id, encrypted.path)?;
+        self.storage.write_private(&target, &encrypted.bytes)?;
         Ok(())
     }
 
     /// Writes an open Vault's Entries outside the Recycle Bin, unencrypted, to `path` on this
-    /// machine, all or nothing: as a CSV in Bitwarden's layout or as a printable emergency sheet.
+    /// machine, all or nothing and as only its owner may read it: as a CSV in Bitwarden's layout
+    /// or as a printable emergency sheet.
     pub fn export_vault(
         &self,
         id: VaultId,
@@ -141,19 +138,27 @@ impl Workspace {
             ExportFormat::BitwardenCsv => open.vault.bitwarden_csv(),
             ExportFormat::EmergencySheet => open.vault.emergency_sheet(self.now()),
         };
-        self.storage.write(&target, text.as_bytes(), None)?;
+        self.storage.write_private(&target, text.as_bytes())?;
         Ok(())
     }
 
-    /// Where a copy of Vault `id` goes: `path`, unless an open Vault's file is there.
+    /// Where a copy of Vault `id` goes: `path`, unless the Vault file of an open Vault, locked
+    /// or unlocked, is there.
     fn backup_target(&self, id: VaultId, path: PathBuf) -> Result<VaultLocation, BackupError> {
         let own = self.vault(id).ok_or(BackupError::VaultNotOpen)?;
         let target = self.storage.canonical(&VaultLocation::Local(path));
-        let canonical = |open: &crate::OpenVault| self.storage.canonical(&open.location);
-        if canonical(own) == target {
+        if self.storage.canonical(&own.location) == target {
             return Err(BackupError::OwnVaultFile);
         }
-        if self.vaults.iter().any(|open| canonical(open) == target) {
+        let open_files = self
+            .vaults
+            .iter()
+            .map(|open| &open.location)
+            .chain(self.locked_vaults().map(|locked| locked.location()));
+        if open_files
+            .map(|location| self.storage.canonical(location))
+            .any(|location| location == target)
+        {
             return Err(BackupError::OpenVaultFile);
         }
         Ok(target)

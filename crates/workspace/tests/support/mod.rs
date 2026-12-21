@@ -46,6 +46,8 @@ pub struct FakeStorage {
     revoked: Mutex<bool>,
     /// Why Vault files can't be watched, when they can't.
     refused_watches: Mutex<Option<WatchError>>,
+    /// The files written as only their owner may read them.
+    private: Mutex<Vec<VaultLocation>>,
 }
 
 impl FakeStorage {
@@ -122,6 +124,11 @@ impl FakeStorage {
 
     pub fn writes(&self) -> usize {
         *self.writes.lock().unwrap()
+    }
+
+    /// Whether the file at `location` was last written as only its owner may read it.
+    pub fn is_private(&self, location: &VaultLocation) -> bool {
+        self.private.lock().unwrap().contains(location)
     }
 
     /// Makes the provider unreachable, as without a network, until turned off again.
@@ -221,6 +228,12 @@ impl StorageProvider for FakeStorage {
         Ok(self.put(location, bytes))
     }
 
+    fn write_private(&self, location: &VaultLocation, bytes: &[u8]) -> Result<(), StorageError> {
+        self.write(location, bytes, None)?;
+        self.private.lock().unwrap().push(location.clone());
+        Ok(())
+    }
+
     fn create(&self, location: &VaultLocation, bytes: &[u8]) -> Result<Revision, StorageError> {
         self.check_online()?;
         if *self.failing_writes.lock().unwrap() {
@@ -317,6 +330,10 @@ impl StorageProvider for AppearsAfterCheck {
         expected: Option<&Revision>,
     ) -> Result<Revision, StorageError> {
         self.inner.write(location, bytes, expected)
+    }
+
+    fn write_private(&self, location: &VaultLocation, bytes: &[u8]) -> Result<(), StorageError> {
+        self.inner.write_private(location, bytes)
     }
 
     fn create(&self, location: &VaultLocation, bytes: &[u8]) -> Result<Revision, StorageError> {
