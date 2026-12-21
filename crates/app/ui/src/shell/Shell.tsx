@@ -3,7 +3,7 @@
 
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { GitMerge, KeyRound, Settings2, X } from "lucide-react";
+import { FileInput, GitMerge, KeyRound, Settings2, X } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AppSettings, PaneWidthsView } from "@/bindings";
@@ -71,9 +71,9 @@ function DragLabel() {
   );
 }
 
-/** "Open Vault settings", "Change master key and encryption…" and "Merge another Vault file…"
- * for the Vault shown: Vault settings C, whole or at the change-key or Merge card; and "Close this
- * Vault", unlocked or locked. */
+/** "Open Vault settings", "Change master key and encryption…", "Merge another Vault file…" and
+ * "Import credentials…" for the Vault shown: Vault settings C, whole or at the change-key, Merge or
+ * import card; and "Close this Vault", unlocked or locked. */
 function useVaultSettingsCommands() {
   const { actions } = useShell();
   const view = useView();
@@ -111,6 +111,17 @@ function useVaultSettingsCommands() {
       icon: GitMerge,
       enabled: vault !== undefined,
       run: () => shown !== null && actions.openVaultSettings(shown, "merge"),
+    },
+    active,
+  );
+  useAppCommand(
+    {
+      id: "importCredentials",
+      title: "Import credentials…",
+      section: "Vaults",
+      icon: FileInput,
+      enabled: vault !== undefined,
+      run: () => shown !== null && actions.openVaultSettings(shown, "import"),
     },
     active,
   );

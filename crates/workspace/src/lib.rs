@@ -15,6 +15,7 @@ mod dropbox;
 mod entry_edit;
 mod favicons;
 mod generator;
+mod import;
 mod locking;
 mod master_key;
 mod merge_file;
@@ -71,6 +72,9 @@ pub use entry_edit::{
 };
 pub use favicons::{DownloadedFavicon, Favicon, FaviconSource, HttpFavicons, PendingFavicon};
 pub use generator::{GeneratedPassword, GeneratorMode, GeneratorSettings};
+pub use import::{
+    ImportFileError, ImportInto, ImportedCredentials, PendingImport, ReadImport, read_import,
+};
 pub use locking::{LockedVault, UnsavedLock};
 pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
 pub use merge_file::{MergeFileError, OpenedVaultFile, PendingFileMerge};
