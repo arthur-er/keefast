@@ -319,6 +319,47 @@ fn a_generated_passphrase_is_estimated_as_its_recipe_says() {
 }
 
 #[test]
+fn a_generated_passphrase_is_never_estimated_below_its_recipe() {
+    let separators = [
+        "-".to_owned(),
+        ".".to_owned(),
+        " ".to_owned(),
+        "_".to_owned(),
+        "--".to_owned(),
+        "1".to_owned(),
+        "4-".to_owned(),
+        String::new(),
+        "é".repeat(PassphraseRecipe::MAX_SEPARATOR),
+    ];
+    for words in [1, 2, 3, 4, 6, 8, PassphraseRecipe::MAX_WORDS] {
+        for separator in &separators {
+            for (capitalize, digit) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let recipe = PasswordRecipe::Passphrase(PassphraseRecipe {
+                    words,
+                    separator: separator.clone(),
+                    capitalize,
+                    digit,
+                });
+                let strength = recipe.strength().unwrap();
+                for _ in 0..30 {
+                    let passphrase = generate(&recipe);
+                    let estimate = PasswordStrength::estimate(&passphrase);
+                    assert!(estimate.bits() >= strength.bits(), "{passphrase}");
+                    // Words run together, or a separator starting with a digit between two
+                    // words, which may be the digit, are estimated higher.
+                    let told_apart = !separator.is_empty()
+                        && !(words == 2 && separator.starts_with(|c: char| c.is_ascii_digit()));
+                    if told_apart {
+                        assert_eq!(estimate, strength, "{passphrase}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_password_leaves_out_the_characters_asked_for() {
     let recipe = characters(CharacterRecipe {
         length: 40,
