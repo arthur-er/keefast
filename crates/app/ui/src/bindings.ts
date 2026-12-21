@@ -459,8 +459,8 @@ export const commands = {
 	setGroupCollapsed: (group: GroupId, collapsed: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_group_collapsed", { group, collapsed })),
 	/**
 	 *  Gives keefast's shortcut `name` these keys ("Ctrl J"), or its default keys back with `None`.
-	 *  Keys another of keefast's shortcuts, a running Plugin's command or text fields have are
-	 *  refused. Plugins loaded from now on can't have them either.
+	 *  Keys another of keefast's shortcuts, a running Plugin's command, text fields or a Global
+	 *  shortcut have are refused. Plugins loaded from now on can't have them either.
 	 */
 	setShortcut: (name: string, keys: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("set_shortcut", { name, keys })),
 	/**

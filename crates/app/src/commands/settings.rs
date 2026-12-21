@@ -6,7 +6,6 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use keefast_core::{EntryOrder, EntrySort};
-use keefast_plugins::Combo;
 use keefast_workspace::{
     Browser, EntryListOrder, GlobalShortcut, PaneWidths, ThemeSetting, Workspace,
 };
@@ -556,8 +555,8 @@ pub async fn set_group_collapsed(core: Core<'_>, group: GroupId, collapsed: bool
 }
 
 /// Gives keefast's shortcut `name` these keys ("Ctrl J"), or its default keys back with `None`.
-/// Keys another of keefast's shortcuts, a running Plugin's command or text fields have are
-/// refused. Plugins loaded from now on can't have them either.
+/// Keys another of keefast's shortcuts, a running Plugin's command, text fields or a Global
+/// shortcut have are refused. Plugins loaded from now on can't have them either.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_shortcut(core: Core<'_>, name: String, keys: Option<String>) -> ApiResult<()> {
@@ -571,19 +570,9 @@ pub async fn set_shortcut(core: Core<'_>, name: String, keys: Option<String>) ->
             workspace.global_shortcuts().clone(),
         )
     });
-    // A Global shortcut's keys never reach keefast's window: the OS keeps them.
-    if let Some(combo) = Combo::parse(&keys)
-        && let Some(holder) = global_shortcuts::holder(&combo, &global)
-    {
-        return Err(ApiError::invalid(format!(
-            "{} is taken by the global shortcut {}.",
-            global_shortcuts::shown(&combo),
-            global_shortcuts::title(holder)
-        )));
-    }
     let keys = {
         let plugins = core.plugins();
-        shortcuts::check(&name, &keys, &changed, |combo| {
+        shortcuts::check(&name, &keys, &changed, &global, |combo| {
             plugins.shortcut_holder(combo).map(str::to_owned)
         })?
     };
