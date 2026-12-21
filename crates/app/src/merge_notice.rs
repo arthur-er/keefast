@@ -1,10 +1,19 @@
-//! Telling the user what a Merge of changes made elsewhere changed.
+//! Telling the user what a Merge changed: of changes made elsewhere, or of another Vault file.
 
 use keefast_core::MergeSummary;
 
 /// One line saying which Vault changes were Merged into and what they changed, such as
 /// "Merged changes made elsewhere into personal: 1 Entry updated, 2 Entries added".
 pub fn describe(vault: &str, summary: &MergeSummary) -> String {
+    format!(
+        "Merged changes made elsewhere into {vault}: {}",
+        changes(summary).join(", ")
+    )
+}
+
+/// What a Merge changed, one line each, such as "2 Entries added"; for a Merge that changed
+/// only what isn't counted, "history and settings updated".
+pub fn changes(summary: &MergeSummary) -> Vec<String> {
     let counts = [
         (
             summary.entries_added,
@@ -53,10 +62,7 @@ pub fn describe(vault: &str, summary: &MergeSummary) -> String {
     if changes.is_empty() {
         changes.push("history and settings updated".to_owned());
     }
-    format!(
-        "Merged changes made elsewhere into {vault}: {}",
-        changes.join(", ")
-    )
+    changes
 }
 
 #[cfg(test)]

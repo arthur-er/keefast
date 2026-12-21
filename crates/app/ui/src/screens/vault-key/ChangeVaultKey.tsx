@@ -102,7 +102,10 @@ function ChangeKeyCard({
     }
   };
 
-  useShortcut("Ctrl Enter", () => void save());
+  // Only from inside this card: Vault settings can show the Merge and change-key cards at once,
+  // and each takes Ctrl Enter.
+  const formRef = useRef<HTMLFormElement>(null);
+  useShortcut("Ctrl Enter", () => void save(), { when: (event) => event.target instanceof Node && !!formRef.current?.contains(event.target) });
 
   const row = (label: string, control: React.ReactNode, field?: EncryptionField) => (
     <div className="set-row tight">
@@ -129,6 +132,7 @@ function ChangeKeyCard({
 
   return (
     <form
+      ref={formRef}
       className="kc"
       aria-label={`Master key and encryption of ${name}`}
       onSubmit={(event) => {

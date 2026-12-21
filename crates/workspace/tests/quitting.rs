@@ -1,6 +1,7 @@
-//! Quitting keefast: with unsaved changes the user is asked to save or discard them, or not to
-//! quit, and keefast never quits while a Vault is being saved. Storage is faked; the saves the
-//! app runs on threads of their own are run here in turn.
+//! Quitting keefast: with unsaved changes, in a Vault or in the Entry editor's draft, the user is
+//! asked once to save or discard them, or not to quit, and keefast never quits while a Vault is
+//! being saved. Storage is faked; the saves the app runs on threads of their own are run here in
+//! turn.
 
 mod support;
 
@@ -11,7 +12,8 @@ use keefast_workspace::{
     AppConfig, EntryScope, PendingSave, UnlockSecrets, UnsavedQuit, VaultId, Workspace,
 };
 use support::{
-    FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD, personal_vault, work_vault,
+    FakeClipboard, FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD, personal_vault,
+    work_vault,
 };
 
 struct Harness {
@@ -118,7 +120,7 @@ fn quitting_with_unsaved_changes_asks_before_it_quits() {
 
     h.quit();
 
-    assert_eq!(h.workspace.pending_quit(), [h.personal, h.work]);
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal, h.work]);
     assert!(!h.workspace.begin_quit());
     assert!(h.workspace.is_quit_requested());
     assert_eq!(h.storage.writes(), 0);
@@ -151,7 +153,7 @@ fn a_failed_save_before_quitting_asks_again_and_does_not_quit() {
 
     h.answer(UnsavedQuit::Save);
 
-    assert_eq!(h.workspace.pending_quit(), [h.personal]);
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal]);
     assert!(!h.workspace.begin_quit());
     assert!(!h.workspace.is_quitting());
 }
@@ -187,7 +189,7 @@ fn cancelling_keeps_keefast_running_with_the_changes_unsaved() {
     assert!(h.workspace.vault(h.personal).unwrap().has_unsaved_changes());
     // A later quit asks again.
     h.quit();
-    assert_eq!(h.workspace.pending_quit(), [h.personal]);
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal]);
 }
 
 #[test]
@@ -212,7 +214,7 @@ fn discarding_still_waits_for_a_save_in_flight() {
     h.edit(h.work);
     let save = h.workspace.begin_save(h.work).unwrap();
     h.quit();
-    assert_eq!(h.workspace.pending_quit(), [h.personal]);
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal]);
 
     h.answer(UnsavedQuit::Discard);
 
@@ -253,7 +255,7 @@ fn with_autosave_on_a_failed_save_asks_before_quitting() {
 
     h.quit();
 
-    assert_eq!(h.workspace.pending_quit(), [h.personal]);
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal]);
     assert!(!h.workspace.begin_quit());
 }
 
@@ -268,4 +270,149 @@ fn keefast_quits_only_once() {
     h.quit();
     assert!(h.workspace.is_quitting());
     assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn quitting_with_a_dirty_entry_editor_draft_asks_before_it_quits() {
+    let mut h = harness();
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+
+    h.quit();
+
+    let question = h.workspace.pending_quit();
+    assert_eq!(question.draft.as_deref(), Some("GitHub"));
+    assert!(question.vaults.is_empty());
+    assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn discarding_the_draft_quits() {
+    let mut h = harness();
+    h.workspace.set_editor_draft(Some(String::new()));
+    h.quit();
+
+    h.answer(UnsavedQuit::Discard);
+
+    assert!(h.workspace.pending_quit().is_empty());
+    assert!(h.workspace.begin_quit());
+}
+
+#[test]
+fn cancelling_keeps_the_draft_and_a_later_quit_asks_again() {
+    let mut h = harness();
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+    h.quit();
+
+    h.answer(UnsavedQuit::Cancel);
+
+    assert!(!h.workspace.is_quit_requested());
+    h.quit();
+    assert_eq!(h.workspace.pending_quit().draft.as_deref(), Some("GitHub"));
+    assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn a_draft_closed_before_quitting_asks_nothing() {
+    let mut h = harness();
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+    h.workspace.set_editor_draft(None);
+
+    h.quit();
+
+    assert!(h.workspace.pending_quit().is_empty());
+    assert!(h.workspace.begin_quit());
+}
+
+#[test]
+fn a_draft_and_unsaved_vaults_are_asked_about_in_one_question() {
+    let mut h = harness();
+    h.edit(h.personal);
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+
+    h.quit();
+
+    let question = h.workspace.pending_quit();
+    assert_eq!(question.vaults, [h.personal]);
+    assert_eq!(question.draft.as_deref(), Some("GitHub"));
+}
+
+#[test]
+fn saving_with_a_draft_saves_the_vaults_and_quits_without_the_draft() {
+    let mut h = harness();
+    h.edit(h.personal);
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+    h.quit();
+
+    h.answer(UnsavedQuit::Save);
+
+    assert_eq!(h.storage.writes(), 1);
+    assert!(h.workspace.pending_quit().is_empty());
+    assert!(h.workspace.begin_quit());
+}
+
+#[test]
+fn a_failed_save_asks_again_about_the_vault_but_not_the_draft_given_up() {
+    let mut h = harness();
+    h.edit(h.personal);
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+    h.quit();
+    h.storage.fail_writes(true);
+
+    h.answer(UnsavedQuit::Save);
+
+    let question = h.workspace.pending_quit();
+    assert_eq!(question.vaults, [h.personal]);
+    assert_eq!(question.draft, None);
+    assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn with_autosave_on_a_draft_is_still_asked_about() {
+    let mut h = harness_with(AppConfig {
+        autosave: true,
+        ..AppConfig::default()
+    });
+    h.edit(h.personal);
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+
+    let saves = h.workspace.request_quit();
+
+    // The Vault is being saved: only the draft is asked about.
+    let question = h.workspace.pending_quit();
+    assert!(question.vaults.is_empty());
+    assert_eq!(question.draft.as_deref(), Some("GitHub"));
+    run(&mut h.workspace, saves);
+    assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn discarding_only_the_draft_still_asks_when_an_autosave_fails() {
+    let mut h = harness_with(AppConfig {
+        autosave: true,
+        ..AppConfig::default()
+    });
+    h.edit(h.personal);
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+    h.storage.fail_writes(true);
+    let saves = h.workspace.request_quit();
+
+    // Answered while the save runs, about the draft alone.
+    h.answer(UnsavedQuit::Discard);
+    run(&mut h.workspace, saves);
+
+    // The Vault's changes weren't part of that answer: the failed save is asked about.
+    assert_eq!(h.workspace.pending_quit().vaults, [h.personal]);
+    assert!(!h.workspace.begin_quit());
+}
+
+#[test]
+fn locking_never_waits_on_the_draft() {
+    let mut h = harness();
+    h.workspace.set_editor_draft(Some("GitHub".into()));
+
+    let saves = h.workspace.lock_all(&mut FakeClipboard::default());
+
+    assert!(saves.is_empty());
+    assert!(h.workspace.pending_lock().is_none());
+    assert_eq!(h.workspace.vaults().count(), 0);
 }

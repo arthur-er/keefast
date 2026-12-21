@@ -13,6 +13,7 @@ import { useActivityReporting } from "@/lib/activity";
 import { setDropFallback } from "@/lib/drops";
 import { setChangedShortcuts, SHORTCUTS, useShortcut } from "@/lib/shortcuts";
 import { useApplyTheme } from "@/lib/theme";
+import { reportNoDraftYet } from "@/screens/entry-editor/session";
 import { OpenVault } from "@/screens/open-vault/OpenVault";
 import { RequestDialogs } from "@/screens/dialogs/RequestDialogs";
 import { installDropped, installFromFile } from "@/screens/plugins/InstallDialog";
@@ -43,6 +44,8 @@ function Root() {
   // The keys the user gave shortcuts in Settings, for every key binding.
   const changedShortcuts = settings.data?.shortcuts;
   useEffect(() => setChangedShortcuts(changedShortcuts ?? {}), [changedShortcuts]);
+  // A reloaded window has no Entry editor draft, whatever the backend was told before.
+  useEffect(reportNoDraftYet, []);
   const workspace = useWorkspace();
   const { state, actions } = useShell();
   const snapshot = workspace.data;

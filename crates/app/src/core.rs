@@ -565,7 +565,7 @@ impl AppCore {
 /// lock it waited on is cancelled. Whether it
 /// changed the Vault, which autosave then saves. Until it is saved, the Vault in memory decides
 /// uses by the migrated settings, and always allow never allows by itself anyway.
-fn migrate_always_allow(workspace: &mut Workspace, vault: VaultId) -> bool {
+pub(crate) fn migrate_always_allow(workspace: &mut Workspace, vault: VaultId) -> bool {
     // A Vault locked since, or never unlocked, has nothing to migrate until it is.
     workspace.migrate_always_allow(vault).unwrap_or(false)
 }

@@ -17,6 +17,7 @@ mod favicons;
 mod generator;
 mod locking;
 mod master_key;
+mod merge_file;
 mod os_lock;
 mod quitting;
 mod secret_store;
@@ -72,10 +73,11 @@ pub use favicons::{DownloadedFavicon, Favicon, FaviconSource, HttpFavicons, Pend
 pub use generator::{GeneratedPassword, GeneratorMode, GeneratorSettings};
 pub use locking::{LockedVault, UnsavedLock};
 pub use master_key::{ChangeKeyError, CreateVaultError, NewVault, PendingCreate};
+pub use merge_file::{MergeFileError, OpenedVaultFile, PendingFileMerge};
 pub use os_lock::watch_os_lock;
 #[cfg(target_os = "linux")]
 pub use os_lock::watch_os_lock_on;
-pub use quitting::UnsavedQuit;
+pub use quitting::{QuitQuestion, UnsavedQuit};
 pub use secret_store::{OsSecretStore, SecretStore, SecretStoreError};
 pub use storage::{
     LocalStorage, Revision, StorageError, StorageProvider, StoredFile, VaultLocation, Watch,
@@ -827,6 +829,9 @@ pub struct Workspace {
     favicons: favicons::Favicons,
     /// Whether the user asked to quit, and what keefast waits for before it may.
     quit: quitting::Quit,
+    /// The Entry editor's draft, by its Entry's title, while it holds changes not yet in a
+    /// Vault (`quitting`).
+    editor_draft: Option<String>,
     /// The passwords the generator recently gave the user, until a Vault locks.
     generated: generator::GeneratedHistory,
 }
@@ -872,6 +877,7 @@ impl Workspace {
             merges: Vec::new(),
             favicons: Default::default(),
             quit: Default::default(),
+            editor_draft: None,
             generated: Default::default(),
         }
     }

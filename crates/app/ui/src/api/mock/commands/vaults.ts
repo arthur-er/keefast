@@ -1,12 +1,12 @@
 // The mock's Vault commands: unlocking, creating, locking, closing, saving and syncing Vaults,
-// and Vault settings.
+// Merging another Vault file into one, and Vault settings.
 
 import type { Commands } from "@/api/backend";
 import type { EncryptionSettings, Location, MasterKeyParts } from "@/bindings";
 import { command, MockError } from "../command";
 import type { MockContext } from "../context";
-import { fakeVaults } from "../data";
-import { group, locationView } from "../model";
+import { fakeVaults, type MockEntry } from "../data";
+import { group, locationView, now } from "../model";
 
 /** What a master key typed is made of: the Key file alone when the password is empty. */
 const keyParts = (key: { password: string; keyFile: string | null }): MasterKeyParts =>
@@ -192,6 +192,35 @@ export function vaultCommands(ctx: MockContext) {
       save(v);
       changed();
       return true;
+    }),
+    chooseVaultFileToMerge: command(() => "~/Backups/Personal (old laptop).kdbx"),
+    // The file's name decides how it goes: "notes" isn't a Vault file, "other-key" has another
+    // Master key ("wrong" is never it), and "same" holds nothing the Vault lacks.
+    mergeVaultFile: command(async (id, path, key) => {
+      const v = vault(id);
+      if (!path.trim()) throw new MockError("invalid", "Choose a Vault file to Merge.");
+      if (path === v.location.path) {
+        throw new MockError("invalid", "This is the Vault's own Vault file. Choose another Vault file to Merge into it.");
+      }
+      if (!path.endsWith(".kdbx") || path.includes("notes")) {
+        throw new MockError("invalid", "This file isn't a Vault file keefast can read, so there is nothing to Merge.");
+      }
+      // Key derivation takes a moment.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const otherKey = path.includes("other-key");
+      if (key?.password === "wrong" || (otherKey && !key) || (!otherKey && key && !key.password && !key.keyFile)) {
+        throw new MockError("wrongKey", "Wrong master password or Key file.");
+      }
+      if (path.includes("same")) return { changes: [] };
+      const root = v.groups.find((g) => g.parent === null)!.id;
+      const made = (title: string, username: string, url: string): MockEntry => ({
+        id: `n${ctx.state.nextId++}`, title, brand: "", username, password: "merged-in", url, notes: "", tags: [],
+        color: null, icon: { kind: "standard", number: 0 }, totp: null, attachments: [], fields: [], expires: null,
+        created: now(), modified: now(), group: root, previousGroup: null, history: [], access: [],
+      });
+      v.entries.push(made("Old router", "admin", "http://192.168.1.1"), made("Library card", "reader", "https://library.example"));
+      edited(v);
+      return { changes: ["2 Entries added", "1 Entry updated"] };
     }),
     getVaultSettings: command((id) => {
       const v = vault(id);

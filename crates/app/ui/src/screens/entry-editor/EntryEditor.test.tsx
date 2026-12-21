@@ -18,6 +18,12 @@ beforeAll(() => {
     dispatchEvent: () => false,
   })) as typeof window.matchMedia;
   Element.prototype.scrollIntoView ??= () => {};
+  // The command palette's list measures itself.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
 });
 
 afterEach(cleanup);
@@ -109,6 +115,96 @@ describe("leaving the Entry editor", SLOW, () => {
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(asked()).toBeNull());
     expect(stillEditing()).toBe(true);
+  });
+});
+
+describe("quitting from the Entry editor", SLOW, () => {
+  const quitAsked = () => screen.queryByRole("alertdialog", { name: /and quit\?|before quitting\?/ });
+  /** The question about quitting takes a round trip to the backend, slower beside the rest of the suite. */
+  const ASKED = { timeout: 10_000 };
+
+  it("asks before Ctrl Q drops unsaved changes, and Keep editing returns to them", async () => {
+    const title = await editing();
+    change(title);
+
+    fireEvent.keyDown(title, { key: "q", ctrlKey: true });
+    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" }, ASKED)).toBeTruthy();
+    // The question about quitting is the only one: the editor's own isn't asked as well.
+    expect(asked()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Keep editing/ }));
+
+    await waitFor(() => expect(quitAsked()).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>("Title").value).toBe("GitHub (work)");
+  });
+
+  it("asks before Quit keefast in the command palette drops them", async () => {
+    const title = await editing();
+    change(title);
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>("[cmdk-input]");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    fireEvent.change(input, { target: { value: "Quit keefast" } });
+    const quit = await waitFor(() => {
+      const found = screen.queryAllByRole("option").find((option) => option.querySelector(".lbl")?.textContent === "Quit keefast");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    fireEvent.click(quit);
+
+    expect(await screen.findByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" }, ASKED)).toBeTruthy();
+    expect(asked()).toBeNull();
+  });
+
+  it("quits at once with nothing changed", async () => {
+    const title = await editing();
+    const { api } = await import("@/api");
+    const quit = vi.spyOn(api, "quit");
+
+    fireEvent.keyDown(title, { key: "q", ctrlKey: true });
+
+    // Asked to quit, with nothing to ask the user: the app would exit here.
+    await waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+    await quit.mock.results[0]!.value;
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+    expect(quitAsked()).toBeNull();
+    expect(asked()).toBeNull();
+  });
+
+  it("asks once with unsaved changes in a Vault too", async () => {
+    const title = await editing();
+    const { api } = await import("@/api");
+    await api.setAutosave(false);
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.name === "Personal")!;
+    const entries = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
+    await api.deleteEntry(personal.id, entries.find((entry) => entry.title !== "GitHub")!.id);
+    change(title);
+
+    fireEvent.keyDown(title, { key: "q", ctrlKey: true });
+
+    const question = await screen.findByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" }, ASKED);
+    expect(within(question).getByText(/Your changes to “GitHub” in the Entry editor aren't in a Vault yet/)).toBeTruthy();
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+    expect(asked()).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: /^Keep editing/ }));
+    await waitFor(() => expect(quitAsked()).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>("Title").value).toBe("GitHub (work)");
+  });
+
+  it("stops telling the backend about a draft once it is discarded", async () => {
+    const title = await editing();
+    const { api } = await import("@/api");
+    change(title);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(stillEditing()).toBe(false));
+
+    await api.quit();
+
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
   });
 });
 

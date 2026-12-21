@@ -24,8 +24,11 @@ vi.mock("@/api", () => ({
   },
 }));
 
+vi.mock("@/kit", async (original) => ({ ...(await original<typeof import("@/kit")>()), toast: vi.fn() }));
+
 const { UpdateNotice } = await import("./UpdateNotice");
 const { api } = await import("@/api");
+const { toast } = await import("@/kit");
 
 const update = { version: "0.2.0", releasePage: "https://github.com/arthur-er/keefast/releases/tag/v0.2.0" };
 
@@ -71,6 +74,17 @@ describe("the update notice", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update and restart" }));
 
     expect(api.installUpdate).toHaveBeenCalled();
+  });
+
+  it("says why an update waits, such as for the Entry editor's draft", async () => {
+    backend.updates = { ...backend.updates, status: { kind: "available", update } };
+    const refusal = "Finish editing “GitHub” before updating: keefast restarts to update.";
+    vi.mocked(api.installUpdate).mockRejectedValueOnce(new Error(refusal));
+    show();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update and restart" }));
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(refusal, { icon: "error" }));
   });
 
   it("points an install that can't update itself at the release", async () => {

@@ -79,7 +79,7 @@ Where a Vault file lives: the local filesystem or a remote service such as Dropb
 _Avoid_: Backend, remote, cloud
 
 **Merge**:
-Reconciling a Vault with a newer version of its Vault file that was changed elsewhere, so that no changes from either side are lost.
+Reconciling a Vault with a newer version of its Vault file that was changed elsewhere, so that no changes from either side are lost. The user can also Merge another Vault file into a Vault by hand, such as a backup: that file is only read.
 _Avoid_: Sync (sync is the overall process; merge is the reconciliation step)
 
 **Local cache**:
