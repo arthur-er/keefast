@@ -5,8 +5,9 @@
 // the first titles, the Groups, and how many rows can't be read. Passwords, TOTP secrets and
 // notes never reach the UI (ADR 0004). The Entries go into a Group the user picks, or a new Group
 // made in it, as one unsaved change to the Vault (`import_credentials`), which the card can undo
-// by deleting what it added. Vault settings opened at the "import" section, as the palette's
-// "Import credentials…" does, open the card at once.
+// by deleting the Entries it added, then the Groups it made that nothing else has been put in
+// since. Vault settings opened at the "import" section, as the palette's "Import credentials…"
+// does, open the card at once.
 
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, FileInput, Info, LoaderCircle, Undo2, X } from "lucide-react";
@@ -18,6 +19,7 @@ import { Button, Kbd, Select, Switch } from "@/kit";
 import { useShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { entriesCount } from "@/screens/dialogs/DeleteDialog";
+import { findGroup } from "@/screens/dialogs/logic";
 import "@/screens/vault-key/vault-key.css";
 
 import { GroupPicker, groupChoices } from "./GroupPicker";
@@ -87,7 +89,7 @@ export function ImportCredentialsSection({
   );
 }
 
-type Done = { file: string; into: string; result: CredentialsImported; newGroup: boolean };
+type Done = { file: string; into: string; result: CredentialsImported };
 
 export function ImportCredentialsCard({ vault, name, onClose }: { vault: VaultId; name: string; onClose: () => void }) {
   const groups = useGroups(vault).data;
@@ -142,7 +144,7 @@ export function ImportCredentialsCard({ vault, name, onClose }: { vault: VaultId
     const target: ImportTarget = inNewGroup ? { kind: "newGroup", parent: into, name: newName } : { kind: "group", group: into };
     try {
       const result = await api.importCredentials(vault, path, format, target);
-      setDone({ file: path, into: inNewGroup ? newName : (intoName ?? name), result, newGroup: inNewGroup });
+      setDone({ file: path, into: inNewGroup ? newName : (intoName ?? name), result });
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -150,15 +152,22 @@ export function ImportCredentialsCard({ vault, name, onClose }: { vault: VaultId
     }
   };
 
-  // Deleting what the import added undoes it: the new Group, or the Entries and the Groups made.
+  // Deleting what the import added undoes it: its Entries, then each Group it made that holds no
+  // Entry now. One the user has put an Entry in since is kept, with that Entry: deleting a
+  // Group deletes what is in it, for good when the Vault has no Recycle Bin.
   const undo = async () => {
     if (!done || busy) return;
     setBusy(true);
     setError(null);
     try {
       const { entries, groups: made } = done.result;
-      if (!done.newGroup && entries.length > 0) await api.deleteEntries(entries.map((entry) => ({ vault, entry })));
-      for (const group of made) await api.deleteGroup(vault, group);
+      if (entries.length > 0) await api.deleteEntries(entries.map((entry) => ({ vault, entry })));
+      if (made.length > 0) {
+        const tree = await api.listGroups(vault);
+        for (const group of made) {
+          if (findGroup(tree, group)?.totalEntries === 0) await api.deleteGroup(vault, group);
+        }
+      }
       setUndone(true);
     } catch (failure) {
       setError(errorMessage(failure));

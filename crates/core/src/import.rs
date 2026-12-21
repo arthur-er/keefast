@@ -405,8 +405,9 @@ pub struct Imported {
     /// The Entries, in the file's order.
     pub entries: Vec<EntryId>,
     /// The Groups it made in Groups the Vault had, or the one new Group it was asked to import
-    /// into: deleting them and the Entries undoes the import. Groups it found already, by name,
-    /// aren't among them, nor those it made inside the Groups it made.
+    /// into: deleting the Entries, then those of these that hold no Entry, undoes the import.
+    /// Groups it found already, by name, aren't among them, nor those it made inside the Groups
+    /// it made.
     pub groups: Vec<GroupId>,
 }
 

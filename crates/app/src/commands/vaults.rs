@@ -608,7 +608,8 @@ pub struct ImportPreview {
 pub const PREVIEW_TITLES: usize = 8;
 pub const PREVIEW_GROUPS: usize = 8;
 
-/// What an import added. Deleting the Groups it made and its Entries undoes it.
+/// What an import added. Deleting its Entries, then the Groups it made that hold no Entry, undoes
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialsImported {

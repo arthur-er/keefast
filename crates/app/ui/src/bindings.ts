@@ -1260,7 +1260,10 @@ export type CreatedAgentPairing = {
 	token: string,
 };
 
-/**  What an import added. Deleting the Groups it made and its Entries undoes it. */
+/**
+ *  What an import added. Deleting its Entries, then the Groups it made that hold no Entry, undoes
+ *  it.
+ */
 export type CredentialsImported = {
 	/**  The Entries added, in the file's order. */
 	entries: EntryId[],

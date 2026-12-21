@@ -134,11 +134,36 @@ describe("Importing credentials", () => {
     const made = (await api.listGroups(vault.id)).children.find((g) => g.name === "Imported from browser");
     expect(made).toBeTruthy();
 
-    const deleted = vi.spyOn(api, "deleteGroup");
+    const { entries } = await imported.mock.results[0]!.value;
+    const deletedEntries = vi.spyOn(api, "deleteEntries");
+    const deletedGroup = vi.spyOn(api, "deleteGroup");
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
     expect(await screen.findByText(`Undid the import of “Chrome Passwords.csv”`)).toBeTruthy();
-    expect(deleted).toHaveBeenCalledWith(vault.id, made!.id);
+    expect(deletedEntries).toHaveBeenCalledWith(entries.map((entry: string) => ({ vault: vault.id, entry })));
+    expect(deletedGroup).toHaveBeenCalledWith(vault.id, made!.id);
+  });
+
+  it("undoes an import without deleting a Group it made that holds an Entry put there since", async () => {
+    const vault = await personal();
+    renderCard(vault);
+    await choose("~/Downloads/Chrome Passwords.csv");
+    await screen.findByText("5 Entries will be added", undefined, SLOW);
+    fireEvent.click(importButton());
+    await screen.findByText(`Imported 5 Entries into “Imported from browser”`, undefined, SLOW);
+    const made = (await api.listGroups(vault.id)).children.find((g) => g.name === "Imported from browser")!;
+    await api.createEntry(vault.id, made.id, {
+      title: "Added since", username: "", password: null, url: "", notes: "", tags: [], color: null,
+      icon: { kind: "standard", number: 0 }, expires: null, customFields: [],
+    });
+
+    const deletedGroup = vi.spyOn(api, "deleteGroup");
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByText(`Undid the import of “Chrome Passwords.csv”`)).toBeTruthy();
+    expect(deletedGroup).not.toHaveBeenCalled();
+    const kept = (await api.listGroups(vault.id)).children.find((g) => g.id === made.id);
+    expect(kept?.totalEntries).toBe(1);
   });
 
   it("imports into the Group picked when no new Group is wanted, with Ctrl Enter from inside the card", async () => {
