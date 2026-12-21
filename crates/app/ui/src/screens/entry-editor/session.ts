@@ -59,6 +59,29 @@ export function setEntryWithChanges(key: EntryKey | null) {
   changeSubscribers.forEach((notify) => notify());
 }
 
+/** What the backend was last told, `undefined` until this window tells it anything: a reloaded
+ * window doesn't know what the one before it said. */
+let reportedDraft: string | null | undefined;
+
+/** Tells the backend whether the editor holds changes not yet in a Vault: the title of the Entry
+ * it edits (empty for a new Entry), or `null`. Every way of quitting, the Tray's and the window's
+ * close button too, asks about them in its one question about unsaved changes. A report that
+ * fails is sent again with the next. */
+export function reportDraft(draft: string | null) {
+  if (draft === reportedDraft) return;
+  reportedDraft = draft;
+  api.setEditorDraft(draft).catch((error) => {
+    if (reportedDraft === draft) reportedDraft = undefined;
+    toast(errorMessage(error), { icon: "error" });
+  });
+}
+
+/** Tells the backend there is no draft, unless the editor has spoken already: a window that just
+ * loaded holds none, whatever the window before it reported. */
+export function reportNoDraftYet() {
+  if (reportedDraft === undefined) reportDraft(null);
+}
+
 /** Opens the editor on a new Entry in the Group new items go to for what the list shows. */
 export async function startNewEntry(view: View | undefined, shell: ShellActions) {
   if (!view) return;

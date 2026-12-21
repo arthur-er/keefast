@@ -72,9 +72,14 @@ export function createContext() {
         if (closing) close(v);
         else v.locked = true;
       }
-      if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving))) state.quitAsked = false;
+      if (!state.vaults.some((other) => !other.locked && (other.unsaved || other.saving)) && askedDraft() === null) state.quitAsked = false;
       changed();
     }, 400);
+  }
+
+  /** The Entry editor's draft, while quitting asks about it: until the user gives it up. */
+  function askedDraft(): string | null {
+    return state.draftGivenUp ? null : state.editorDraft;
   }
 
   function readable(): MockVault[] {
@@ -173,7 +178,8 @@ export function createContext() {
       },
       pendingQuit: (() => {
         const unsaved = state.vaults.filter((v) => !v.locked && v.unsaved && !v.saving);
-        return state.quitAsked && unsaved.length > 0 ? { vaults: unsaved.map((v) => ({ vault: v.id, vaultName: v.name })) } : null;
+        const draft = askedDraft();
+        return state.quitAsked && (unsaved.length > 0 || draft !== null) ? { vaults: unsaved.map((v) => ({ vault: v.id, vaultName: v.name })), draft } : null;
       })(),
       pendingPairing: state.pendingPairing && {
         id: state.pendingPairing.id,

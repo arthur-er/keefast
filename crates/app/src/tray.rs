@@ -165,6 +165,17 @@ pub fn close_action(close_to_tray: bool, tray_available: bool) -> CloseAction {
     }
 }
 
+/// Closing the window, as far as keefast is concerned: with Close to tray off it asks to quit,
+/// which asks first about anything unsaved, the Entry editor's draft too; otherwise keefast
+/// keeps running, the draft with it. What happens to the window is the caller's.
+pub(crate) fn close_window(core: &Arc<AppCore>, tray_available: bool) -> CloseAction {
+    let action = close_action(core.read(Workspace::close_to_tray), tray_available);
+    if action == CloseAction::Quit {
+        core.request_quit();
+    }
+    action
+}
+
 /// Whether the desktop had a Tray when last checked: [`TRAY_UNKNOWN`] until then.
 static TRAY_AVAILABLE: AtomicU8 = AtomicU8::new(TRAY_UNKNOWN);
 const TRAY_UNKNOWN: u8 = 0;
@@ -383,11 +394,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let Some(core) = window.try_state::<Arc<AppCore>>() else {
         return;
     };
-    match close_action(core.read(Workspace::close_to_tray), tray_available()) {
-        CloseAction::Quit => {
-            api.prevent_close();
-            core.request_quit();
-        }
+    match close_window(&core, tray_available()) {
+        CloseAction::Quit => api.prevent_close(),
         CloseAction::Hide => {
             api.prevent_close();
             hide_to_tray(window.app_handle());

@@ -50,12 +50,47 @@ describe("mock backend", () => {
     const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
     await api.deleteEntry(personal.id, entry!.id);
     await api.quit();
-    expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [{ vault: personal.id, vaultName: personal.name }] });
+    expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [{ vault: personal.id, vaultName: personal.name }], draft: null });
 
     await api.answerQuit("save");
     // The mock saves in 400 ms.
     await new Promise((saved) => setTimeout(saved, 600));
     expect((await api.getWorkspace()).pendingQuit).toBeNull();
+  });
+
+  it("asks about the Entry editor's draft beside unsaved Vaults, and stops once it is given up", async () => {
+    const api = unwrap(createMockBackend().commands);
+    await api.setAutosave(false);
+    await api.setEditorDraft("GitHub");
+    await api.quit();
+    expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [], draft: "GitHub" });
+    await api.answerQuit("cancel");
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+
+    const personal = (await api.getWorkspace()).vaults.find((vault) => vault.state === "unlocked")!;
+    const [entry] = await api.listEntries({ scope: { kind: "vault", vault: personal.id }, search: "", sort: "title", reversed: false });
+    await api.deleteEntry(personal.id, entry!.id);
+    await api.quit();
+    expect((await api.getWorkspace()).pendingQuit).toEqual({ vaults: [{ vault: personal.id, vaultName: personal.name }], draft: "GitHub" });
+    // Saving the Vaults gives the draft up.
+    await api.answerQuit("save");
+    await new Promise((saved) => setTimeout(saved, 600));
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+
+    await api.setEditorDraft(null);
+    await api.quit();
+    expect((await api.getWorkspace()).pendingQuit).toBeNull();
+  });
+
+  it("refuses to restart for an update while the Entry editor holds a draft", async () => {
+    const backend = createMockBackend();
+    const api = unwrap(backend.commands);
+    backend.simulate("update-available");
+    await api.setEditorDraft("GitHub");
+
+    await expect(api.installUpdate()).rejects.toThrow("Finish editing “GitHub” before updating: keefast restarts to update.");
+    await api.setEditorDraft(null);
+    await expect(api.installUpdate()).resolves.toBeNull();
   });
 
   it("asks before closing a Vault with unsaved changes, then forgets it and offers its Vault file again", async () => {

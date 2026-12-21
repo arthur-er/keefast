@@ -82,7 +82,8 @@ export function settingsCommands(ctx: MockContext) {
     // otherwise only answers.
     quit: command(() => {
       const unsaved = ctx.state.vaults.filter((v) => !v.locked && v.unsaved);
-      if (unsaved.length === 0) return null;
+      if (unsaved.length === 0 && ctx.state.editorDraft === null) return null;
+      if (!ctx.state.quitAsked) ctx.state.draftGivenUp = false;
       ctx.state.quitAsked = true;
       if (ctx.state.settings.autosave) unsaved.forEach(save);
       changed();
@@ -91,11 +92,21 @@ export function settingsCommands(ctx: MockContext) {
     answerQuit: command((answer) => {
       if (!ctx.state.quitAsked) return null;
       if (answer === "save") {
-        for (const v of ctx.state.vaults) if (!v.locked && v.unsaved) save(v);
+        ctx.state.draftGivenUp = true;
+        const unsaved = ctx.state.vaults.filter((v) => !v.locked && v.unsaved);
+        unsaved.forEach(save);
+        // Nothing left to save: keefast would quit here.
+        if (unsaved.length === 0 && !ctx.state.vaults.some((v) => v.saving)) ctx.state.quitAsked = false;
       } else {
         ctx.state.quitAsked = false;
       }
       changed();
+      return null;
+    }),
+    // Only quitting reads the draft, so nothing is told unless it waits for an answer.
+    setEditorDraft: command((draft) => {
+      ctx.state.editorDraft = draft;
+      if (ctx.state.quitAsked) changed();
       return null;
     }),
     getStartOnBoot: command(() => ctx.state.startOnBoot),

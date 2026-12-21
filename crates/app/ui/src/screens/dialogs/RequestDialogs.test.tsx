@@ -242,8 +242,8 @@ describe("Deny on a Pairing request", () => {
 });
 
 describe("quitting with unsaved changes", () => {
-  const quit = (names: string[]) =>
-    snapshot({ pendingQuit: { vaults: names.map((vaultName, vault) => ({ vault, vaultName })) } });
+  const quit = (names: string[], draft: string | null = null) =>
+    snapshot({ pendingQuit: { vaults: names.map((vaultName, vault) => ({ vault, vaultName })), draft } });
 
   it("names the Vault and asks to save before quitting, Save and quit first", () => {
     show(quit(["Personal"]));
@@ -274,6 +274,38 @@ describe("quitting with unsaved changes", () => {
 
     fireEvent.click(button(/^Discard/));
     expect(api.answerQuit).toHaveBeenCalledWith("discard");
+  });
+
+  it("asks about the Entry editor's draft alone, Keep editing first", () => {
+    show(quit([], "GitHub"));
+
+    expect(screen.getByRole("alertdialog", { name: "Discard your changes to “GitHub” and quit?" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save and quit/ })).toBeNull();
+    // Keep editing has the focus, so Enter can't discard.
+    expect(document.activeElement).toBe(button(/^Keep editing/));
+    fireEvent.click(button(/^Keep editing/));
+    expect(api.answerQuit).toHaveBeenCalledWith("cancel");
+  });
+
+  it("names a new Entry's draft, and Discard and quit drops it", () => {
+    show(quit([], ""));
+
+    expect(screen.getByRole("alertdialog", { name: "Discard the new Entry and quit?" })).toBeTruthy();
+    fireEvent.click(button(/^Discard and quit/));
+    expect(api.answerQuit).toHaveBeenCalledWith("discard");
+  });
+
+  it("asks once about unsaved Vaults and the draft, saying saving loses the draft", () => {
+    show(quit(["Personal"], "GitHub"));
+
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+    expect(screen.getByRole("alertdialog", { name: "“Personal” has unsaved changes. Save them before quitting?" })).toBeTruthy();
+    expect(screen.getByText(/Your changes to “GitHub” in the Entry editor aren't in a Vault yet/)).toBeTruthy();
+    expect(screen.getByText("Personal")).toBeTruthy();
+    // Saving loses the draft, so it isn't what Enter does.
+    expect(document.activeElement).toBe(button(/^Keep editing/));
+    fireEvent.click(button(/^Save and quit/));
+    expect(api.answerQuit).toHaveBeenCalledWith("save");
   });
 });
 
