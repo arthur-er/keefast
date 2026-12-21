@@ -739,7 +739,7 @@ impl Vault {
 
     // Paths are the indices into `children`, from the root Group down to an element.
 
-    fn root_group_mut(&mut self) -> &mut Element {
+    pub(crate) fn root_group_mut(&mut self) -> &mut Element {
         self.file
             .document
             .child_mut("Root")

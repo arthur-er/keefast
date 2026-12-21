@@ -6,10 +6,12 @@
 
 mod appearance;
 mod attachment;
+mod backup;
 mod browser;
 mod create;
 mod edit;
 mod encryption;
+mod export;
 mod fuzzy;
 mod generator;
 mod kdbx;
@@ -37,6 +39,7 @@ pub use browser::{
 };
 pub use edit::{EditError, EntryFields, HistoryLoss};
 pub use encryption::{Argon2, Cipher, Encryption, EncryptionError, Kdf};
+pub use export::BITWARDEN_CSV_HEADER;
 pub use generator::{
     CharacterRecipe, GeneratorError, LOOKALIKES, PassphraseRecipe, PasswordRecipe, SYMBOLS,
 };
