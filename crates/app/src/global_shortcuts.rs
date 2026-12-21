@@ -121,9 +121,40 @@ pub fn accelerator(combo: &Combo) -> Option<String> {
     Some(parts.join("+"))
 }
 
-/// The combo as the settings write it: "Ctrl Alt K", "Ctrl Alt F5", "Super PageUp".
+/// Whether keefast runs on a Mac, where the Super key is Cmd, and Cmd C copies.
+const MAC: bool = cfg!(target_os = "macos");
+
+/// The Super key's name: Cmd on a Mac.
+fn meta_name(mac: bool) -> &'static str {
+    if mac { "Cmd" } else { "Super" }
+}
+
+/// What text fields have on a Mac, with Cmd as Ctrl elsewhere (`TEXT_KEYS`): select all, copy,
+/// paste, cut, undo, redo.
+const MAC_TEXT_KEYS: &[&str] = &["Cmd A", "Cmd C", "Cmd V", "Cmd X", "Cmd Z", "Cmd Shift Z"];
+
+/// The combo as the settings write it: "Ctrl Alt K", "Ctrl Alt F5", "Super PageUp", or on a Mac
+/// "Cmd PageUp".
 pub fn shown(combo: &Combo) -> String {
-    accelerator(combo).map_or_else(|| combo.to_string(), |keys| keys.replace('+', " "))
+    shown_on(combo, MAC)
+}
+
+fn shown_on(combo: &Combo, mac: bool) -> String {
+    accelerator(combo).map_or_else(
+        || combo.to_string(),
+        |keys| {
+            keys.split('+')
+                .map(|part| {
+                    if part == "Super" {
+                        meta_name(mac)
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    )
 }
 
 /// The combo as the desktop portal's preferred trigger (the XDG shortcuts specification):
@@ -151,8 +182,9 @@ pub fn portal_trigger(combo: &Combo) -> Option<String> {
 pub enum GlobalRefusal {
     /// Not keys at all, or a key the OS can't take for a Global shortcut.
     Invalid(String),
-    /// Without Ctrl, Alt or Super, the keys would be taken from typing in every app.
-    NeedsModifier(String),
+    /// Without Ctrl, Alt or Super (`meta`, Cmd on a Mac), the keys would be taken from typing in
+    /// every app.
+    NeedsModifier { keys: String, meta: &'static str },
     /// Every app's text fields have it: copy, paste, undo…
     TextKey(String),
     /// One of keefast's own shortcuts has it.
@@ -167,8 +199,8 @@ impl From<GlobalRefusal> for ApiError {
     fn from(refusal: GlobalRefusal) -> Self {
         Self::invalid(match refusal {
             GlobalRefusal::Invalid(keys) => format!("{keys} can't be a global shortcut."),
-            GlobalRefusal::NeedsModifier(keys) => format!(
-                "{keys} would stop that key working in every other app: add Ctrl, Alt or Super."
+            GlobalRefusal::NeedsModifier { keys, meta } => format!(
+                "{keys} would stop that key working in every other app: add Ctrl, Alt or {meta}."
             ),
             GlobalRefusal::TextKey(keys) => {
                 format!("{keys} is taken by text fields in every app (copy, paste, undo…).")
@@ -197,16 +229,32 @@ pub fn check(
     changed: &BTreeMap<String, Vec<String>>,
     plugin_holder: impl Fn(&Combo) -> Option<String>,
 ) -> Result<String, GlobalRefusal> {
+    check_on(MAC, shortcut, keys, global, changed, plugin_holder)
+}
+
+/// [`check`] on a Mac (`mac`) or elsewhere.
+fn check_on(
+    mac: bool,
+    shortcut: GlobalShortcut,
+    keys: &str,
+    global: &GlobalShortcuts,
+    changed: &BTreeMap<String, Vec<String>>,
+    plugin_holder: impl Fn(&Combo) -> Option<String>,
+) -> Result<String, GlobalRefusal> {
     let keys = keys.trim();
     let combo = Combo::parse(keys)
         .filter(|combo| accelerator(combo).is_some())
         .ok_or_else(|| GlobalRefusal::Invalid(keys.to_owned()))?;
-    let shown = shown(&combo);
+    let shown = shown_on(&combo, mac);
     if !(combo.ctrl || combo.alt || combo.meta) {
-        return Err(GlobalRefusal::NeedsModifier(shown));
+        return Err(GlobalRefusal::NeedsModifier {
+            keys: shown,
+            meta: meta_name(mac),
+        });
     }
     let same = |text: &str| Combo::parse(text).as_ref() == Some(&combo);
-    if TEXT_KEYS.iter().any(|text| same(text)) {
+    let mac_text_keys = if mac { MAC_TEXT_KEYS } else { &[] };
+    if TEXT_KEYS.iter().chain(mac_text_keys).any(|text| same(text)) {
         return Err(GlobalRefusal::TextKey(shown));
     }
     let own = shortcuts::effective(changed);
@@ -848,14 +896,12 @@ mod tests {
                 none,
             )
         };
-        assert_eq!(
-            refused("K"),
-            Err(GlobalRefusal::NeedsModifier("K".to_owned()))
-        );
-        assert_eq!(
-            refused("Shift F5"),
-            Err(GlobalRefusal::NeedsModifier("Shift F5".to_owned()))
-        );
+        let needs_modifier = |keys: &str| GlobalRefusal::NeedsModifier {
+            keys: keys.to_owned(),
+            meta: "Super",
+        };
+        assert_eq!(refused("K"), Err(needs_modifier("K")));
+        assert_eq!(refused("Shift F5"), Err(needs_modifier("Shift F5")));
         assert_eq!(
             refused("Ctrl V"),
             Err(GlobalRefusal::TextKey("Ctrl V".to_owned()))
@@ -869,6 +915,40 @@ mod tests {
             Err(GlobalRefusal::Invalid("Ctrl Alt Escape".to_owned()))
         );
         assert_eq!(refused(""), Err(GlobalRefusal::Invalid(String::new())));
+        // Super C is no copy off a Mac.
+        assert!(refused("Super C").is_ok());
+    }
+
+    #[test]
+    fn on_a_mac_cmd_is_the_super_key_and_copies() {
+        let on_mac = |keys: &str| {
+            check_on(
+                true,
+                GlobalShortcut::ShowHide,
+                keys,
+                &off(),
+                &BTreeMap::new(),
+                none,
+            )
+        };
+        for keys in ["Cmd A", "Meta C", "Cmd V", "Cmd X", "Cmd Z", "Cmd Shift Z"] {
+            assert!(
+                matches!(on_mac(keys), Err(GlobalRefusal::TextKey(_))),
+                "{keys}"
+            );
+        }
+        assert_eq!(
+            on_mac("Super Shift Z"),
+            Err(GlobalRefusal::TextKey("Shift Cmd Z".to_owned()))
+        );
+        assert_eq!(on_mac("Cmd Alt K"), Ok("Cmd Alt K".to_owned()));
+        let refused = on_mac("F5").unwrap_err();
+        assert_eq!(
+            ApiError::from(refused).message,
+            "F5 would stop that key working in every other app: add Ctrl, Alt or Cmd."
+        );
+        assert_eq!(shown_on(&combo("Super PageUp"), true), "Cmd PageUp");
+        assert_eq!(shown_on(&combo("Meta Ctrl K"), false), "Ctrl Super K");
     }
 
     #[test]
