@@ -4,9 +4,13 @@
 //! kinds of character the password uses, with what is easy to guess counting next to nothing: a
 //! character repeating the one before it or one step from it (`aaa`, `abc`, `321`), and the
 //! fragments every guessing list starts with (`password`, `qwerty`, `123`). A passphrase of
-//! words from the generator's word list counts its words, as the generator does. It is no
-//! zxcvbn: a password made of a dictionary word with digits added still scores higher than it
-//! deserves.
+//! words from the generator's word list counts its words, as the generator does, and so does a
+//! word of four letters or more from that list inside a password (`Football2024`): guessing
+//! lists try words before letters. It is no zxcvbn: a word the list hasn't got, or one with
+//! letters swapped for digits, still scores higher than it deserves.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use crate::generator::WORD_LIST;
 
@@ -46,13 +50,16 @@ impl PasswordStrength {
         }
         let chars: Vec<char> = password.chars().collect();
         let common = common_positions(&chars);
+        let words = word_positions(&chars);
         let per_char = pool_size(&chars).log2();
         let bits = chars
             .iter()
             .enumerate()
             .map(|(index, &char)| {
                 let follows = index > 0 && (char as i64 - chars[index - 1] as i64).abs() <= 1;
-                if follows || common[index] {
+                if let Some(bits) = words[index] {
+                    bits
+                } else if follows || common[index] {
                     PREDICTABLE_BITS
                 } else {
                     per_char
@@ -88,6 +95,41 @@ pub(crate) fn word_bits() -> f64 {
     (WORD_LIST.lines().count() as f64).log2()
 }
 
+/// Whether `word`, in lowercase, is on the generator's word list. The list is read into a set
+/// once, as Password Health estimates every password of a Vault.
+fn is_list_word(word: &str) -> bool {
+    static WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    WORDS
+        .get_or_init(|| WORD_LIST.lines().collect())
+        .contains(word)
+}
+
+/// The bits each of `chars` counts for when it is inside a word of the word list: a run of four
+/// ASCII letters or more, in any case, that is one word, counts as that word, its bits shared
+/// out among its letters.
+fn word_positions(chars: &[char]) -> Vec<Option<f64>> {
+    let mut bits = vec![None; chars.len()];
+    let mut start = 0;
+    while start < chars.len() {
+        let end = start
+            + chars[start..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .count();
+        if end - start >= 4 {
+            let word: String = chars[start..end]
+                .iter()
+                .map(char::to_ascii_lowercase)
+                .collect();
+            if is_list_word(&word) {
+                bits[start..end].fill(Some(word_bits() / (end - start) as f64));
+            }
+        }
+        start = end + 1;
+    }
+    bits
+}
+
 /// How many words `password` has when it is words of the generator's word list, in any case,
 /// joined by the same separator of up to three characters that aren't letters.
 fn passphrase_words(password: &str) -> Option<usize> {
@@ -99,7 +141,7 @@ fn passphrase_words(password: &str) -> Option<usize> {
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
         let word = rest[..word_end].to_ascii_lowercase();
-        if !WORD_LIST.lines().any(|known| known == word) {
+        if !is_list_word(&word) {
             return None;
         }
         words += 1;
@@ -185,6 +227,21 @@ mod tests {
         assert_eq!(score("Password123!"), StrengthScore::Weak);
         assert_eq!(score("qwerty"), StrengthScore::Weak);
         assert!(bits("letmein") < 10);
+    }
+
+    #[test]
+    fn a_list_word_inside_a_password_counts_as_one_word() {
+        assert_eq!(score("Football2024"), StrengthScore::Weak);
+        assert!(bits("Football2024") < bits("Fqbtxlzk2024"));
+        // The word's bits, and the 26 + 33 characters "!" could have been.
+        assert_eq!(
+            bits("princess!"),
+            (word_bits() + 59f64.log2()).round() as u32
+        );
+        // Words of three letters, and letters around a word, are still letters.
+        assert_eq!(bits("art9"), bits("aqt9"));
+        // Letters with the same repeats and runs as "xfootballx".
+        assert_eq!(bits("xfootballx"), bits("xgeemqrwwk"));
     }
 
     #[test]
