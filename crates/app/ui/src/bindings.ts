@@ -593,12 +593,14 @@ export const commands = {
 	 */
 	revokeAgentPairing: (vault: VaultId, pairing: string) => typedError<null, ApiError>(__TAURI_INVOKE("revoke_agent_pairing", { vault, pairing })),
 	/**
-	 *  Gives a pairing that needs a new subgroup the name `name` and its own subgroup by that name
-	 *  in the Agent group: a Group there by that name that no other pairing holds, such as one the
-	 *  user renamed for it, or else a new one. Its token, scope and rights stay; a Standing approval
-	 *  it had on the Group it leaves is removed.
+	 *  Renames a pairing a Merge left needing a new name or a new subgroup to `name`. One that needs
+	 *  only a new name keeps its own subgroup. One that needs a new subgroup gets the one by that
+	 *  name in the Agent group: a Group there by that name that no other pairing holds, such as one
+	 *  the user renamed for it, or else a new one; its Standing approvals on the Group it leaves and
+	 *  below, and the decisions remembered for it on the Entries there, are removed. Its token,
+	 *  scope and rights stay.
 	 */
-	givePairingNewSubgroup: (vault: VaultId, pairing: string, name: string) => typedError<AgentPairingView, ApiError>(__TAURI_INVOKE("give_pairing_new_subgroup", { vault, pairing, name })),
+	renameMergedPairing: (vault: VaultId, pairing: string, name: string) => typedError<AgentPairingView, ApiError>(__TAURI_INVOKE("rename_merged_pairing", { vault, pairing, name })),
 	getEntryAgentAccess: (vault: VaultId, entry: EntryId) => typedError<EntryAgentAccess, ApiError>(__TAURI_INVOKE("get_entry_agent_access", { vault, entry })),
 	/**
 	 *  Remembers that the Agent pairing `pairing` may (`allow`) or may not use the Entry with a
@@ -932,11 +934,16 @@ export type AgentPairingView = {
 	 */
 	group: GroupId,
 	/**
-	 *  Set while an earlier pairing holds its own subgroup or its name, as a Merge of two
+	 *  The name of the earlier pairing that holds the Group it was made with, as a Merge of two
 	 *  copies of the Vault that each paired into one Group leaves it (#270): it reaches nothing
-	 *  in that Group until it is given a new subgroup.
+	 *  in that Group until it is renamed into a new subgroup.
 	 */
-	needsNewSubgroup: NeedsNewSubgroupView | null,
+	needsNewSubgroup: string | null,
+	/**
+	 *  The name of the earlier pairing that has its name, as such a Merge leaves it too. Its
+	 *  access is untouched; it needs only another name.
+	 */
+	needsNewName: string | null,
 	/**
 	 *  The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
 	 *  root Group for the whole Vault.
@@ -1828,17 +1835,6 @@ export type MergeNotice = {
 	 *  1 Entry updated".
 	 */
 	message: string,
-};
-
-/**  Why a pairing needs a new subgroup: the earlier pairing that keeps the Group and the name. */
-export type NeedsNewSubgroupView = {
-	/**  The earlier pairing's name. */
-	earlier: string,
-	/**
-	 *  Whether the earlier pairing holds the same Group as its own subgroup; otherwise it has
-	 *  the same name.
-	 */
-	sameSubgroup: boolean,
 };
 
 /**  What a new Vault is made with. */

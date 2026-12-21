@@ -58,19 +58,21 @@ const GATEWAY_IN_SCOPE_NOTE =
 const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
 
 const NEW_SUBGROUP_NOTE =
-  "Two copies of this Vault each paired into one Group, or under one name, before they were merged. The pairing made first keeps both, and this one reaches nothing in that Group until it has its own. Give it a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay.";
+  "Two copies of this Vault each paired into one Group before they were merged. The pairing made first keeps it, and this one reaches nothing in that Group until it has its own. Give it a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay; its Standing approvals and remembered decisions in the Group it leaves go.";
+const NEW_NAME_NOTE =
+  "Two copies of this Vault each paired under one name before they were merged. The pairing made first keeps the name, and prompts and the audit log tell pairings apart by it. This one keeps its subgroup, token and access: only its name changes.";
 
 /** A pairing's own subgroup, or `null` while it needs a new one and has none. */
 function ownGroup(pairing: AgentPairingView): GroupId | null {
-  return pairing.needsNewSubgroup ? null : pairing.group;
+  return pairing.needsNewSubgroup !== null ? null : pairing.group;
 }
 
-/** The line a pairing's row adds while it needs a new subgroup: which earlier pairing keeps its
- * subgroup or its name. */
-export function needsNewSubgroupText(pairing: AgentPairingView): string | null {
-  const needs = pairing.needsNewSubgroup;
-  if (!needs) return null;
-  return needs.sameSubgroup ? `Needs a new subgroup: “${needs.earlier}” holds its own` : `Needs a new subgroup: “${needs.earlier}” has its name`;
+/** The line a pairing's row adds while a Merge left it needing a new subgroup, or else a new
+ * name: which earlier pairing keeps its subgroup, or its name. */
+export function mergedPairingText(pairing: AgentPairingView): string | null {
+  if (pairing.needsNewSubgroup !== null) return `Needs a new subgroup: “${pairing.needsNewSubgroup}” holds its own`;
+  if (pairing.needsNewName !== null) return `Needs a new name: “${pairing.needsNewName}” has it`;
+  return null;
 }
 
 /** What an Agent pairing reaches, its own subgroup first, and where it writes. */
@@ -89,7 +91,7 @@ export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsVi
 /** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
  * Group marked, such as the Agent group: it reads and writes nothing there until it is cleared. */
 export function ownSubgroupHiddenText(pairing: AgentPairingView, settings: AgentSettingsView, kind: "agent" | "gateway"): string | null {
-  if (pairing.needsNewSubgroup || !hiddenGroups(settings).has(pairing.group)) return null;
+  if (pairing.needsNewSubgroup !== null || !hiddenGroups(settings).has(pairing.group)) return null;
   return `Its own subgroup is Hidden from Agents, so it reads and ${kind === "agent" ? "creates" : "writes"} nothing there`;
 }
 
@@ -481,10 +483,10 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
         </div>
         <div className="desc pair-meta truncate">{gatewayText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "gateway")} />
-        <NeedsNewSubgroupLine pairing={pairing} />
+        <MergedPairingLine pairing={pairing} />
       </div>
       <div className="ctl">
-        <NewSubgroupButton vault={vault} pairing={pairing} />
+        <MergedPairingButton vault={vault} pairing={pairing} />
         <Popover open={reading} onOpenChange={setReading}>
           <PopoverTrigger asChild>
             <Button size="sm" variant="ghost">
@@ -530,8 +532,8 @@ function OwnSubgroupHidden({ text }: { text: string | null }) {
   );
 }
 
-function NeedsNewSubgroupLine({ pairing }: { pairing: AgentPairingView }) {
-  const text = needsNewSubgroupText(pairing);
+function MergedPairingLine({ pairing }: { pairing: AgentPairingView }) {
+  const text = mergedPairingText(pairing);
   if (text === null) return null;
   return (
     <div className="desc pair-meta pair-hidden">
@@ -541,21 +543,23 @@ function NeedsNewSubgroupLine({ pairing }: { pairing: AgentPairingView }) {
   );
 }
 
-/** Gives a pairing that needs a new subgroup one, under the name the user types: shown only
- * while it needs one. */
-function NewSubgroupButton({ vault, pairing }: { vault: VaultId; pairing: AgentPairingView }) {
+/** Renames a pairing a Merge left needing a new subgroup or a new name, to the name the user
+ * types: one that needs a new subgroup gets the one by that name. Shown only while it needs
+ * either. */
+function MergedPairingButton({ vault, pairing }: { vault: VaultId; pairing: AgentPairingView }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!pairing.needsNewSubgroup) return null;
+  if (pairing.needsNewSubgroup === null && pairing.needsNewName === null) return null;
+  const subgroup = pairing.needsNewSubgroup !== null;
   const give = async () => {
     setBusy(true);
     setError(null);
     try {
-      const given = await api.givePairingNewSubgroup(vault, pairing.id, name);
+      const renamed = await api.renameMergedPairing(vault, pairing.id, name);
       setOpen(false);
-      toast(`“${given.name}” has its own subgroup`, { icon: "check" });
+      toast(subgroup ? `“${renamed.name}” has its own subgroup` : `Renamed to “${renamed.name}”`, { icon: "check" });
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -574,13 +578,11 @@ function NewSubgroupButton({ vault, pairing }: { vault: VaultId; pairing: AgentP
       }}
     >
       <PopoverTrigger asChild>
-        <Button size="sm">
-          New subgroup…
-        </Button>
+        <Button size="sm">{subgroup ? "New subgroup…" : "New name…"}</Button>
       </PopoverTrigger>
       <RowPop onClose={() => setOpen(false)}>
-        <h4>A new subgroup for “{pairing.name}”</h4>
-        <p>{NEW_SUBGROUP_NOTE}</p>
+        <h4>{subgroup ? `A new subgroup for “${pairing.name}”` : `A new name for “${pairing.name}”`}</h4>
+        <p>{subgroup ? NEW_SUBGROUP_NOTE : NEW_NAME_NOTE}</p>
         <form
           className="flex flex-col gap-3"
           onSubmit={(event) => {
@@ -596,7 +598,7 @@ function NewSubgroupButton({ vault, pairing }: { vault: VaultId; pairing: AgentP
               Cancel
             </Button>
             <Button size="sm" variant="primary" type="submit" disabled={busy || name.trim() === ""}>
-              Give it this subgroup
+              {subgroup ? "Give it this subgroup" : "Rename"}
             </Button>
           </div>
         </form>
@@ -655,11 +657,11 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
-        <NeedsNewSubgroupLine pairing={pairing} />
+        <MergedPairingLine pairing={pairing} />
         <UnattendedLine vault={vault} pairing={pairing.id} hidden={hiddenGroups(settings)} />
       </div>
       <div className="ctl">
-        <NewSubgroupButton vault={vault} pairing={pairing} />
+        <MergedPairingButton vault={vault} pairing={pairing} />
         <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>
           Standing approvals…
         </Button>

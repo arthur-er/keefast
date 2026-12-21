@@ -12,12 +12,15 @@
 //! brings back.
 //!
 //! Two copies of a Vault can each make a pairing in the same free Group, or by the same name,
-//! and a Merge then brings both together (#270). Which of them keeps the Group and the name is
-//! read afresh from the pairings each time, never stored, so every copy agrees without writing
-//! anything: the earlier pairing, by when it was made, then by the lower id. The later one
+//! and a Merge then brings both together (#270). Which of them keeps the Group, and which the
+//! name, is read afresh from the pairings each time, never stored, so every copy agrees without
+//! writing anything: the earlier pairing, by when it was made, then by the lower id, each
+//! decided apart. A later one holding the same Group
 //! [needs a new subgroup](AgentPairing::needs_new_subgroup): it has no own subgroup, and
-//! reaches nothing in the Group it was made with, until the user gives it one
-//! ([`AgentSettingsExt::give_new_subgroup`]) or the earlier pairing is revoked.
+//! reaches nothing in that Group. A later one with the same name only
+//! [needs a new name](AgentPairing::needs_new_name), and keeps its access. Either lasts until
+//! the user renames it ([`AgentSettingsExt::rename_merged_pairing`]) or the earlier pairing is
+//! revoked.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -188,10 +191,11 @@ pub enum AgentSettingsError {
     SubgroupTaken { group: String, pairing: String },
     #[error("the Vault has no such Agent pairing")]
     PairingNotFound,
-    /// A new subgroup asked for a pairing that holds its own already: only one that
-    /// [needs a new subgroup](AgentPairing::needs_new_subgroup) is given one.
-    #[error("this pairing has its own subgroup already")]
-    HasOwnSubgroup,
+    /// A pairing renamed as a Merge left it that has its own subgroup and name already: only
+    /// one that [needs a new subgroup](AgentPairing::needs_new_subgroup) or
+    /// [a new name](AgentPairing::needs_new_name) is renamed so.
+    #[error("this pairing has its own subgroup and name already")]
+    NotMergedTwice,
     #[error("the Vault has no Agent group yet: choose one first")]
     NoAgentGroup,
     /// "May write in its scope" turned on for a pairing that doesn't create Entries, for which
@@ -388,25 +392,19 @@ pub struct AgentPairing {
     scope: Vec<GroupId>,
     /// Its "may write in its scope" switch, from its item: off without one.
     writes_in_scope: bool,
-    /// Whether an earlier pairing holds its own subgroup or its name, read with the others.
-    needs_new_subgroup: Option<NeedsNewSubgroup>,
+    /// The earlier pairing that holds the Group it was made with, read with the others.
+    subgroup_held_by: Option<EarlierPairing>,
+    /// The earlier pairing that has its name, read with the others.
+    name_held_by: Option<EarlierPairing>,
 }
 
-/// Why a pairing needs a new subgroup: an earlier live pairing holds the Group it was made with
-/// as its own subgroup, or has its name, as two copies of a Vault that each paired into the
-/// same free Group leave it after a Merge (#270). The earlier pairing keeps both. Until the
-/// user gives this one a new subgroup, it has no own subgroup and reaches nothing in the Group
-/// it was made with, whatever its Pairing scope says; it isn't revoked, and reaches the rest of
-/// its scope as before.
+/// An earlier live pairing that keeps what a later one, made on another copy of the Vault
+/// before a Merge, has too: its own subgroup, or its name (#270). Earlier is by when each was
+/// made, then by the lower id, the same on every copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NeedsNewSubgroup {
-    /// The earlier pairing, which keeps the Group and the name.
-    pub earlier: AgentPairingId,
-    /// The earlier pairing's name.
-    pub earlier_name: String,
-    /// Whether the earlier pairing holds the same Group as its own subgroup; otherwise it has
-    /// the same name, with a Group of its own.
-    pub same_subgroup: bool,
+pub struct EarlierPairing {
+    pub id: AgentPairingId,
+    pub name: String,
 }
 
 impl AgentPairing {
@@ -428,24 +426,29 @@ impl AgentPairing {
     /// Its own subgroup, which it reads and writes in: `None` while it
     /// [needs a new subgroup](Self::needs_new_subgroup).
     pub fn own_subgroup(&self) -> Option<GroupId> {
-        self.needs_new_subgroup
-            .is_none()
-            .then_some(self.stored.group)
+        self.subgroup_held_by.is_none().then_some(self.stored.group)
     }
 
     /// The Group it was made with, while it [needs a new subgroup](Self::needs_new_subgroup):
     /// it reaches nothing there, nor below it, even through its Pairing scope, since an earlier
     /// pairing may hold it.
     pub fn left_subgroup(&self) -> Option<GroupId> {
-        self.needs_new_subgroup
-            .is_some()
-            .then_some(self.stored.group)
+        self.subgroup_held_by.is_some().then_some(self.stored.group)
     }
 
-    /// Whether an earlier pairing holds its own subgroup or its name, and which; `None` while it
-    /// holds both itself.
-    pub fn needs_new_subgroup(&self) -> Option<&NeedsNewSubgroup> {
-        self.needs_new_subgroup.as_ref()
+    /// The earlier pairing that holds the Group it was made with as its own subgroup, while
+    /// one does: until it is renamed into a new subgroup, it has no own subgroup and reaches
+    /// nothing in that Group, whatever its Pairing scope says. It isn't revoked, and reaches the
+    /// rest of its scope as before.
+    pub fn needs_new_subgroup(&self) -> Option<&EarlierPairing> {
+        self.subgroup_held_by.as_ref()
+    }
+
+    /// The earlier pairing that has its name, while one does. Its access is untouched, its own
+    /// subgroup included unless [`Self::needs_new_subgroup`] says otherwise; the name is what
+    /// prompts and the audit log tell pairings apart by, so it needs another.
+    pub fn needs_new_name(&self) -> Option<&EarlierPairing> {
+        self.name_held_by.as_ref()
     }
 
     /// When it was made, by the clock of the copy of the Vault that made it; `None` for a
@@ -610,38 +613,39 @@ fn holds(parent: &Group, group: GroupId) -> bool {
         .any(|child| child.id() == group || holds(child, group))
 }
 
-/// Marks each pairing that an earlier one holds its own subgroup or its name from as needing
-/// a new subgroup (#270). Earlier is by [`AgentPairing::made`], the same on every copy of the
-/// Vault. Every earlier pairing counts, one that needs a new subgroup itself included, so a
-/// pairing is never given a Group by another losing it.
+/// Marks each pairing whose Group an earlier one holds as its own subgroup as needing a new
+/// subgroup, and each whose name an earlier one has as needing a new name (#270), the two
+/// decided apart: the earliest of the pairings made with one Group keeps it, whatever their
+/// names, and the earliest of those with one name keeps that. Earlier is by
+/// [`AgentPairing::made`], the same on every copy of the Vault.
 fn mark_later_pairings(pairings: &mut [AgentPairing]) {
     let mut order: Vec<usize> = (0..pairings.len()).collect();
     order.sort_by(|a, b| pairings[*a].made().cmp(&pairings[*b].made()));
-    let marks: Vec<(usize, NeedsNewSubgroup)> = order
+    let earlier = |at: usize, same: &dyn Fn(&AgentPairing) -> bool| {
+        order[..at]
+            .iter()
+            .map(|earlier| &pairings[*earlier])
+            .find(|earlier| same(earlier))
+            .map(|earlier| EarlierPairing {
+                id: earlier.id.clone(),
+                name: earlier.name().to_owned(),
+            })
+    };
+    let marks: Vec<(usize, Option<EarlierPairing>, Option<EarlierPairing>)> = order
         .iter()
         .enumerate()
-        .filter_map(|(at, later)| {
+        .map(|(at, later)| {
             let later_pairing = &pairings[*later];
-            let earlier =
-                order[..at]
-                    .iter()
-                    .map(|earlier| &pairings[*earlier])
-                    .find(|earlier| {
-                        earlier.group() == later_pairing.group()
-                            || earlier.name() == later_pairing.name()
-                    })?;
-            Some((
+            (
                 *later,
-                NeedsNewSubgroup {
-                    earlier: earlier.id.clone(),
-                    earlier_name: earlier.name().to_owned(),
-                    same_subgroup: earlier.group() == later_pairing.group(),
-                },
-            ))
+                earlier(at, &|earlier| earlier.group() == later_pairing.group()),
+                earlier(at, &|earlier| earlier.name() == later_pairing.name()),
+            )
         })
         .collect();
-    for (later, mark) in marks {
-        pairings[later].needs_new_subgroup = Some(mark);
+    for (later, subgroup, name) in marks {
+        pairings[later].subgroup_held_by = subgroup;
+        pairings[later].name_held_by = name;
     }
 }
 
@@ -699,7 +703,8 @@ impl AgentSettings {
                     stored,
                     scope,
                     writes_in_scope: get(&format!("{WRITE_IN_SCOPE_PREFIX}{id}")) == "true",
-                    needs_new_subgroup: None,
+                    subgroup_held_by: None,
+                    name_held_by: None,
                 })
             })
             .collect();
@@ -1012,14 +1017,18 @@ pub trait AgentSettingsExt {
         pairing: &AgentPairingId,
     ) -> Result<(), AgentSettingsError>;
 
-    /// Gives a pairing that [needs a new subgroup](AgentPairing::needs_new_subgroup) the name
-    /// `name` and its own subgroup by that name, as [`Self::create_pairing`] makes one: the Group
-    /// directly in the Agent group by that name if one is there that no other live pairing
-    /// holds, such as one the user renamed for it, or else a new one. Refused, as pairing is,
-    /// for a name another live pairing has or a Group another holds. Its token, scope and
-    /// rights stay. A Standing approval it has on the Group it leaves is removed, so that its
-    /// scope never brings that one back over the earlier pairing's Entries.
-    fn give_new_subgroup(
+    /// Renames a pairing a Merge left sharing a Group or a name with an earlier one (#270) to
+    /// `name`. One that [needs a new subgroup](AgentPairing::needs_new_subgroup) also gets its
+    /// own subgroup by that name, as [`Self::create_pairing`] makes one: the Group directly in
+    /// the Agent group by that name if one is there that no other live pairing holds, such as
+    /// one the user renamed for it, or else a new one; one that only
+    /// [needs a new name](AgentPairing::needs_new_name) keeps its subgroup. Refused, as pairing
+    /// is, for a name another live pairing has or a Group another holds, and for a pairing that
+    /// needs neither. Its token, scope and rights stay. Leaving a Group, it loses every Standing
+    /// approval it has on that Group or below it, and every Agent access decision remembered for
+    /// it on an Entry there, so that a scope reaching that Group never brings them back over the
+    /// earlier pairing's Entries.
+    fn rename_merged_pairing(
         &mut self,
         vault: VaultId,
         pairing: &AgentPairingId,
@@ -1139,7 +1148,8 @@ impl AgentSettingsExt for Workspace {
             stored,
             scope,
             writes_in_scope: false,
-            needs_new_subgroup: None,
+            subgroup_held_by: None,
+            name_held_by: None,
         };
         // Read back with the Vault's other pairings, it may share a Group with one already, as
         // one added in a Group a pairing holds does.
@@ -1331,7 +1341,7 @@ impl AgentSettingsExt for Workspace {
         Ok(self.set_vault_custom_data(vault, &items)?)
     }
 
-    fn give_new_subgroup(
+    fn rename_merged_pairing(
         &mut self,
         vault: VaultId,
         pairing: &AgentPairingId,
@@ -1343,30 +1353,33 @@ impl AgentSettingsExt for Workspace {
         let pairing = settings
             .pairing(pairing)
             .ok_or(AgentSettingsError::PairingNotFound)?;
-        let left = pairing
-            .left_subgroup()
-            .ok_or(AgentSettingsError::HasOwnSubgroup)?;
+        if pairing.needs_new_subgroup().is_none() && pairing.needs_new_name().is_none() {
+            return Err(AgentSettingsError::NotMergedTwice);
+        }
         let name = name.trim();
         let open = self
             .readable_vault(vault)
             .ok_or(EditVaultError::VaultNotOpen)?
             .vault();
-        let found = own_subgroup_for(open, name, settings.agent_group, Some(&pairing.id))?;
-        let agent_group = settings
-            .agent_group
-            .ok_or(AgentSettingsError::NoAgentGroup)?;
-        let group = match found {
-            Some(group) => group,
-            None => self.create_group(vault, agent_group, name)?,
-        };
         let mut stored = pairing.stored.clone();
         stored.name = name.to_owned();
-        stored.group = group;
-        let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
-        let mut items = vec![item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json)];
-        if settings.standing_approval(&pairing.id, left).is_some() {
-            items.push(standing::removed_item(&pairing.id, left));
+        let mut items = Vec::new();
+        match pairing.left_subgroup() {
+            None => check_name(&settings, name, Some(&pairing.id))?,
+            Some(left) => {
+                let found = own_subgroup_for(open, name, settings.agent_group, Some(&pairing.id))?;
+                items.extend(left_behind(open, &settings, pairing, left));
+                let agent_group = settings
+                    .agent_group
+                    .ok_or(AgentSettingsError::NoAgentGroup)?;
+                stored.group = match found {
+                    Some(group) => group,
+                    None => self.create_group(vault, agent_group, name)?,
+                };
+            }
         }
+        let json = serde_json::to_string(&stored).expect("a pairing is plain JSON");
+        items.push(item(format!("{PAIRING_PREFIX}{}", pairing.id.0), json));
         self.set_vault_custom_data(vault, &items)?;
         let settings = self
             .agent_settings(vault)
@@ -1580,22 +1593,14 @@ pub(crate) fn own_subgroup_for(
     moving: Option<&AgentPairingId>,
 ) -> Result<Option<GroupId>, AgentSettingsError> {
     let name = name.trim();
-    if name.is_empty() {
-        return Err(AgentSettingsError::PairingNameEmpty);
-    }
-    if name.contains('/') {
-        return Err(AgentSettingsError::PairingNameHasSlash);
-    }
     let settings = AgentSettings::of(vault);
+    check_name(&settings, name, moving)?;
     let others = || {
         settings
             .pairings()
             .iter()
             .filter(|pairing| Some(pairing.id()) != moving)
     };
-    if others().any(|pairing| pairing.name() == name) {
-        return Err(AgentSettingsError::PairingNameTaken(name.to_owned()));
-    }
     let named: Vec<GroupId> = agent_group
         .and_then(|group| vault.group(group))
         .map(|group| group.groups().iter())
@@ -1612,6 +1617,65 @@ pub(crate) fn own_subgroup_for(
         });
     }
     Ok(named.first().copied())
+}
+
+/// The items that empty what `pairing` leaves behind in `left`, the Group it was made with,
+/// when it moves to a new subgroup: its Standing approvals on `left` and every Group below it,
+/// and the Agent access decisions remembered for it on the Entries there. A scope that reaches
+/// `left`, such as the whole Agent group, would otherwise bring them back over the earlier
+/// pairing's Entries, unasked.
+fn left_behind(
+    vault: &Vault,
+    settings: &AgentSettings,
+    pairing: &AgentPairing,
+    left: GroupId,
+) -> Vec<(String, String)> {
+    fn walk(group: &Group, groups: &mut HashSet<GroupId>, entries: &mut HashSet<EntryId>) {
+        groups.insert(group.id());
+        entries.extend(group.entries().iter().map(|entry| entry.id()));
+        for child in group.groups() {
+            walk(child, groups, entries);
+        }
+    }
+    let mut groups = HashSet::from([left]);
+    let mut entries = HashSet::new();
+    if let Some(group) = vault.group(left) {
+        walk(group, &mut groups, &mut entries);
+    }
+    let approvals = settings
+        .standing_approvals(&pairing.id)
+        .map(StandingApprovalItem::group)
+        .filter(|group| groups.contains(group))
+        .map(|group| standing::removed_item(&pairing.id, group));
+    let decisions = settings
+        .decisions
+        .iter()
+        .filter(|known| known.pairing == pairing.id && entries.contains(&known.entry))
+        .map(|known| item(decision_key(known.entry, &pairing.id, &known.agent_use), ""));
+    approvals.chain(decisions).collect()
+}
+
+/// Refuses `name` for a pairing as pairing does: empty, with a `/`, or another live pairing's,
+/// `moving`'s own aside, when it is the pairing to be renamed.
+fn check_name(
+    settings: &AgentSettings,
+    name: &str,
+    moving: Option<&AgentPairingId>,
+) -> Result<(), AgentSettingsError> {
+    if name.is_empty() {
+        return Err(AgentSettingsError::PairingNameEmpty);
+    }
+    if name.contains('/') {
+        return Err(AgentSettingsError::PairingNameHasSlash);
+    }
+    if settings
+        .pairings()
+        .iter()
+        .any(|pairing| Some(pairing.id()) != moving && pairing.name() == name)
+    {
+        return Err(AgentSettingsError::PairingNameTaken(name.to_owned()));
+    }
+    Ok(())
 }
 
 fn item(key: impl Into<String>, value: impl Into<String>) -> (String, String) {

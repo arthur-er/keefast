@@ -36,7 +36,7 @@ macro_rules! commands {
             set_agent_pairing_access,
             set_pairing_writes_in_scope,
             revoke_agent_pairing,
-            give_pairing_new_subgroup,
+            rename_merged_pairing,
             get_entry_agent_access,
             remember_agent_decision,
             forget_agent_decision,
@@ -89,10 +89,13 @@ pub struct AgentPairingView {
     /// Its own subgroup of the Agent group, which it always reads; while it needs a new
     /// subgroup, the Group it was made with, which it reaches nothing in.
     pub group: GroupId,
-    /// Set while an earlier pairing holds its own subgroup or its name, as a Merge of two
+    /// The name of the earlier pairing that holds the Group it was made with, as a Merge of two
     /// copies of the Vault that each paired into one Group leaves it (#270): it reaches nothing
-    /// in that Group until it is given a new subgroup.
-    pub needs_new_subgroup: Option<NeedsNewSubgroupView>,
+    /// in that Group until it is renamed into a new subgroup.
+    pub needs_new_subgroup: Option<String>,
+    /// The name of the earlier pairing that has its name, as such a Merge leaves it too. Its
+    /// access is untouched; it needs only another name.
+    pub needs_new_name: Option<String>,
     /// The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
     /// root Group for the whole Vault.
     pub scope: Vec<GroupId>,
@@ -113,26 +116,13 @@ impl AgentPairingView {
             group: pairing.group().into(),
             needs_new_subgroup: pairing
                 .needs_new_subgroup()
-                .map(|needs| NeedsNewSubgroupView {
-                    earlier: needs.earlier_name.clone(),
-                    same_subgroup: needs.same_subgroup,
-                }),
+                .map(|earlier| earlier.name.clone()),
+            needs_new_name: pairing.needs_new_name().map(|earlier| earlier.name.clone()),
             scope: pairing.scope().iter().copied().map(Into::into).collect(),
             can_create: pairing.can_create(),
             may_write_in_scope: pairing.may_write_in_scope(),
         }
     }
-}
-
-/// Why a pairing needs a new subgroup: the earlier pairing that keeps the Group and the name.
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct NeedsNewSubgroupView {
-    /// The earlier pairing's name.
-    pub earlier: String,
-    /// Whether the earlier pairing holds the same Group as its own subgroup; otherwise it has
-    /// the same name.
-    pub same_subgroup: bool,
 }
 
 /// The Default agent policy, applied when nothing else answers an Agent's use of an Entry. It
@@ -428,30 +418,32 @@ pub async fn revoke_agent_pairing(
     Ok(())
 }
 
-/// Gives a pairing that needs a new subgroup the name `name` and its own subgroup by that name
-/// in the Agent group: a Group there by that name that no other pairing holds, such as one the
-/// user renamed for it, or else a new one. Its token, scope and rights stay; a Standing approval
-/// it had on the Group it leaves is removed.
+/// Renames a pairing a Merge left needing a new name or a new subgroup to `name`. One that needs
+/// only a new name keeps its own subgroup. One that needs a new subgroup gets the one by that
+/// name in the Agent group: a Group there by that name that no other pairing holds, such as one
+/// the user renamed for it, or else a new one; its Standing approvals on the Group it leaves and
+/// below, and the decisions remembered for it on the Entries there, are removed. Its token,
+/// scope and rights stay.
 #[tauri::command]
 #[specta::specta]
-pub async fn give_pairing_new_subgroup(
+pub async fn rename_merged_pairing(
     core: Core<'_>,
     vault: VaultId,
     pairing: String,
     name: String,
 ) -> ApiResult<AgentPairingView> {
     let vault = core.read(|workspace| vault.resolve_open(workspace))?;
-    let given = core.update(|workspace| {
+    let renamed = core.update(|workspace| {
         let settings = workspace
             .agent_settings(vault)
             .ok_or_else(ApiError::vault_not_found)?;
         let pairing = self::pairing(&settings, &pairing)?;
         workspace
-            .give_new_subgroup(vault, pairing.id(), &name)
+            .rename_merged_pairing(vault, pairing.id(), &name)
             .map_err(ApiError::from)
     })?;
     core.autosave();
-    Ok(AgentPairingView::of(&given))
+    Ok(AgentPairingView::of(&renamed))
 }
 
 /// What an Agent access decision is for.
@@ -851,8 +843,8 @@ mod tests {
             panic!("expected one pairing flagged, got {flagged:?}");
         };
         let earlier = if *later == "twin" { "claude" } else { "twin" };
-        assert_eq!(needs.earlier, earlier);
-        assert!(needs.same_subgroup);
+        assert_eq!(*needs, earlier);
+        assert!(shown.pairings.iter().all(|p| p.needs_new_name.is_none()));
         assert!(shown.gateways[0].needs_new_subgroup.is_none());
     }
 

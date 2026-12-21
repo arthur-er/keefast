@@ -47,16 +47,28 @@ function agentPairing(v: MockVault, pairingId: string) {
   return pairing;
 }
 
-/** Why `pairing` needs a new subgroup, as `AgentSettings::of` reads it (#270): an earlier live
- * pairing, by when it was made and then by id, holds its own subgroup or has its name. */
-export function needsNewSubgroup(v: MockVault, pairing: MockAgentPairing): { earlier: string; sameSubgroup: boolean } | null {
+/** The earliest live pairing made before `pairing` that `same` holds for, as `AgentSettings::of`
+ * reads it (#270): earlier by when it was made, then by id. */
+function earlierPairing(v: MockVault, pairing: MockAgentPairing, same: (p: MockAgentPairing) => boolean): MockAgentPairing | null {
   const made = (p: MockAgentPairing) => p.created ?? Number.NEGATIVE_INFINITY;
   const isEarlier = (p: MockAgentPairing) => made(p) < made(pairing) || (made(p) === made(pairing) && p.id < pairing.id);
   const earlier = [...(v.agentPairings ?? [])]
     .filter((p) => p.id !== pairing.id && isEarlier(p))
     .sort((a, b) => made(a) - made(b) || (a.id < b.id ? -1 : 1))
-    .find((p) => p.group === pairing.group || p.name === pairing.name);
-  return earlier ? { earlier: earlier.name, sameSubgroup: earlier.group === pairing.group } : null;
+    .find(same);
+  return earlier ?? null;
+}
+
+/** The name of the earlier pairing that holds the Group `pairing` was made with, while one
+ * does: it needs a new subgroup, and reaches nothing there. */
+export function needsNewSubgroup(v: MockVault, pairing: MockAgentPairing): string | null {
+  return earlierPairing(v, pairing, (p) => p.group === pairing.group)?.name ?? null;
+}
+
+/** The name of the earlier pairing that has `pairing`'s name, while one does: it needs a new
+ * name, and keeps its access. */
+export function needsNewName(v: MockVault, pairing: MockAgentPairing): string | null {
+  return earlierPairing(v, pairing, (p) => p.name === pairing.name)?.name ?? null;
 }
 
 /** The Groups `pairing` reaches: its own subgroup while in the Agent group, the Groups it was
@@ -64,7 +76,7 @@ export function needsNewSubgroup(v: MockVault, pairing: MockAgentPairing): { ear
  * it needs a new subgroup. */
 function reachedGroups(v: MockVault, pairing: MockAgentPairing): Set<string> {
   const reached = new Set<string>();
-  const left = needsNewSubgroup(v, pairing) ? pairing.group : null;
+  const left = needsNewSubgroup(v, pairing) !== null ? pairing.group : null;
   const walk = (g: MockGroup, inherited: boolean, inAgentGroup: boolean) => {
     if (g.id === v.recycleBin || g.id === left) return;
     const reads = inherited || pairing.scope.includes(g.id) || (inAgentGroup && g.id === pairing.group);
@@ -83,6 +95,7 @@ function pairingView(v: MockVault, pairing: MockAgentPairing) {
     name: pairing.name,
     group: pairing.group,
     needsNewSubgroup: needsNewSubgroup(v, pairing),
+    needsNewName: needsNewName(v, pairing),
     scope: [...pairing.scope],
     canCreate: pairing.canCreate,
     mayWriteInScope: pairing.mayWriteInScope ?? false,
@@ -261,16 +274,23 @@ export function agentCommands(ctx: MockContext) {
       edited(v);
       return null;
     }),
-    givePairingNewSubgroup: command((id, pairingId, name) => {
+    renameMergedPairing: command((id, pairingId, name) => {
       const v = vault(id);
       const pairing = v.agentPairings?.find((p) => p.id === pairingId);
       if (!pairing) throw new MockError("invalid", "This Agent pairing was revoked.");
-      if (!needsNewSubgroup(v, pairing)) throw new MockError("invalid", "This pairing has its own subgroup already.");
+      const moves = needsNewSubgroup(v, pairing) !== null;
+      if (!moves && needsNewName(v, pairing) === null) throw new MockError("invalid", "This pairing has its own subgroup and name already.");
       const trimmed = name.trim();
       if (!trimmed) throw new MockError("invalid", "Give this Agent a name.");
       if (trimmed.includes("/")) throw new MockError("invalid", "An Agent's name can't have a / in it: it names its subgroup.");
       const others = (v.agentPairings ?? []).filter((p) => p.id !== pairing.id);
       if (others.some((p) => p.name === trimmed)) throw new MockError("invalid", "This Vault already has a pairing with this name.");
+      if (!moves) {
+        // It keeps its own subgroup: only its name changes.
+        pairing.name = trimmed;
+        edited(v);
+        return pairingView(v, pairing);
+      }
       let own = v.groups.find((g) => g.parent === v.agentGroup && g.name === trimmed);
       const holder = own && others.find((p) => p.group === own!.id);
       if (holder) {
@@ -281,10 +301,14 @@ export function agentCommands(ctx: MockContext) {
         own = { id: `g${ctx.state.nextId++}`, name: trimmed, parent: v.agentGroup! };
         v.groups.push(own);
       }
-      const left = pairing.group;
+      // Its approvals at or below the Group it leaves, and its decisions on the Entries there, go.
+      const left = descendants(v, pairing.group);
       pairing.name = trimmed;
       pairing.group = own.id;
-      pairing.standingApprovals = pairing.standingApprovals?.filter((approval) => approval.group !== left);
+      pairing.standingApprovals = pairing.standingApprovals?.filter((approval) => !left.has(approval.group));
+      v.agentDecisions = v.agentDecisions?.filter(
+        (decision) => decision.pairing !== pairing.id || !v.entries.some((entry) => entry.id === decision.entry && left.has(entry.group)),
+      );
       edited(v);
       return pairingView(v, pairing);
     }),

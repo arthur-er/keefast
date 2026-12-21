@@ -350,6 +350,7 @@ export function fakeVaults(): MockVault[] {
         { id: "agent-agentes", name: "agentes-chat", parent: "agents", icon: 0 },
         { id: "agent-shared", name: "shared", parent: "agents", icon: 0 },
         { id: "agent-codex", name: "codex", parent: "agents", icon: 0 },
+        { id: "agent-codex-2", name: "codex", parent: "agents", icon: 0 },
         { id: "bin", name: "Recycle Bin", parent: "root", icon: 43 },
       ],
       agentGroup: "agents",
@@ -372,6 +373,9 @@ export function fakeVaults(): MockVault[] {
         // Paired on another copy of this Vault into claude's subgroup, before the two Merged: it
         // needs a new subgroup, and reaches nothing in claude's (#270).
         { id: "ap-laptop", name: "laptop", group: "agent-claude", scope: ["agent-shared"], canCreate: true, created: Math.floor(Date.parse("2026-12-10T09:00:00") / 1000) },
+        // Paired as codex on another copy too, in a codex Group of its own: it keeps that Group,
+        // but needs a new name (#270).
+        { id: "ap-codex-2", name: "codex", group: "agent-codex-2", scope: [], canCreate: true, created: Math.floor(Date.parse("2026-12-12T09:00:00") / 1000) },
         { id: "ap-agentes", name: "agentes-chat", group: "agent-agentes", scope: ["root"], canCreate: true, gateway: true },
       ],
       agentDecisions: [{ entry: "w10", pairing: "ap-claude", kind: "program", name: "gh", allow: true }],

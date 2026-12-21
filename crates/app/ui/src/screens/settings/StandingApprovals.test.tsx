@@ -34,7 +34,7 @@ const settings: AgentSettingsView = {
   hiddenGroups: [],
 };
 
-const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null };
+const claude: AgentPairingView = { id: "p1", name: "claude", group: "claude", scope: ["dev"], canCreate: false, mayWriteInScope: false, needsNewSubgroup: null, needsNewName: null };
 
 const ON_DEV: StandingApprovalView = { group: "dev", path: "Dev", inScope: true, readable: true, endsAt: null, ended: false, shells: false };
 

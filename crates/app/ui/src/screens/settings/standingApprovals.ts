@@ -21,7 +21,7 @@ const NONE_HIDDEN: ReadonlySet<GroupId> = new Set();
 export function approvableGroups(settings: AgentSettingsView, pairing: AgentPairingView): ScopeGroup[] {
   const hidden = hiddenGroups(settings);
   // A pairing that needs a new subgroup reaches nothing in the Group it was made with (#270).
-  const left = pairing.needsNewSubgroup ? pairing.group : null;
+  const left = pairing.needsNewSubgroup !== null ? pairing.group : null;
   if (isWholeVault(settings, pairing.scope)) return settings.groups.filter((group) => !hidden.has(group.id) && group.id !== left);
   const marks = scopeMarks(settings, left === null ? pairing.group : null, pairing.scope);
   return settings.groups.filter((group) => !hidden.has(group.id) && group.id !== left && (marks.get(group.id) ?? "out") !== "out");
