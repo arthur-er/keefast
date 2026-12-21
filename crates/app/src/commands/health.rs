@@ -8,7 +8,7 @@
 //! It is worked out each time the UI asks, which it does while the Vault's health shows and
 //! again after each change, and never kept: a lock leaves nothing behind here.
 
-use keefast_core::{Entry, Timestamp};
+use keefast_core::Entry;
 use keefast_plugins::{EntryField, PluginHost};
 use serde::Serialize;
 use specta::Type;
@@ -135,7 +135,7 @@ impl DatedFields {
 
 #[cfg(test)]
 mod tests {
-    use keefast_core::{CustomField, EntryFields};
+    use keefast_core::{CustomField, EntryFields, Timestamp};
     use keefast_workspace::{UnlockSecrets, VaultLocation};
     use secrecy::SecretString;
 
