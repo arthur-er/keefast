@@ -128,6 +128,53 @@ fn format_and_validate_run_the_plugins_hooks() {
 }
 
 #[test]
+fn a_card_is_due_once_its_plugin_says_it_has_expired_or_expires_soon() {
+    let host = PluginHost::bundled();
+    let today = MonthYear {
+        year: 2026,
+        month: 10,
+    };
+    let with_expiry = |expiry| {
+        let mut fields = card();
+        fields[3] = field("Expiry", expiry, false);
+        host.date_due(&fields, today)
+    };
+    assert!(with_expiry("09/26"), "expired last month");
+    assert!(with_expiry("10/26"), "expires this month");
+    assert!(with_expiry("11/26"), "expires next month");
+    assert!(!with_expiry("12/26"));
+    assert!(!with_expiry("08/31"));
+    // A warning about how the expiry is written isn't about its date.
+    assert!(!with_expiry("13/31"));
+    assert!(!with_expiry("soon"));
+    assert!(!with_expiry(""));
+    // Without the Card's own fields, or without an expiry, nothing is due.
+    assert!(!host.date_due(&[field("Expiry", "09/26", false)], today));
+    assert!(!host.date_due(&card()[..3], today));
+    // Only an expiry is a date: the Plugin is never asked about the other fields.
+    assert!(host.dates_by("Expiry"));
+    assert!(!host.dates_by("Card number"));
+    assert!(!host.dates_by("CVV"));
+}
+
+#[test]
+fn a_protected_expiry_is_checked_only_with_the_capability_to_read_it() {
+    let today = MonthYear {
+        year: 2026,
+        month: 10,
+    };
+    let mut fields = card();
+    fields[3] = field("Expiry", "09/26", true);
+    assert!(PluginHost::bundled().date_due(&fields, today));
+
+    let mut json: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    json["capabilities"] = serde_json::json!(["copy", "browserFill"]);
+    let mut host = PluginHost::new();
+    host.load(&json.to_string(), COMPONENT).unwrap();
+    assert!(!host.date_due(&fields, today));
+}
+
+#[test]
 fn a_plugin_owning_the_same_fields_is_refused() {
     let mut host = PluginHost::bundled();
     assert!(matches!(

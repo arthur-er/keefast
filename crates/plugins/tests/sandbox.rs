@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use keefast_plugins::{EntryField, PluginError, PluginHost};
+use keefast_plugins::{EntryField, MonthYear, PluginError, PluginHost};
 
 /// A manifest for a test Plugin owning one field, `Thing`.
 const MANIFEST: &str = r#"{
@@ -20,6 +20,13 @@ const MANIFEST: &str = r#"{
 
 /// A component of the `plugin` world whose three hooks all run `body`, with `imports` added.
 fn component(body: &str, imports: &str) -> Vec<u8> {
+    component_with(body, body, "", imports)
+}
+
+/// A component whose `validate` runs `validate` and the other hooks `body`, with `data` (such as
+/// data segments) added to its core module. `validate`'s `today` is `local 6` (year) and
+/// `local 7` (month).
+fn component_with(body: &str, validate: &str, data: &str, imports: &str) -> Vec<u8> {
     let wat = format!(
         r#"(component
   (type $types (instance
@@ -47,8 +54,9 @@ fn component(body: &str, imports: &str) -> Vec<u8> {
     (memory (export "memory") 1)
     (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 1024)
     (func (export "format") (param i32 i32 i32 i32 i32 i32) (result i32) {body})
-    (func (export "validate") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) {body})
-    (func (export "derive") (param i32 i32 i32 i32) (result i32) {body}))
+    (func (export "validate") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) {validate})
+    (func (export "derive") (param i32 i32 i32 i32) (result i32) {body})
+    {data})
   (core instance $main (instantiate $m))
   (alias core export $main "memory" (core memory $memory))
   (alias core export $main "realloc" (core func $realloc))
@@ -132,4 +140,68 @@ fn bytes_that_arent_a_component_dont_load() {
         host.load(MANIFEST, b"not wasm"),
         Err(PluginError::Component(_))
     ));
+}
+
+/// A test Plugin with a month-year field, `Until`, beside `Thing`.
+const DATED_MANIFEST: &str = r#"{
+  "id": "example.dated",
+  "name": "Dated",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "capabilities": [],
+  "contributions": { "facets": [{
+    "id": "thing", "title": "Thing", "detect": { "fields": ["Thing"] },
+    "fields": [
+      { "key": "thing", "name": "Thing", "label": "Thing", "kind": "text" },
+      { "key": "until", "name": "Until", "label": "Until", "kind": "monthYear" }
+    ]
+  }] }
+}"#;
+
+#[test]
+fn a_plugin_failing_while_asked_about_a_date_has_none_due_and_isnt_asked_again() {
+    // `validate` warns in any month from 2010 on, and traps before: had the trap been taken
+    // for "no warning", the warning would count as a date that has come.
+    let validate = "(if (result i32) (i32.lt_u (local.get 6) (i32.const 2010)) \
+                    (then unreachable) (else i32.const 0))";
+    // At 0, `some(problem { severity: warning, message: "ok" })`, the message at 32.
+    let data = r#"(data (i32.const 0) "\01\00\00\00\00\00\00\00\20\00\00\00\02\00\00\00")
+                  (data (i32.const 32) "ok")"#;
+    let mut host = PluginHost::new();
+    host.load(
+        DATED_MANIFEST,
+        &component_with("i32.const 0", validate, data, ""),
+    )
+    .unwrap();
+    let today = MonthYear {
+        year: 2026,
+        month: 12,
+    };
+    let fields = [
+        EntryField {
+            name: "Thing",
+            value: "x",
+            protected: false,
+        },
+        EntryField {
+            name: "Until",
+            value: "12/26",
+            protected: false,
+        },
+    ];
+    // The hook answers the editor as it did.
+    let problem = host.validate("example.dated", "thing", "until", "12/26", today);
+    assert_eq!(problem.unwrap().unwrap().message, "ok");
+
+    assert!(!host.date_due(&fields, today));
+    assert_eq!(host.date_failures(), ["example.dated"]);
+    assert!(!host.date_due(&fields, today));
+    // Loaded again, it is asked again.
+    assert!(host.unload("example.dated"));
+    host.load(
+        DATED_MANIFEST,
+        &component_with("i32.const 0", "i32.const 0", "", ""),
+    )
+    .unwrap();
+    assert!(host.date_failures().is_empty());
 }

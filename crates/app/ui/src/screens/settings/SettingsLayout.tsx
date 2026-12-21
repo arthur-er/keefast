@@ -260,7 +260,7 @@ export function SettingsLayout({
                 </a>
               ))}
               <div className="itip">
-                Press <Kbd combo="/" /> to search settings.
+                Press <Kbd combo="/" /> to search {emptyLabel}.
                 <br />
                 {tip}
               </div>

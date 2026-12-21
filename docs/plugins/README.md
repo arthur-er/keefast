@@ -265,8 +265,21 @@ how it says a date has passed or is near. Later API versions may tell a hook mor
 | Hook | keefast calls it | It returns | Default |
 |---|---|---|---|
 | `format(input)` | in the Entry editor, as the user types into an Owned field | the value as the field keeps it: digits in groups, a slash in a date. keefast keeps the caret after the same letters and digits, so add only separators | the value as typed |
-| `validate(input)` | in the Entry editor, on each value the user types or reveals | what's wrong with the value, if anything: `Problem::warning(…)` is shown under the field and the Entry still saves; `Problem::error(…)` keeps it from being saved until the value changes. Prefer warnings: the user may know better | nothing wrong |
+| `validate(input)` | in the Entry editor, on each value the user types or reveals; and for a `monthYear` field, outside the editor, by Password health ([below](#validate-outside-the-editor)) | what's wrong with the value, if anything: `Problem::warning(…)` is shown under the field and the Entry still saves; `Problem::error(…)` keeps it from being saved until the value changes. Prefer warnings: the user may know better | nothing wrong |
 | `derive(facet, fields)` | when an Entry with the facet is shown | `Derived::new().label(…)` for a short label of the facet on this Entry, such as "Visa •••• 1111"; `.text(key, …)` for text shown in place of a field's value | nothing |
+
+### `validate` outside the editor
+
+Password health asks `validate` whether a date on an Entry has come or is near, such as a Card
+that has expired or expires soon. It does so on every change to the Workspace, for each Entry with
+your facet and a filled `monthYear` field, and asks twice: once with `today` the month it is now,
+and once with `today` January 2000. A warning only in this month means the date is due; a warning
+in both is about how the value is written, and isn't counted. So `validate` must be pure and
+judge a `monthYear` value only by its date and `today`: no state kept between calls, and no other
+reason to warn that depends on the month. `today` may be a month that isn't now.
+
+If `validate` fails while asked about a date, the Entry isn't counted, and keefast doesn't ask
+your Plugin about dates again until it loads again.
 
 A problem's message is shown as is: write one sentence saying what to do, such as "This IBAN has
 a typo: its check digits don't match." keefast cuts it at 200 characters.

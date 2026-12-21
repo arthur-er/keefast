@@ -62,6 +62,10 @@ _Avoid_: Undelete, recover
 A list in the sidebar of a Vault's Entries outside the Recycle Bin, picked by what they have rather than where they are: With TOTP, Recently modified (changed in the last 30 days, newest first) and Expired.
 _Avoid_: Filter, saved search, view
 
+**Password health**:
+A Vault's check of its Entries outside the Recycle Bin, shown on a page of its own: the passwords two or more Entries share, weak ones, Entries with a username but no password, Entries expired or expiring within 30 days, and Cards their Plugin says have expired or expire soon. Worked out on this machine and never sent anywhere; the UI learns which Entries, never their passwords.
+_Avoid_: Security audit, watchtower, password report
+
 **Search operator**:
 A word in the Entry list's search that says where to look or what to keep rather than what to find: `tag:`, `url:`, `user:` and `group:` look in one place, `has:totp` and `has:attachment` keep the Entries with one, `is:expired` the expired ones, a leading `-` drops the Entries matching the word, and quotes keep words together. Never matches a protected value.
 _Avoid_: Filter, query syntax

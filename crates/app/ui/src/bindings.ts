@@ -284,6 +284,21 @@ export const commands = {
 	/**  One sentence saying what to do, shown as is. */
 	message: string,
 } | null, ApiError>(__TAURI_INVOKE("validate_owned_field", { plugin, facet, key, value })),
+	/**  The Vault's Password health; `None` while it is locked or locking. */
+	getVaultHealth: (vault: VaultId) => typedError<{
+	/**  How many Entries outside the Recycle Bin were checked. */
+	checked: number,
+	/**  Entries sharing a password: each set has two or more Entries with the same one. */
+	reused: EntryId[][],
+	/**  Entries whose password is weak. */
+	weak: EntryId[],
+	/**  Entries with a username and no password. */
+	empty: EntryId[],
+	/**  Entries that have expired, or expire within 30 days. */
+	expiring: EntryId[],
+	/**  Entries with a Card that has expired or expires soon, as its Plugin says. */
+	cards: EntryId[],
+} | null, ApiError>(__TAURI_INVOKE("get_vault_health", { vault })),
 	/**  The Entry's earlier versions, oldest first. Each edit keeps the version it replaces here. */
 	getEntryHistory: (vault: VaultId, entry: EntryId) => typedError<EntryVersion[], ApiError>(__TAURI_INVOKE("get_entry_history", { vault, entry })),
 	/**  The password of a version of the Entry, for the user to see. */
@@ -2692,6 +2707,25 @@ export type VaultFileMerged = {
 	 *  everything the file holds already.
 	 */
 	changes: string[],
+};
+
+/**
+ *  What Password health found in a Vault: Entries by id, in Vault file order, under what is
+ *  wrong with them. An Entry may be under several.
+ */
+export type VaultHealthView = {
+	/**  How many Entries outside the Recycle Bin were checked. */
+	checked: number,
+	/**  Entries sharing a password: each set has two or more Entries with the same one. */
+	reused: EntryId[][],
+	/**  Entries whose password is weak. */
+	weak: EntryId[],
+	/**  Entries with a username and no password. */
+	empty: EntryId[],
+	/**  Entries that have expired, or expire within 30 days. */
+	expiring: EntryId[],
+	/**  Entries with a Card that has expired or expires soon, as its Plugin says. */
+	cards: EntryId[],
 };
 
 /**  A Vault, unlocked or locked, by the number it keeps while the app runs. */

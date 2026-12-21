@@ -17,6 +17,10 @@
 //! the running Plugins granted it ([`PluginHost::browser_fills`]), as custom field names for the
 //! browser protocol to read, without running the Plugin.
 //!
+//! Password health asks a facet's Plugin whether the dates in its month-year Owned fields have
+//! come or are near ([`PluginHost::date_due`]), with the same `validate` hook the Entry editor
+//! runs, so a Card's expiry is judged by the Card Plugin alone.
+//!
 //! Plugin authors don't use this crate: they write against the SDK, `keefast-plugin-sdk`, and
 //! package with the `keefast-plugin` command (docs/plugins/README.md).
 
@@ -28,6 +32,7 @@ pub mod shortcut;
 mod store;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use wasmtime::Engine;
@@ -125,6 +130,10 @@ struct Plugin {
     runtime: Mutex<Runtime>,
     /// The shortcuts its commands got, by facet and command id, as the UI writes them.
     shortcuts: HashMap<(String, String), String>,
+    /// Whether its `validate` failed while [`PluginHost::date_due`] asked it about a date: it
+    /// isn't asked again until it loads again, so a broken Plugin doesn't cost a new instance
+    /// for every Card at every change.
+    dates_failed: AtomicBool,
 }
 
 impl Plugin {
@@ -289,6 +298,7 @@ impl PluginHost {
         self.plugins.push(Plugin {
             manifest,
             runtime: Mutex::new(runtime),
+            dates_failed: AtomicBool::new(false),
             shortcuts,
         });
         Ok(&self.plugins.last().expect("pushed above").manifest)
@@ -494,6 +504,92 @@ impl PluginHost {
                         .filter(|label| !label.is_empty())
                 })
         })
+    }
+
+    /// Whether a custom field of this name is a month-year Owned field of a running Plugin's
+    /// facet, such as a Card's expiry, so Password health collects only the Entries with one
+    /// before calling [`Self::date_due`].
+    pub fn dates_by(&self, name: &str) -> bool {
+        self.manifests().any(|manifest| {
+            manifest.contributions.facets.iter().any(|facet| {
+                facet
+                    .fields
+                    .iter()
+                    .any(|field| field.kind == FieldKind::MonthYear && field.name == name)
+            })
+        })
+    }
+
+    /// Whether a date on an Entry with these custom fields has come or is near, as its Plugin
+    /// says: a month-year Owned field of one of its facets that the Plugin's `validate` warns
+    /// about in `today` but not in January 2000, such as a Card that has expired or expires
+    /// soon. Asking twice tells a warning about the date from one about how the value is
+    /// written, which the Plugin gives whatever the month. The Plugin's own rules decide what
+    /// "soon" is; keefast keeps none of its own. Only month-year fields are passed to the
+    /// Plugin, a protected one only with the Plugin capability to read it, and `derive` never
+    /// runs.
+    ///
+    /// A failed call, either of the two, is no date due, and the Plugin isn't asked about dates
+    /// again until it loads again ([`Self::date_failures`]). `validate` must be pure: it is called
+    /// outside the Entry editor, with a month that isn't now (docs/plugins/README.md).
+    pub fn date_due(&self, fields: &[EntryField], today: MonthYear) -> bool {
+        /// A month before the dates a Plugin judges, written as the WIT says: four digits.
+        const LONG_AGO: MonthYear = MonthYear {
+            year: 2000,
+            month: 1,
+        };
+        let value_of = |name: &str| fields.iter().find(|field| field.name == name);
+        self.plugins
+            .iter()
+            .filter(|plugin| !plugin.dates_failed.load(Ordering::Relaxed))
+            .any(|plugin| {
+                let readable = |field: &EntryField| {
+                    !field.protected || plugin.manifest.has(Capability::ReadProtected)
+                };
+                plugin
+                    .manifest
+                    .contributions
+                    .facets
+                    .iter()
+                    .filter(|facet| {
+                        facet
+                            .detect
+                            .fields
+                            .iter()
+                            .all(|name| value_of(name).is_some())
+                    })
+                    .any(|facet| {
+                        facet
+                            .fields
+                            .iter()
+                            .filter(|owned| owned.kind == FieldKind::MonthYear)
+                            .filter_map(|owned| Some((owned, value_of(&owned.name)?)))
+                            .filter(|(_, field)| readable(field) && !field.value.trim().is_empty())
+                            .any(|(owned, field)| {
+                                let warns = |month| {
+                                    let answer = plugin
+                                        .runtime()
+                                        .validate(&facet.id, &owned.key, field.value, month)
+                                        .map(|problem| problem.is_some());
+                                    if answer.is_err() {
+                                        plugin.dates_failed.store(true, Ordering::Relaxed);
+                                    }
+                                    answer
+                                };
+                                warns(today) == Ok(true) && warns(LONG_AGO) == Ok(false)
+                            })
+                    })
+            })
+    }
+
+    /// The Plugins whose `validate` failed while [`Self::date_due`] asked about a date, by id:
+    /// they aren't asked about dates again until they load again.
+    pub fn date_failures(&self) -> Vec<&str> {
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.dates_failed.load(Ordering::Relaxed))
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect()
     }
 
     /// A Plugin's facet, checked to exist.
