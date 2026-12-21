@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use keefast_core::{EntryOrder, EntrySort};
 use keefast_workspace::{
-    AppConfig, ConfigStore, CopyField, EntryListOrder, EntryScope, FileConfigStore, PaneWidths,
-    ThemeSetting, UnlockSecrets, Workspace,
+    AppConfig, ConfigStore, CopyField, EntryListOrder, EntryScope, FileConfigStore, GlobalShortcut,
+    GlobalShortcuts, PaneWidths, ThemeSetting, UnlockSecrets, Workspace,
 };
 use support::{
     FakeClipboard, FakeClock, FakeConfigStore, FakeStorage, KEEPASSXC_KDBX4, PASSWORD,
@@ -362,6 +362,76 @@ fn shortcuts_are_kept_in_the_config_file() {
         .insert("lockAll".to_owned(), vec!["Ctrl Shift L".to_owned()]);
     store.save(&config).unwrap();
     assert_eq!(store.load().unwrap().shortcuts, config.shortcuts);
+}
+
+#[test]
+fn global_shortcuts_are_off_until_the_user_sets_them() {
+    assert_eq!(
+        AppConfig::default().global_shortcuts,
+        GlobalShortcuts::default()
+    );
+    assert_eq!(
+        load("").global_shortcuts.get(GlobalShortcut::ShowHide),
+        None
+    );
+    assert_eq!(load("").global_shortcuts.get(GlobalShortcut::LockAll), None);
+
+    let store = Arc::new(FakeConfigStore::default());
+    let (mut workspace, _) = workspace_with(store.clone());
+    workspace.set_global_shortcut(GlobalShortcut::ShowHide, Some("Ctrl Alt K".to_owned()));
+    assert_eq!(
+        workspace.global_shortcuts().get(GlobalShortcut::ShowHide),
+        Some("Ctrl Alt K")
+    );
+    assert_eq!(
+        workspace.global_shortcuts().get(GlobalShortcut::LockAll),
+        None
+    );
+    let saved = store.saved().unwrap().global_shortcuts;
+    assert_eq!(saved.get(GlobalShortcut::ShowHide), Some("Ctrl Alt K"));
+
+    // Turned off, it is forgotten.
+    workspace.set_global_shortcut(GlobalShortcut::ShowHide, None);
+    assert_eq!(workspace.global_shortcuts(), &GlobalShortcuts::default());
+    assert_eq!(
+        store.saved().unwrap().global_shortcuts,
+        GlobalShortcuts::default()
+    );
+}
+
+#[test]
+fn global_shortcuts_are_kept_in_the_config_file() {
+    let loaded = load("autosave = true\n\n[global_shortcuts]\nlock_all = \"Ctrl Alt Shift L\"\n");
+    assert_eq!(
+        loaded.global_shortcuts.get(GlobalShortcut::LockAll),
+        Some("Ctrl Alt Shift L")
+    );
+    assert_eq!(loaded.global_shortcuts.get(GlobalShortcut::ShowHide), None);
+    assert!(loaded.autosave);
+    // Blank keys are no shortcut.
+    let blank = load("[global_shortcuts]\nshow_hide = \" \"\n");
+    assert_eq!(blank.global_shortcuts.get(GlobalShortcut::ShowHide), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let store = FileConfigStore::new(path.clone());
+    // Left out of the file while both are off.
+    store.save(&AppConfig::default()).unwrap();
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("global_shortcuts")
+    );
+
+    let mut config = AppConfig::default();
+    config
+        .global_shortcuts
+        .set(GlobalShortcut::ShowHide, Some("Ctrl Alt K".to_owned()));
+    config
+        .global_shortcuts
+        .set(GlobalShortcut::LockAll, Some("Ctrl Alt Shift L".to_owned()));
+    store.save(&config).unwrap();
+    assert_eq!(store.load().unwrap(), config);
 }
 
 #[test]
