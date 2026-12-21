@@ -160,6 +160,11 @@
   .keys .krow .kreset svg.lucide { width: 13px; height: 13px; }
   .keys .kerr { display: flex; align-items: center; gap: 6px; padding: 0 16px 6px; font-size: var(--text-sm); color: var(--danger); }
   .keys .kerr svg.lucide { width: 13px; height: 13px; flex: none; }
+  /* Global shortcuts: their keys are a button that records the next ones pressed, as above. */
+  .gkey { display: inline-flex; align-items: center; height: 26px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: default; }
+  .gkey:hover { border-color: var(--border-strong); }
+  .gkey:focus-visible { outline: none; border-color: var(--border-focus); }
+  .gkey.is-recording { padding: 0 8px; border-color: var(--accent); background: var(--accent-bg); font-size: var(--text-sm); color: var(--accent-fg); }
 
   /* Vault settings C */
   .vs-file .desc { font-family: var(--font-mono); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
