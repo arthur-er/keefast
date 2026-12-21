@@ -14,17 +14,22 @@ import { estimateStrength } from "./generator";
 /** How soon an Entry expires to be expiring, as the Workspace's `EXPIRING_SOON`. */
 const EXPIRING_SOON = 30 * 24 * 60 * 60;
 
+/** Whether a password is a field reference to another Entry's, `{REF:…}` in any case, which
+ * that Entry is checked for. */
+const isReference = (password: string) => password.slice(0, 5).toUpperCase() === "{REF:";
+
 export async function vaultHealth(v: MockVault, runs: (id: string) => boolean): Promise<VaultHealthView> {
   const entries = v.entries.filter((e) => !inBin(v, e.group));
+  const own = entries.filter((e) => !isReference(e.password));
   const byPassword = new Map<string, string[]>();
-  for (const e of entries) if (e.password) byPassword.set(e.password, [...(byPassword.get(e.password) ?? []), e.id]);
+  for (const e of own) if (e.password) byPassword.set(e.password, [...(byPassword.get(e.password) ?? []), e.id]);
   const cards: string[] = [];
   for (const e of entries) if (await dateDue(e.fields, runs, new Date(now() * 1000))) cards.push(e.id);
   return {
     checked: entries.length,
     reused: [...byPassword.values()].filter((ids) => ids.length > 1),
-    weak: entries.filter((e) => e.password && estimateStrength(e.password).score === "weak").map((e) => e.id),
-    empty: entries.filter((e) => !e.password && e.username.trim()).map((e) => e.id),
+    weak: own.filter((e) => e.password && estimateStrength(e.password).score === "weak").map((e) => e.id),
+    empty: own.filter((e) => !e.password && e.username.trim()).map((e) => e.id),
     expiring: entries.filter((e) => e.expires !== null && e.expires <= now() + EXPIRING_SOON).map((e) => e.id),
     cards,
   };

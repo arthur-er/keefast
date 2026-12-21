@@ -10,6 +10,10 @@
 //! for each map. Nothing derived from a password outlives the call, so there is no hash to keep,
 //! compare later or leak.
 //!
+//! A password that is a field reference (`{REF:P@I:…}`) is another Entry's, which is checked for
+//! it, so it is left out of reuse, weakness and emptiness: read as text, every reference to one
+//! Entry would look reused, and strong.
+//!
 //! A Card's expiry is not judged here: only the app runs Plugins, so the caller says which
 //! Entries' dates are due (`keefast_plugins::PluginHost::date_due`), from the Entries listed
 //! by [`Workspace::health_entries`].
@@ -56,7 +60,9 @@ impl Workspace {
         for entry in entries_outside_recycle_bin(&open.vault) {
             health.checked += 1;
             let password = entry.password().expose_secret();
-            if !password.is_empty() {
+            if is_reference(password) {
+                // Another Entry's password, checked with that Entry.
+            } else if !password.is_empty() {
                 let index = *index_of.entry(password).or_insert_with(|| {
                     let weak = PasswordStrength::estimate(password).score() == StrengthScore::Weak;
                     passwords.push((Vec::new(), weak));
@@ -96,4 +102,12 @@ impl Workspace {
             .flat_map(|open| entries_outside_recycle_bin(&open.vault))
             .collect()
     }
+}
+
+/// Whether `password` is a KeePass field reference, such as `{REF:P@I:<uuid>}`, in any case, as
+/// KeePass reads placeholders.
+fn is_reference(password: &str) -> bool {
+    password
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("{REF:"))
 }

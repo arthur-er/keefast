@@ -136,6 +136,22 @@ fn a_sign_in_without_a_password_is_empty_and_a_note_or_a_card_is_not() {
 }
 
 #[test]
+fn a_password_referring_to_another_entrys_is_left_to_that_entry() {
+    let mut h = harness();
+    let source = h.add(login("Google", "letmein"));
+    let reference = format!("{{REF:P@I:{}}}", "0123456789ABCDEF0123456789ABCDEF");
+    h.add(login("YouTube", &reference));
+    h.add(login("Gmail", &reference));
+    h.add(login("Drive", &reference.to_lowercase()));
+
+    let health = h.health();
+    assert!(health.reused.is_empty());
+    assert_eq!(health.weak, vec![source]);
+    assert!(health.empty.is_empty());
+    assert_eq!(health.checked, 4);
+}
+
+#[test]
 fn entries_expired_or_expiring_within_30_days_are_expiring() {
     let mut h = harness();
     let at = |days: i64| Some(Timestamp::from_unix_seconds(START as i64 + days * DAY));
