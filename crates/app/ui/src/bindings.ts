@@ -605,6 +605,15 @@ export const commands = {
 	 *  Entries stay. Ask the user first.
 	 */
 	revokeAgentPairing: (vault: VaultId, pairing: string) => typedError<null, ApiError>(__TAURI_INVOKE("revoke_agent_pairing", { vault, pairing })),
+	/**
+	 *  Renames a pairing a Merge left needing a new name or a new subgroup to `name`. One that needs
+	 *  only a new name keeps its own subgroup. One that needs a new subgroup gets the one by that
+	 *  name in the Agent group: a Group there by that name that no other pairing holds, such as one
+	 *  the user renamed for it, or else a new one; its Standing approvals on the Group it leaves and
+	 *  below, and the decisions remembered for it on the Entries there, are removed. Its token,
+	 *  scope and rights stay.
+	 */
+	renameMergedPairing: (vault: VaultId, pairing: string, name: string) => typedError<AgentPairingView, ApiError>(__TAURI_INVOKE("rename_merged_pairing", { vault, pairing, name })),
 	getEntryAgentAccess: (vault: VaultId, entry: EntryId) => typedError<EntryAgentAccess, ApiError>(__TAURI_INVOKE("get_entry_agent_access", { vault, entry })),
 	/**
 	 *  Remembers that the Agent pairing `pairing` may (`allow`) or may not use the Entry with a
@@ -939,8 +948,22 @@ export type AgentPairingKind = "agent" | "gateway";
 export type AgentPairingView = {
 	id: string,
 	name: string,
-	/**  Its own subgroup of the Agent group, which it always reads. */
+	/**
+	 *  Its own subgroup of the Agent group, which it always reads; while it needs a new
+	 *  subgroup, the Group it was made with, which it reaches nothing in.
+	 */
 	group: GroupId,
+	/**
+	 *  The name of the earlier pairing that holds the Group it was made with, as a Merge of two
+	 *  copies of the Vault that each paired into one Group leaves it (#270): it reaches nothing
+	 *  in that Group until it is renamed into a new subgroup.
+	 */
+	needsNewSubgroup: string | null,
+	/**
+	 *  The name of the earlier pairing that has its name, as such a Merge leaves it too. Its
+	 *  access is untouched; it needs only another name.
+	 */
+	needsNewName: string | null,
 	/**
 	 *  The Groups of its Pairing scope besides its own subgroup, anywhere in the Vault: the
 	 *  root Group for the whole Vault.

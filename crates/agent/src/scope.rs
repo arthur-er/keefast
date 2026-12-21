@@ -14,6 +14,10 @@
 //! nowhere else, so no path, UUID or name it gives can take a write out of its scope. Its own
 //! subgroup is known by its Group, never by its name or its path: two Groups may share a path,
 //! and an Entry in the one the pairing only reads then has a path that looks like one of its own.
+//! A pairing that [needs a new subgroup](crate::AgentPairing::needs_new_subgroup) has none, and
+//! the Group it was made with is left out of its walk whatever its scope says, so it neither
+//! reads nor writes there through any tool, a gateway's included, and no Standing approval of
+//! its answers there.
 //!
 //! A Secret reference's path starts at the root Group, which it leaves out: the names of the
 //! Groups below it, then the Entry's title, joined by `/`.
@@ -439,9 +443,11 @@ impl<'v> Walk<'v, '_> {
     ) {
         // Neither the Recycle Bin nor a Group Hidden from Agents is walked into: no pairing
         // reaches them, their subgroups or any of their Entries, nor finds its own subgroup
-        // there to create in.
+        // there to create in. Nor is the Group a pairing that needs a new subgroup was made
+        // with, by that pairing: an earlier one may hold it (#270).
         if self.vault.recycle_bin() == Some(group.id())
             || self.settings.group_marked_hidden(group.id())
+            || self.pairing.left_subgroup() == Some(group.id())
         {
             return;
         }
@@ -451,7 +457,7 @@ impl<'v> Walk<'v, '_> {
         };
         // Its own subgroup counts as its own only while it is in the Agent group, as it was
         // made: moved out, it is just another Group.
-        let own = in_agent_group && group.id() == self.pairing.group();
+        let own = in_agent_group && self.pairing.own_subgroup() == Some(group.id());
         // Under the Agent group, the nearest pairing's own subgroup decides for itself and all
         // beneath it, down to the next one: another pairing's own subgroup nested in this one's
         // is that pairing's alone, and this one's nested in another's is this one's.
@@ -461,7 +467,7 @@ impl<'v> Walk<'v, '_> {
                 .settings
                 .pairings()
                 .iter()
-                .any(|pairing| pairing.group() == group.id());
+                .any(|pairing| pairing.own_subgroup() == Some(group.id()));
         let in_own = match (own, anothers) {
             (true, _) => Some(true),
             (_, true) => Some(false),

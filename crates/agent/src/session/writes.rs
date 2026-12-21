@@ -39,7 +39,9 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{AgentError, AgentReply, AgentSession, SecretReference, VaultAccess};
+use super::{
+    AgentError, AgentReply, AgentSession, NEEDS_NEW_SUBGROUP, SecretReference, VaultAccess,
+};
 use crate::approver::{
     AgentPrompt, Approval, MAX_SHOWN_REFERENCE, MAX_SHOWN_TITLE, WritePrompt, one_line,
 };
@@ -623,14 +625,18 @@ impl AgentSession {
             // Its own subgroup has left the Agent group: name where the Entry would have gone,
             // unless it is Hidden from Agents, whose path no pairing is told.
             let own = scope.own_path().ok_or_else(|| {
+                // One that needs a new subgroup isn't told where the Group it was made with
+                // is: an earlier pairing holds it now (#270).
                 let at = group_path(scope.vault(), pairing.group())
                     .filter(|path| !path.is_empty())
                     .filter(|_| !hidden_group(scope.vault(), scope.settings(), pairing.group()))
+                    .filter(|_| pairing.needs_new_subgroup().is_none())
                     .unwrap_or_else(|| pairing.name().to_owned());
-                refuse(
-                    "the pairing's own subgroup is gone, recycled or Hidden from Agents",
-                    AgentError::NotOwnEntry(format!("{at}/{title}")),
-                )
+                let reason = match pairing.needs_new_subgroup() {
+                    Some(_) => NEEDS_NEW_SUBGROUP,
+                    None => "the pairing's own subgroup is gone, recycled or Hidden from Agents",
+                };
+                refuse(reason, AgentError::NotOwnEntry(format!("{at}/{title}")))
             })?;
             return Ok(Target::New {
                 group: pairing.group(),

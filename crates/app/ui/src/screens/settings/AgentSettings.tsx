@@ -9,10 +9,12 @@
 // Standing approval, so it resolves their values unattended, except an Entry marked Always ask.
 // An Agent pairing's Standing approvals, which let it work unattended, open from its row
 // (./StandingApprovals.tsx). Connect, which pairs an AI tool and writes its MCP config, lists the
-// tools in a card of its own (./ConnectAiTool.tsx).
+// tools in a card of its own (./ConnectAiTool.tsx). A pairing that a Merge left sharing its own
+// subgroup or its name with an earlier one needs a new subgroup (#270): its row says so, and
+// gives it one under a new name.
 
 import { type ReactNode, useState } from "react";
-import { Bot, Copy, EyeOff, History, Plug, Plus, Waypoints } from "lucide-react";
+import { Bot, Copy, EyeOff, History, Plug, Plus, TriangleAlert, Waypoints } from "lucide-react";
 
 import { api, errorMessage } from "@/api";
 import type { AgentPairingView, AgentPolicy, AgentSettingsView, GroupId, VaultId } from "@/bindings";
@@ -55,9 +57,27 @@ const GATEWAY_IN_SCOPE_NOTE =
   "Also creates logins in any Group it reaches and changes the logins it lists, never one Hidden from Agents, without asking, as its Groups' Standing approvals allow. An Always ask Entry is never written by it. Its changes stay in each Entry's history.";
 const IN_SCOPE_OFF_NOTE = "Turn on writing in its own subgroup first.";
 
+const NEW_SUBGROUP_NOTE =
+  "Two copies of this Vault each paired into one Group before they were merged. The pairing made first keeps it, and this one reaches nothing in that Group until it has its own. Give it a new name: it gets the subgroup of that name in the Agent group, a new one unless one is there that no pairing holds. Its token and scope stay; its Standing approvals and remembered decisions in the Group it leaves go.";
+const NEW_NAME_NOTE =
+  "Two copies of this Vault each paired under one name before they were merged. The pairing made first keeps the name, and prompts and the audit log tell pairings apart by it. This one keeps its subgroup, token and access: only its name changes. Its subgroup keeps its own name, so the Agent group may show two Groups by that name: rename one there if that's confusing.";
+
+/** A pairing's own subgroup, or `null` while it needs a new one and has none. */
+function ownGroup(pairing: AgentPairingView): GroupId | null {
+  return pairing.needsNewSubgroup !== null ? null : pairing.group;
+}
+
+/** The line a pairing's row adds while a Merge left it needing a new subgroup, or else a new
+ * name: which earlier pairing keeps its subgroup, or its name. */
+export function mergedPairingText(pairing: AgentPairingView): string | null {
+  if (pairing.needsNewSubgroup !== null) return `Needs a new subgroup: “${pairing.needsNewSubgroup}” holds its own`;
+  if (pairing.needsNewName !== null) return `Needs a new name: “${pairing.needsNewName}” has it`;
+  return null;
+}
+
 /** What an Agent pairing reaches, its own subgroup first, and where it writes. */
 export function readsText(pairing: AgentPairingView, settings: AgentSettingsView): string {
-  const reaches = scopeSummary(settings, pairing.group, pairing.scope);
+  const reaches = scopeSummary(settings, ownGroup(pairing), pairing.scope);
   if (!pairing.canCreate) return reaches;
   return `${reaches} · ${pairing.mayWriteInScope ? "writes in its scope" : "creates Entries"}`;
 }
@@ -65,13 +85,13 @@ export function readsText(pairing: AgentPairingView, settings: AgentSettingsView
 /** What a Gateway pairing reaches, its own subgroup first, and where it writes. */
 export function gatewayText(pairing: AgentPairingView, settings: AgentSettingsView): string {
   const writes = !pairing.canCreate ? "read only" : pairing.mayWriteInScope ? "writes logins in its scope" : "writes logins";
-  return `${scopeSummary(settings, pairing.group, pairing.scope)} · ${writes}`;
+  return `${scopeSummary(settings, ownGroup(pairing), pairing.scope)} · ${writes}`;
 }
 
 /** The line a pairing's row adds while its own subgroup is Hidden from Agents, marked or below a
  * Group marked, such as the Agent group: it reads and writes nothing there until it is cleared. */
 export function ownSubgroupHiddenText(pairing: AgentPairingView, settings: AgentSettingsView, kind: "agent" | "gateway"): string | null {
-  if (!hiddenGroups(settings).has(pairing.group)) return null;
+  if (pairing.needsNewSubgroup !== null || !hiddenGroups(settings).has(pairing.group)) return null;
   return `Its own subgroup is Hidden from Agents, so it reads and ${kind === "agent" ? "creates" : "writes"} nothing there`;
 }
 
@@ -463,8 +483,10 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
         </div>
         <div className="desc pair-meta truncate">{gatewayText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "gateway")} />
+        <MergedPairingLine pairing={pairing} />
       </div>
       <div className="ctl">
+        <MergedPairingButton vault={vault} pairing={pairing} />
         <Popover open={reading} onOpenChange={setReading}>
           <PopoverTrigger asChild>
             <Button size="sm" variant="ghost">
@@ -476,7 +498,7 @@ function GatewayPairingRow({ vault, settings, pairing }: { vault: VaultId; setti
             <p>{GATEWAY_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
-              own={pairing.group}
+              own={ownGroup(pairing)}
               scope={pairing.scope}
               onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />
@@ -507,6 +529,81 @@ function OwnSubgroupHidden({ text }: { text: string | null }) {
       <EyeOff className="ico-sm flex-none" aria-hidden />
       {text}
     </div>
+  );
+}
+
+function MergedPairingLine({ pairing }: { pairing: AgentPairingView }) {
+  const text = mergedPairingText(pairing);
+  if (text === null) return null;
+  return (
+    <div className="desc pair-meta pair-hidden">
+      <TriangleAlert className="ico-sm flex-none" aria-hidden />
+      {text}
+    </div>
+  );
+}
+
+/** Renames a pairing a Merge left needing a new subgroup or a new name, to the name the user
+ * types: one that needs a new subgroup gets the one by that name. Shown only while it needs
+ * either. */
+function MergedPairingButton({ vault, pairing }: { vault: VaultId; pairing: AgentPairingView }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (pairing.needsNewSubgroup === null && pairing.needsNewName === null) return null;
+  const subgroup = pairing.needsNewSubgroup !== null;
+  const give = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const renamed = await api.renameMergedPairing(vault, pairing.id, name);
+      setOpen(false);
+      toast(subgroup ? `“${renamed.name}” has its own subgroup` : `Renamed to “${renamed.name}”`, { icon: "check" });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setName("");
+          setError(null);
+        }
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button size="sm">{subgroup ? "New subgroup…" : "New name…"}</Button>
+      </PopoverTrigger>
+      <RowPop onClose={() => setOpen(false)}>
+        <h4>{subgroup ? `A new subgroup for “${pairing.name}”` : `A new name for “${pairing.name}”`}</h4>
+        <p>{subgroup ? NEW_SUBGROUP_NOTE : NEW_NAME_NOTE}</p>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy && name.trim() !== "") void give();
+          }}
+        >
+          <Field label="New name" htmlFor={`new-subgroup-${pairing.id}`} error={error}>
+            <Input id={`new-subgroup-${pairing.id}`} autoFocus value={name} invalid={error !== null} onChange={(event) => setName(event.target.value)} />
+          </Field>
+          <div className="hstack justify-end">
+            <Button size="sm" variant="ghost" type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" type="submit" disabled={busy || name.trim() === ""}>
+              {subgroup ? "Give it this subgroup" : "Rename"}
+            </Button>
+          </div>
+        </form>
+      </RowPop>
+    </Popover>
   );
 }
 
@@ -560,9 +657,11 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
         </div>
         <div className="desc pair-meta truncate">{readsText(pairing, settings)}</div>
         <OwnSubgroupHidden text={ownSubgroupHiddenText(pairing, settings, "agent")} />
+        <MergedPairingLine pairing={pairing} />
         <UnattendedLine vault={vault} pairing={pairing.id} hidden={hiddenGroups(settings)} />
       </div>
       <div className="ctl">
+        <MergedPairingButton vault={vault} pairing={pairing} />
         <Button size="sm" variant="ghost" onClick={() => setApproving(true)}>
           Standing approvals…
         </Button>
@@ -578,7 +677,7 @@ function AgentPairingRow({ vault, settings, pairing }: { vault: VaultId; setting
             <p>{AGENT_SCOPE_NOTE}</p>
             <ScopePicker
               settings={settings}
-              own={pairing.group}
+              own={ownGroup(pairing)}
               scope={pairing.scope}
               onChange={(scope) => void api.setAgentPairingAccess(vault, pairing.id, scope, pairing.canCreate).catch(fail)}
             />
