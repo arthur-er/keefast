@@ -4,6 +4,7 @@
 mod atomic_file;
 mod attachments;
 mod background;
+mod backup;
 mod browser;
 mod browser_hosts;
 mod bulk;
@@ -44,6 +45,7 @@ use secrecy::SecretString;
 
 pub use attachments::{read_attachment, write_attachment};
 pub use background::settled_vault_file_changes;
+pub use backup::{BackupError, EncryptedBackup, ExportFormat, PendingBackup};
 pub use browser::{
     AccessAnswer, AccessId, AccessRequest, BrowserHandled, BrowserReply, BrowserSession,
     ConnectionId, FormFill, FormPick, KEEPASSXC_VERSION, LoginEdits, LoginId, LoginRequest,
