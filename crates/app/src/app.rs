@@ -34,7 +34,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         // Each module lists its own commands and events: see `collect_all_commands!`.
         .commands(commands::collect_all_commands!(
-            workspace vaults groups entries bulk facets history totp attachments icons clipboard
+            workspace vaults groups entries bulk facets health history totp attachments icons clipboard
             generator settings updates plugins vault_settings agents standing_approvals agent_hosts
             connect connect_remote hidden_from_agents dropbox browser window
         ))

@@ -17,6 +17,7 @@ pub mod entries;
 pub mod facets;
 pub mod generator;
 pub mod groups;
+pub mod health;
 pub mod hidden_from_agents;
 pub mod history;
 pub mod icons;
