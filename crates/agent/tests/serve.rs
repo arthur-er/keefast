@@ -846,6 +846,38 @@ async fn an_approver_client_with_a_token_the_host_doesnt_know_hears_why() {
     assert!(why.contains("pair it again"), "{why}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approver_client_that_cant_reach_its_host_says_so_in_keefasts_words() {
+    // A port nothing listens on: bound, then let go.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (send, heard) = std::sync::mpsc::channel();
+    let _client = ApproverClient::start(
+        AgentHost {
+            url: format!("http://127.0.0.1:{port}"),
+            token: zeroize::Zeroizing::new("kfapprover_x".to_owned()),
+            certificate: None,
+        },
+        move |event| {
+            let _ = send.send(event);
+        },
+    );
+
+    let ApproverClientEvent::Disconnected(why) = next_heard(&heard).await else {
+        panic!("expected it not to connect");
+    };
+    // The HTTP client's account, which names the OS's error, goes to stderr instead.
+    assert!(
+        why.starts_with(&format!("can't reach http://127.0.0.1:{port}")),
+        "{why}"
+    );
+    assert!(!why.contains("os error"), "{why}");
+    assert!(!why.to_lowercase().contains("refused"), "{why}");
+}
+
 /// A web server on loopback that answers every request with its `Authorization` header, and
 /// keeps each request's URL and that header.
 struct EchoServer {

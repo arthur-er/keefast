@@ -94,9 +94,10 @@ describe("a pairing's Standing approvals", () => {
   it("say how long each lasts", () => {
     const end = endOfDay("2026-12-20");
     const day = new Date(2026, 11, 20).toLocaleDateString(undefined, { dateStyle: "medium" });
-    expect(endText(approval({}))).toBe("No end date");
-    expect(endText(approval({ endsAt: end }))).toBe(`Until the end of ${day}`);
-    expect(endText(approval({ endsAt: end, ended: true }))).toBe(`Ended after ${day}`);
+    const before = end - 60;
+    expect(endText(approval({}), before)).toBe("No end date");
+    expect(endText(approval({ endsAt: end }), before)).toBe(`Until the end of ${day}`);
+    expect(endText(approval({ endsAt: end, ended: true }), before)).toBe(`Ended after ${day}`);
   });
 
   it("make the row say where the pairing works unattended, leaving out ended ones and those out of its scope", () => {

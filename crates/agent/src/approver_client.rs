@@ -342,6 +342,25 @@ fn stream(host: &AgentHost, stop: &AtomicBool, on_event: &dyn Fn(ApproverClientE
     }
 }
 
+/// Why the stream couldn't be opened, in keefast's words by kind of failure, for the desktop to
+/// show. The HTTP client's own account, which may hold what a server sent, goes to stderr
+/// (ADR 0004 update 2026-12-20).
+fn unreachable(base: &str, error: &ureq::Error) -> String {
+    eprintln!("keefast: can't reach the Agent host at {base}: {error}");
+    let why = match error {
+        ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            ": nothing is listening there"
+        }
+        ureq::Error::HostNotFound => ": its address isn't known",
+        ureq::Error::Timeout(_) => ": it didn't answer in time",
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => {
+            ": the secure connection failed, as when its certificate isn't trusted"
+        }
+        _ => "",
+    };
+    format!("can't reach {base}{why}")
+}
+
 /// Reads one stream until it ends, and says why it did.
 fn read_stream(
     host: &AgentHost,
@@ -358,7 +377,7 @@ fn read_stream(
         .call()
     {
         Ok(response) => response,
-        Err(error) => return format!("can't reach {}: {error}", host.base()),
+        Err(error) => return unreachable(host.base(), &error),
     };
     match response.status().as_u16() {
         200 => {}
@@ -380,7 +399,10 @@ fn read_stream(
         }
         let line = match line {
             Ok(line) => line,
-            Err(error) => return format!("the connection dropped: {error}"),
+            Err(error) => {
+                eprintln!("keefast: the Agent host's connection dropped: {error}");
+                return "the connection dropped".to_owned();
+            }
         };
         if let Some(value) = line.strip_prefix("data:") {
             data.push_str(value.trim_start());

@@ -1,5 +1,10 @@
 //! What a command tells the web UI when it fails: a kind to branch on, and a sentence to show,
 //! in the words the GPUI app used.
+//!
+//! The message and its detail hold keefast's own words, or what this machine said of a local
+//! failure, such as the OS's text for a file it couldn't read or write. Nothing a server sent
+//! shows: Dropbox's answers and the HTTP client's errors become keefast's words for the kind of
+//! failure, and go to stderr as they came (ADR 0004 update 2026-12-20).
 
 use keefast_core::{
     EditError, EncryptionError, GeneratorError, KeyFileError, OpenError, TotpError,
@@ -7,13 +12,15 @@ use keefast_core::{
 use keefast_workspace::{
     ChangeKeyError, CopyError, CreateVaultError, DropboxError, EditEntryError, EditVaultError,
     EntryEditError, ImportIconError, NewKeyError, OpenVaultError, SaveVaultError, StorageError,
-    TotpQrError,
+    TotpQrError, VaultLocation,
 };
 use serde::Serialize;
 use specta::Type;
 
+use crate::dto::LocationView;
+
 /// A failed command. `message` is a whole sentence for the user; `detail` is the technical
-/// reason, when there is one worth showing under it.
+/// reason, when there is one worth showing under it. Neither holds what a server sent.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiError {
@@ -54,6 +61,11 @@ pub enum ErrorKind {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+/// Writes to stderr what the UI isn't shown of a failure: what a server sent, as it came.
+pub fn log_unshown(what: impl std::fmt::Display) {
+    eprintln!("keefast: {what}");
+}
 
 impl ApiError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
@@ -264,12 +276,17 @@ impl From<OpenVaultError> for ApiError {
                 "This Vault file is in Dropbox, which this build of keefast can't reach.",
                 None,
             ),
-            OpenVaultError::Storage(StorageError::Offline(reason)) => (
-                Dropbox,
-                "Dropbox can't be reached, and this Vault file has not been opened on this \
-                 machine before.",
-                Some(reason),
-            ),
+            OpenVaultError::Storage(StorageError::Offline(reason)) => {
+                log_unshown(format_args!(
+                    "can't reach the Vault file's Storage provider: {reason}"
+                ));
+                (
+                    Dropbox,
+                    "Dropbox can't be reached, and this Vault file has not been opened on this \
+                     machine before.",
+                    None,
+                )
+            }
             OpenVaultError::Storage(StorageError::Dropbox(error)) => return error.into(),
             OpenVaultError::KeyFileNotFound(_) => {
                 (NotFound, "The Key file could not be found.", None)
@@ -298,34 +315,84 @@ impl From<OpenVaultError> for ApiError {
 
 impl From<DropboxError> for ApiError {
     fn from(error: DropboxError) -> Self {
-        let message = match &error {
-            DropboxError::NotConfigured => {
-                return Self::new(
-                    ErrorKind::Unavailable,
-                    "This build of keefast has no Dropbox app key.",
-                );
-            }
-            DropboxError::Cancelled => {
-                return Self::new(ErrorKind::Cancelled, "Connecting Dropbox was stopped.");
-            }
-            DropboxError::NotConnected | DropboxError::AccessRevoked => {
-                "Dropbox no longer lets keefast in. Connect your account again."
-            }
-            DropboxError::Refused(_) => "Dropbox was not connected.",
-            DropboxError::Callback(_) => {
-                "keefast could not wait for Dropbox's answer. Is another keefast connecting \
-                 Dropbox?"
-            }
-            DropboxError::Network(_) => "Dropbox can't be reached. Check your connection.",
-            DropboxError::NotFound => "That is no longer in Dropbox.",
-            DropboxError::Conflict => "The Vault file changed in Dropbox since keefast read it.",
-            DropboxError::Api(_) => "Dropbox reported an error.",
-            DropboxError::SecretStore(_) => {
-                "The OS secret store isn't available, so keefast can't keep your Dropbox account \
-                 connected."
+        let kind = match &error {
+            DropboxError::NotConfigured => ErrorKind::Unavailable,
+            DropboxError::Cancelled => ErrorKind::Cancelled,
+            _ => ErrorKind::Dropbox,
+        };
+        // What failed on this machine may show; what Dropbox or the HTTP client said goes to
+        // stderr.
+        let detail = match &error {
+            DropboxError::Callback(error) => Some(error.to_string()),
+            DropboxError::SecretStore(error) => Some(error.to_string()),
+            _ => {
+                log_dropbox(&error);
+                None
             }
         };
-        Self::new(ErrorKind::Dropbox, message).with_detail(error.to_string())
+        Self {
+            kind,
+            message: describe_dropbox(&error).to_owned(),
+            detail,
+        }
+    }
+}
+
+/// Dropbox's failure in keefast's words, by kind.
+fn describe_dropbox(error: &DropboxError) -> &'static str {
+    match error {
+        DropboxError::NotConfigured => "This build of keefast has no Dropbox app key.",
+        DropboxError::Cancelled => "Connecting Dropbox was stopped.",
+        DropboxError::NotConnected | DropboxError::AccessRevoked => {
+            "Dropbox no longer lets keefast in. Connect your account again."
+        }
+        DropboxError::Refused(_) => "Dropbox was not connected.",
+        DropboxError::Callback(_) => {
+            "keefast could not wait for Dropbox's answer. Is another keefast connecting Dropbox?"
+        }
+        DropboxError::Network(_) => OFFLINE,
+        DropboxError::NotFound => "That is no longer in Dropbox.",
+        DropboxError::Conflict => "The Vault file changed in Dropbox since keefast read it.",
+        DropboxError::Api(_) => "Dropbox reported an error.",
+        DropboxError::SecretStore(_) => {
+            "The OS secret store isn't available, so keefast can't keep your Dropbox account \
+             connected."
+        }
+    }
+}
+
+const OFFLINE: &str = "Dropbox can't be reached. Check your connection.";
+
+/// Logs what Dropbox, or the HTTP client on the way to it, said.
+fn log_dropbox(error: &DropboxError) {
+    if let DropboxError::Refused(_) | DropboxError::Network(_) | DropboxError::Api(_) = error {
+        log_unshown(error);
+    }
+}
+
+/// What a command's error says under its message of a Storage provider's failure: the OS's text
+/// for a file on this machine, keefast's words for the rest. A Vault file is named as the UI
+/// names it.
+fn storage_detail(error: &StorageError) -> String {
+    let place = |location: &VaultLocation| LocationView::from(location).description;
+    match error {
+        StorageError::NotFound(location) => format!("No file is at “{}”.", place(location)),
+        StorageError::Exists(location) => format!("A file is already at “{}”.", place(location)),
+        StorageError::Unavailable(location) => {
+            format!("No Storage provider can reach “{}”.", place(location))
+        }
+        StorageError::Io(error) => error.to_string(),
+        StorageError::Conflict => "The Vault file was changed elsewhere meanwhile.".to_owned(),
+        StorageError::Offline(reason) => {
+            log_unshown(format_args!(
+                "can't reach the Vault file's Storage provider: {reason}"
+            ));
+            OFFLINE.to_owned()
+        }
+        StorageError::Dropbox(error) => {
+            log_dropbox(error);
+            describe_dropbox(error).to_owned()
+        }
     }
 }
 
@@ -394,7 +461,7 @@ impl From<CreateVaultError> for ApiError {
             ),
             CreateVaultError::Storage(error) => {
                 Self::new(ErrorKind::Io, "The Vault file could not be written there.")
-                    .with_detail(error.to_string())
+                    .with_detail(storage_detail(&error))
             }
         }
     }
@@ -412,7 +479,11 @@ impl From<ChangeKeyError> for ApiError {
 
 impl From<SaveVaultError> for ApiError {
     fn from(error: SaveVaultError) -> Self {
-        let detail = error.to_string();
+        let detail = match &error {
+            SaveVaultError::Storage(error) => storage_detail(error),
+            // keefast's own account of the Vault file it read, or of its settings.
+            _ => error.to_string(),
+        };
         let (kind, message) = match &error {
             SaveVaultError::VaultNotOpen => return Self::vault_not_found(),
             SaveVaultError::InProgress => (
@@ -424,10 +495,7 @@ impl From<SaveVaultError> for ApiError {
                 "The Vault file was changed elsewhere with another master key, so its changes \
                  can't be Merged. Nothing was overwritten.",
             ),
-            SaveVaultError::Storage(StorageError::Offline(_)) => (
-                ErrorKind::Dropbox,
-                "Dropbox can't be reached. Check your connection.",
-            ),
+            SaveVaultError::Storage(StorageError::Offline(_)) => (ErrorKind::Dropbox, OFFLINE),
             SaveVaultError::Storage(StorageError::Conflict) => (
                 ErrorKind::Conflict,
                 "The Vault file kept changing while keefast saved it. Try again.",
@@ -511,5 +579,98 @@ impl From<tauri::Error> for ApiError {
     fn from(error: tauri::Error) -> Self {
         Self::new(ErrorKind::Unavailable, "keefast could not do that.")
             .with_detail(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// What a server might answer: Dropbox's error summary, or the HTTP client's account of a
+    /// failed request.
+    const FROM_SERVER: &str = "path/not_found/.. (request id 7f3a, https://api.dropboxapi.com)";
+
+    fn shows(error: &ApiError, text: &str) -> bool {
+        error.message.contains(text) || error.detail.as_deref().is_some_and(|d| d.contains(text))
+    }
+
+    fn server_failures() -> [DropboxError; 3] {
+        [
+            DropboxError::Api(FROM_SERVER.into()),
+            DropboxError::Network(FROM_SERVER.into()),
+            DropboxError::Refused(FROM_SERVER.into()),
+        ]
+    }
+
+    #[test]
+    fn a_dropbox_error_shows_nothing_dropbox_or_the_http_client_said() {
+        for failure in server_failures() {
+            let error = ApiError::from(failure);
+            assert_eq!(error.kind, ErrorKind::Dropbox);
+            assert!(!shows(&error, FROM_SERVER), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_save_shows_nothing_a_server_said() {
+        let failures = server_failures()
+            .map(|failure| SaveVaultError::Storage(StorageError::Dropbox(failure)))
+            .into_iter()
+            .chain([SaveVaultError::Storage(StorageError::Offline(
+                FROM_SERVER.into(),
+            ))]);
+        for failure in failures {
+            let error = ApiError::from(failure);
+            assert!(!shows(&error, FROM_SERVER), "{error:?}");
+            assert!(error.detail.is_some(), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn opening_or_creating_a_vault_file_shows_nothing_a_server_said() {
+        let opened = ApiError::from(OpenVaultError::Storage(StorageError::Offline(
+            FROM_SERVER.into(),
+        )));
+        assert!(!shows(&opened, FROM_SERVER), "{opened:?}");
+        for failure in server_failures() {
+            let created = ApiError::from(CreateVaultError::Storage(StorageError::Dropbox(failure)));
+            assert!(!shows(&created, FROM_SERVER), "{created:?}");
+        }
+    }
+
+    #[test]
+    fn a_vault_file_missing_or_in_the_way_is_named_as_the_ui_names_it() {
+        let dropbox = VaultLocation::Dropbox("/Apps/Work.kdbx".into());
+        let saved = ApiError::from(SaveVaultError::Storage(StorageError::NotFound(dropbox)));
+        let detail = saved.detail.unwrap();
+        assert!(detail.contains("“Dropbox: /Apps/Work.kdbx”"), "{detail}");
+        assert!(!detail.contains("Dropbox(\""), "{detail}");
+
+        let path = PathBuf::from("/home/me/Vault.kdbx");
+        let local = VaultLocation::Local(path.clone());
+        let created = ApiError::from(CreateVaultError::Storage(StorageError::Exists(local)));
+        let detail = created.detail.unwrap();
+        assert!(
+            detail.contains(&format!("“{}”", path.display())),
+            "{detail}"
+        );
+        assert!(!detail.contains("Local("), "{detail}");
+    }
+
+    #[test]
+    fn a_local_file_error_shows_what_the_os_said() {
+        let os = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        );
+        let saved = ApiError::from(SaveVaultError::Storage(StorageError::Io(os)));
+        assert_eq!(saved.kind, ErrorKind::Io);
+        assert_eq!(
+            saved.detail.as_deref(),
+            Some("Permission denied (os error 13)")
+        );
     }
 }

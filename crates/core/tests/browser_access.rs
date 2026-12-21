@@ -2,8 +2,8 @@
 //! written to a Vault file the way KeePassXC keeps them, and the Vault's Default access policy.
 
 use keefast_core::{
-    AccessDecision, CompositeKey, DefaultAccessPolicy, EditError, EntryId, RememberedAccess, Site,
-    Timestamp, Vault,
+    AccessDecision, CompositeKey, DefaultAccessPolicy, EditError, EntryFields, EntryId,
+    RememberedAccess, Site, Timestamp, Vault,
 };
 use keepass::{Database, DatabaseKey};
 
@@ -430,4 +430,66 @@ fn an_entry_hidden_by_keepassxc_can_be_offered_again() {
     vault.set_hidden_from_browser(hidden, false, now()).unwrap();
 
     assert!(!entry_titled(&reopen(&vault), "Hidden").is_hidden_from_browser());
+}
+
+fn group_hiding<'a>(vault: &'a Vault, title: &str) -> Option<&'a str> {
+    vault
+        .group_hiding_from_browsers(entry_titled(vault, title).id())
+        .map(|group| group.name())
+}
+
+#[test]
+fn an_entry_in_a_group_that_hides_its_entries_is_hidden_by_that_group() {
+    let vault = open(BROWSER_FIXTURE);
+
+    assert_eq!(
+        group_hiding(&vault, "In hidden group"),
+        Some("Hidden group")
+    );
+    // Its subgroup shows its Entries again, and the others are in no hiding Group, "Hidden"
+    // hidden by its own mark.
+    assert_eq!(group_hiding(&vault, "Shown again"), None);
+    assert_eq!(group_hiding(&vault, "Example"), None);
+    assert_eq!(group_hiding(&vault, "Hidden"), None);
+}
+
+#[test]
+fn an_entry_deeper_in_a_hiding_group_is_hidden_by_the_nearest_group_that_hides_it() {
+    let mut vault = open(BROWSER_FIXTURE);
+    let hidden_group = vault
+        .root()
+        .groups()
+        .iter()
+        .find(|group| group.name() == "Hidden group")
+        .expect("the fixture has a Hidden group")
+        .id();
+    let inner = vault.create_group(hidden_group, "Inner", now()).unwrap();
+    let fields = EntryFields {
+        title: "Deep".to_owned(),
+        ..EntryFields::default()
+    };
+    let deep = vault.create_entry(inner, &fields, now()).unwrap();
+
+    let vault = reopen(&vault);
+    assert_eq!(group_hiding(&vault, "Deep"), Some("Hidden group"));
+    // As the Companion extension sees it: never offered.
+    assert!(
+        !vault
+            .entries_for_browsers()
+            .iter()
+            .any(|found| found.entry.id() == deep)
+    );
+}
+
+#[test]
+fn no_group_hides_an_entry_the_vault_doesnt_have() {
+    let vault = open(BROWSER_FIXTURE);
+
+    assert!(
+        vault
+            .group_hiding_from_browsers(
+                EntryId::from_hex("0123456789abcdef0123456789abcdef").unwrap()
+            )
+            .is_none()
+    );
 }
