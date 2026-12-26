@@ -516,7 +516,7 @@ impl AgentSession {
                 )));
             }
             for name in request.fields.keys() {
-                check_custom_field(name).map_err(&bad)?;
+                check_custom_field(name).map_err(bad)?;
             }
             if request.tags.len() > MAX_FIELDS {
                 return Err(bad(format!(
@@ -755,7 +755,7 @@ impl AgentSession {
                 Target::New { .. } => Vec::new(),
             };
             let new = !existing.contains(&field_name);
-            let field = Field::named(field_name, new).map_err(&bad)?;
+            let field = Field::named(field_name, new).map_err(bad)?;
             if new
                 && !target.own()
                 && matches!(field, Field::Custom(_))
