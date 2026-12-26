@@ -34,6 +34,8 @@ default rustfmt and clippy settings.
   bindings. `--workspace` builds it too.
 - Each worktree's `target/` grows to 20 GB or more. Delete it when you are done, or point
   `CARGO_TARGET_DIR` at another worktree's idle one. Avoid `--release`.
+- Don't set `CARGO_PROFILE_DEV_DEBUG` or `CARGO_PROFILE_TEST_DEBUG`: `[profile.dev]` in
+  `Cargo.toml` already builds without debug info, and another value compiles everything again.
 - Key derivation is slow in debug, so `[profile.dev.package]` in `Cargo.toml` optimises the
   crypto crates, and the fixtures use cheap KDF settings. Tests that create Vaults should too,
   as the crates' `tests/support` helpers do.

@@ -148,6 +148,12 @@ specta-typescript = "=0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 
+# No debug info: panics still name their file and line, and builds are smaller and need less memory.
+# One value for everyone matters most: Cargo keeps separate artifacts per value, so a command that
+# sets another one compiles every crate again. For a debugger: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = 0
+
 # Key derivation (AES-KDF, Argon2) is unbearably slow unoptimised, even in tests and debug builds.
 [profile.dev.package]
 aes = { opt-level = 3 }
